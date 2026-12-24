@@ -69,7 +69,7 @@ pub fn plan(
         overlay(doc, config, config_only, &mut report)?;
     }
     movable(doc)?;
-    zero_write_rates(doc, &mut report);
+    zero_write_rates(doc, config, &mut report);
     listeners(doc, &mut report);
     provider_userinfo(doc)?;
     provider_token_urls(doc, config);
@@ -78,6 +78,9 @@ pub fn plan(
     drop_unusable_metadata_hosts(doc, &mut report);
     migrate_role_bindings(doc, &mut report);
     hook_defaults(doc, &mut report);
+    migrate_breaker_trip_mode(doc, &mut report);
+    migrate_legacy_limits(doc, &mut report);
+    warn_legacy_unimplemented(doc, &mut report);
     Ok(report)
 }
 
@@ -108,9 +111,73 @@ fn movable(doc: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Drops a zero `cache_write_utok` from each 1.5.5 lane that prices its input: zero meant "no separate write tariff",
-/// so the lane's cache writes take the input rate as an omitted rate does.
-fn zero_write_rates(doc: &mut Value, report: &mut Vec<String>) {
+/// Resolves the provider protocol for a `rate_card` lane via `models.<lane>.provider`
+/// (or `pools.models.<lane>.provider`) -> `providers.<p>.protocol` (falling back to the
+/// sibling provider catalog).
+pub(crate) fn lane_protocol<'a>(
+    doc: &'a Value,
+    catalog: Option<&'a Value>,
+    lane: &str,
+) -> Option<&'a str> {
+    let provider_name = doc
+        .get("models")
+        .and_then(|m| m.get(lane))
+        .or_else(|| {
+            doc.get("pools")
+                .and_then(|p| p.get("models"))
+                .and_then(|m| m.get(lane))
+        })
+        .and_then(|m| m.get("provider"))
+        .and_then(Value::as_str)?;
+    doc.get("providers")
+        .and_then(|p| p.get(provider_name))
+        .and_then(|p| p.get("protocol"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            catalog
+                .and_then(|c| c.get(provider_name))
+                .and_then(|p| p.get("protocol"))
+                .and_then(Value::as_str)
+        })
+}
+
+fn format_rate_figure(v: &Value) -> String {
+    if let Some(s) = v.as_str() {
+        s.to_owned()
+    } else if let Some(u) = v.as_u64() {
+        u.to_string()
+    } else if let Some(i) = v.as_i64() {
+        i.to_string()
+    } else if let Some(f) = v.as_f64() {
+        f.to_string()
+    } else {
+        format!("{v:?}")
+    }
+}
+
+/// Applies 1.5.5 protocol-aware rate_card diagnostics and zero-rate normalization:
+/// - On `anthropic` and `bedrock`, an omitted or `0` `cache_write_utok` stays `0` (not input).
+/// - On `openai` and `responses`, 1.5.5 never applied `cache_write_utok` (cache writes were
+///   billed inside input): emit a WARNING if a non-zero `cache_write_utok` was stated.
+/// - On `cohere`, 1.5.5 billed cached reads inside input: emit a WARNING if a non-zero
+///   `cache_read_utok` was stated.
+/// - For other or unknown protocols, drops a zero `cache_write_utok` when `input_utok` is set
+///   so cache writes take the input rate.
+fn zero_write_rates(doc: &mut Value, config: Option<&Path>, report: &mut Vec<String>) {
+    let catalog = sibling_catalog(config, doc);
+    let protocols: Vec<(String, Option<String>)> = doc
+        .get("rate_card")
+        .and_then(Value::as_mapping)
+        .map(|card| {
+            card.iter()
+                .filter_map(|(lane, _)| {
+                    let lane = lane.as_str()?;
+                    let proto = lane_protocol(doc, catalog.as_ref(), lane).map(str::to_owned);
+                    Some((lane.to_owned(), proto))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let Some(Value::Map(card)) = doc
         .as_mapping_mut()
         .and_then(|root| root.get_key_mut("rate_card"))
@@ -121,14 +188,76 @@ fn zero_write_rates(doc: &mut Value, report: &mut Vec<String>) {
         let (Some(lane), Value::Map(rates)) = (lane.as_str(), rates) else {
             continue;
         };
-        let zero = rates.get_key("cache_write_utok").and_then(Value::as_f64) == Some(0.0);
-        if zero && rates.contains_key("input_utok") && !rates.contains_key("units") {
-            rates.remove_key("cache_write_utok");
-            report.push(format!(
-                "rate_card.{}: removed `cache_write_utok: 0` (no separate write tariff in 1.5.5): cache writes are \
-                 priced at the lane's input rate; set `units.cache_write` to charge another",
-                shown(lane)
-            ));
+        if rates.contains_key("units") {
+            continue;
+        }
+        let proto = protocols
+            .iter()
+            .find(|(l, _)| l == lane)
+            .and_then(|(_, p)| p.as_deref());
+        match cache_billing(proto) {
+            CacheBilling::AsStated => {
+                // 1.5.5 billed omitted or zero cache_write_utok at 0; keep as-is.
+            }
+            CacheBilling::WritesInInput => {
+                let p = proto.unwrap_or_default();
+                if let Some(cw) = rates.get_key("cache_write_utok").filter(|v| !v.is_null()) {
+                    if cw.as_f64() == Some(0.0) {
+                        if rates.contains_key("input_utok") {
+                            rates.remove_key("cache_write_utok");
+                            report.push(format!(
+                                "rate_card.{}: removed `cache_write_utok: 0` (no separate write tariff in 1.5.5): \
+                                 cache writes are priced at the lane's input rate; set `units.cache_write` to charge another",
+                                shown(lane)
+                            ));
+                        }
+                    } else {
+                        let figure = format_rate_figure(cw);
+                        report.push(format!(
+                            "WARNING: rate_card.{}: 1.5.5 never applied `cache_write_utok` ({figure}) on `{p}` \
+                             lanes; cache_write, cache_write_30m, and cache_write_12h are converted to the lane's \
+                             input rate; set `pools.rate_card.{}.units.cache_write: \"{figure}\"` to apply it",
+                            shown(lane),
+                            shown(lane)
+                        ));
+                    }
+                }
+            }
+            CacheBilling::ReadsInInput => {
+                if let Some(cr) = rates
+                    .get_key("cache_read_utok")
+                    .filter(|v| !v.is_null() && v.as_f64() != Some(0.0))
+                {
+                    let figure = format_rate_figure(cr);
+                    report.push(format!(
+                        "WARNING: rate_card.{}: 1.5.5 never applied `cache_read_utok` ({figure}) on `cohere` \
+                         lanes; cache_read is converted to the lane's input rate; set \
+                         `pools.rate_card.{}.units.cache_read: \"{figure}\"` to apply it",
+                        shown(lane),
+                        shown(lane)
+                    ));
+                }
+                let zero = rates.get_key("cache_write_utok").and_then(Value::as_f64) == Some(0.0);
+                if zero && rates.contains_key("input_utok") {
+                    rates.remove_key("cache_write_utok");
+                    report.push(format!(
+                        "rate_card.{}: removed `cache_write_utok: 0` (no separate write tariff in 1.5.5): \
+                         cache writes are priced at the lane's input rate; set `units.cache_write` to charge another",
+                        shown(lane)
+                    ));
+                }
+            }
+            CacheBilling::WritesDefaultToInput => {
+                let zero = rates.get_key("cache_write_utok").and_then(Value::as_f64) == Some(0.0);
+                if zero && rates.contains_key("input_utok") {
+                    rates.remove_key("cache_write_utok");
+                    report.push(format!(
+                        "rate_card.{}: removed `cache_write_utok: 0` (no separate write tariff in 1.5.5): \
+                         cache writes are priced at the lane's input rate; set `units.cache_write` to charge another",
+                        shown(lane)
+                    ));
+                }
+            }
         }
     }
 }
@@ -231,13 +360,25 @@ fn hook_defaults(doc: &mut Value, report: &mut Vec<String>) {
             continue;
         };
         let mut wrote = Vec::new();
-        if def.get_key("kind").is_none_or(Value::is_null) {
+        let kind_omitted = ["kind", "mode", "tap"]
+            .iter()
+            .all(|k| def.get_key(k).is_none_or(Value::is_null));
+        if kind_omitted {
             def.insert_key(text("kind"), text("gate"));
             wrote.push(
                 "`kind: gate` (no `kind:` was a gate in 1.5.5, and is an observing tap in 1.6.0)",
             );
         }
-        if def.get_key("kind").and_then(Value::as_str) != Some("gate") {
+        let is_gate = def.get_key("tap").and_then(Value::as_bool).map_or_else(
+            || {
+                def.get_key("kind")
+                    .or_else(|| def.get_key("mode"))
+                    .and_then(Value::as_str)
+                    == Some("gate")
+            },
+            |tap| !tap,
+        );
+        if !is_gate {
             continue;
         }
         let on_request = def
@@ -253,6 +394,130 @@ fn hook_defaults(doc: &mut Value, report: &mut Vec<String>) {
         }
         if !wrote.is_empty() {
             report.push(format!("hooks.{}: {}", shown(name), wrote.join("; ")));
+        }
+    }
+}
+
+/// Writes explicit `mode: error_rate` on any 1.5.5 `pools.<name>.breaker.trip` block that omits
+/// `mode`: 1.5.5 defaulted `breaker.trip.mode` to `error_rate`, whereas 1.6.0 defaults to
+/// `consecutive`. Pools with no `breaker.trip` block are left untouched.
+fn migrate_breaker_trip_mode(doc: &mut Value, report: &mut Vec<String>) {
+    let Some(Value::Map(pools)) = doc
+        .as_mapping_mut()
+        .and_then(|root| root.get_key_mut("pools"))
+    else {
+        return;
+    };
+    for (name, pool) in pools.iter_mut() {
+        let (Some(name), Value::Map(fields)) = (name.as_str(), pool) else {
+            continue;
+        };
+        let Some(Value::Map(breaker)) = fields.get_key_mut("breaker") else {
+            continue;
+        };
+        let Some(Value::Map(trip)) = breaker.get_key_mut("trip") else {
+            continue;
+        };
+        if trip.get_key("mode").is_none_or(Value::is_null) {
+            trip.insert_key(Value::Text("mode".into()), Value::Text("error_rate".into()));
+            report.push(format!(
+                "pools.{}.breaker.trip: wrote `mode: error_rate` (1.5.5 defaulted an omitted \
+                 `breaker.trip.mode` to `error_rate`, whereas 1.6.0 defaults to `consecutive`)",
+                shown(name)
+            ));
+        }
+    }
+}
+
+/// Migrates 1.5.5 `limits.pool_idle_timeout_secs` and `limits.pool_max_idle_per_host` to their
+/// 1.6.0 spellings (`limits.idle_conn_timeout_secs` and `limits.max_idle_per_host`) and warns on
+/// 1.5.5 limit keys that 1.6.0 does not enforce (`max_keys_per_principal`,
+/// `max_auto_provisioned_groups`).
+fn migrate_legacy_limits(doc: &mut Value, report: &mut Vec<String>) {
+    let Some(limits) = doc
+        .as_mapping_mut()
+        .and_then(|root| root.get_key_mut("limits"))
+        .and_then(Value::as_mapping_mut)
+    else {
+        return;
+    };
+    for (old, new) in [
+        ("pool_idle_timeout_secs", "idle_conn_timeout_secs"),
+        ("pool_max_idle_per_host", "max_idle_per_host"),
+    ] {
+        let Some(val) = limits.remove_key(old) else {
+            continue;
+        };
+        if val.is_null() {
+            continue;
+        }
+        if limits.get_key(new).is_none_or(Value::is_null) {
+            limits.insert_key(Value::Text(new.into()), val);
+            report.push(format!(
+                "limits.{old} moved to limits.{new}: 1.5.5 spelling renamed (note: 1.6.0 currently \
+                 accepts limits.{new} for compatibility with no runtime effect)"
+            ));
+        } else {
+            report.push(format!(
+                "limits.{old} removed: limits.{new} is already set and takes precedence"
+            ));
+        }
+    }
+    for key in ["max_keys_per_principal", "max_auto_provisioned_groups"] {
+        if limits
+            .get_key(key)
+            .is_some_and(|v| !v.is_null() && v.as_f64() != Some(0.0))
+        {
+            report.push(format!(
+                "limits.{key}: kept as written, but 1.6.0 does not enforce this 1.5.5 limit"
+            ));
+        }
+    }
+}
+
+/// Emits clear migration warnings for 1.5.5 keys that 1.6.0 does not execute
+/// (`pools.<name>.on_exhausted.queue`, `pools.<name>.on_exhausted: least_bad`,
+/// `export.<name>.fields`) without silently dropping them.
+fn warn_legacy_unimplemented(doc: &Value, report: &mut Vec<String>) {
+    if let Some(Value::Map(pools)) = doc.get("pools") {
+        for (name, pool) in pools {
+            let (Some(name), Value::Map(fields)) = (name.as_str(), pool) else {
+                continue;
+            };
+            let Some(on_ex) = fields.get_key("on_exhausted") else {
+                continue;
+            };
+            if on_ex.as_str() == Some("least_bad")
+                || on_ex.get("least_bad").is_some_and(|v| !v.is_null())
+            {
+                report.push(format!(
+                    "pools.{}.on_exhausted: `least_bad` is not active in 1.6.0; exhausted pools \
+                     reject with 503 unless `on_exhausted.fallback_pool` is configured",
+                    shown(name)
+                ));
+            }
+            if on_ex.get("queue").is_some_and(|v| !v.is_null()) {
+                report.push(format!(
+                    "pools.{}.on_exhausted.queue: bounded exhaustion queueing is not active in \
+                     1.6.0; exhausted pools reject with 503 unless `on_exhausted.fallback_pool` \
+                     is configured",
+                    shown(name)
+                ));
+            }
+        }
+    }
+    if let Some(Value::Map(exports)) = doc.get("export") {
+        for (name, entry) in exports {
+            let (Some(name), Value::Map(fields)) = (name.as_str(), entry) else {
+                continue;
+            };
+            if fields.get_key("fields").is_some_and(|v| !v.is_null()) {
+                report.push(format!(
+                    "export.{}.fields: kept as written, but 1.6.0 exporters do not read `fields`; \
+                     configure `streams:` and exporter `settings:` instead",
+                    shown(name)
+                ));
+            }
         }
     }
 }
@@ -549,6 +814,35 @@ const INSTALLED_EXPORTERS: [(&str, &str); 4] = [
     ("busbar-export-webhook", "request-log-webhook"),
     ("busbar-export-file", "request-log-file"),
 ];
+
+/// How 1.5.5 billed a lane's cache tokens, fixed by the protocol its provider spoke.
+#[derive(Clone, Copy)]
+pub(crate) enum CacheBilling {
+    /// At the stated rates; an omitted write rate is 0.
+    AsStated,
+    /// Writes inside input; a stated write rate was never applied.
+    WritesInInput,
+    /// Reads inside input; a stated read rate was never applied.
+    ReadsInInput,
+    /// Any other or unknown protocol: an omitted write rate is the input rate.
+    WritesDefaultToInput,
+}
+
+const CACHE_BILLING: [(&str, CacheBilling); 5] = [
+    ("anthropic", CacheBilling::AsStated),
+    ("bedrock", CacheBilling::AsStated),
+    ("openai", CacheBilling::WritesInInput),
+    ("responses", CacheBilling::WritesInInput),
+    ("cohere", CacheBilling::ReadsInInput),
+];
+
+/// The 1.5.5 cache billing of a lane whose provider speaks `protocol`.
+pub(crate) fn cache_billing(protocol: Option<&str>) -> CacheBilling {
+    CACHE_BILLING
+        .iter()
+        .find(|(name, _)| Some(*name) == protocol)
+        .map_or(CacheBilling::WritesDefaultToInput, |(_, billing)| *billing)
+}
 
 /// A name with each control character escaped, as rc1's report shows one.
 fn shown(text: &str) -> String {

@@ -25,6 +25,8 @@ use busbar_config::stamp::{create_like, replace, sibling, sync_parent};
 pub use busbar_config::stamp::{directory, fatal, io_refusal};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
+use crate::upgrade::{cache_billing, CacheBilling};
+
 /// The format this busbar stamps (`busbar_contract::upgrade::CONFIG_FORMAT`).
 const FORMAT: u64 = 1;
 /// The variable naming the external 32-byte recovery key the original is sealed under.
@@ -180,39 +182,112 @@ fn sweep_for(target: &Path, prefix: &str) {
     }
 }
 
-/// Converts 1.5.5 root `rate_card` lane entries (`input_utok`/`output_utok`/`cached_input_utok`/`cache_write_utok`)
-/// into 1.6 `units: { input, output, ... }` shape, preserving lanes that already declare `units`.
-fn convert_legacy_rate_card(card: Value) -> Value {
+/// Converts 1.5.5 root `rate_card` lane entries (`<class>_utok`) into 1.6 `units: { input, output, ... }`
+/// shape, preserving lanes that already declare `units` and applying 1.5.5 protocol-specific
+/// billing rules:
+/// - `anthropic` / `bedrock`: omitted or `0` `cache_write` stays `0`; explicit `cache_write`
+///   propagates to `cache_write_30m` and `cache_write_12h`.
+/// - `openai` / `responses`: `cache_write`, `cache_write_30m`, and `cache_write_12h` take the
+///   lane's `input` rate (1.5.5 billed cache writes inside input and never applied `cache_write_utok`).
+/// - `cohere`: `cache_read` takes the lane's `input` rate (1.5.5 read no cached count).
+/// - unknown / other: omitted `cache_write` falls back to `input`, and TTL partitions inherit
+///   the effective `cache_write` rate.
+fn convert_legacy_rate_card(card: Value, protocols: &[(String, String)]) -> Value {
     let Value::Map(entries) = card else {
         return card;
     };
     let mut out = Pairs::new();
     for (lane, val) in entries {
+        let proto = lane.as_str().and_then(|name| {
+            protocols
+                .iter()
+                .find(|(l, _)| l == name)
+                .map(|(_, p)| p.as_str())
+        });
         let converted = match val {
-            Value::Map(mut fields) if !fields.contains_key("units") => {
+            Value::Map(fields) if !fields.contains_key("units") => {
                 let mut units = Pairs::new();
-                for (old, new) in [
-                    ("input_utok", "input"),
-                    ("output_utok", "output"),
-                    ("cache_read_utok", "cache_read"),
-                    ("cached_input_utok", "cached_input"),
-                    ("cache_write_utok", "cache_write"),
-                ] {
-                    if let Some(v) = fields.remove_key(old) {
-                        units.insert_key(Value::Text(new.into()), v);
-                    }
-                }
-                if let Some(input) = units.get_key("input").cloned() {
-                    for ttl in ["cache_write", "cache_write_30m", "cache_write_12h"] {
-                        if !units.contains_key(ttl) {
-                            units.insert_key(Value::Text(ttl.into()), input.clone());
-                        }
+                let mut rest = Pairs::new();
+                for (k, v) in fields {
+                    if let Some(base) = k
+                        .as_str()
+                        .and_then(|s| s.strip_suffix("_utok"))
+                        .filter(|base| !base.is_empty())
+                    {
+                        units.insert_key(Value::Text(base.to_owned()), v);
+                    } else {
+                        rest.push((k, v));
                     }
                 }
                 if !units.is_empty() {
-                    fields.insert_key(Value::Text("units".into()), Value::Map(units));
+                    match cache_billing(proto) {
+                        CacheBilling::AsStated => {
+                            let eff_cw = if let Some(cw) = units.get_key("cache_write").cloned() {
+                                cw
+                            } else {
+                                let zero = Value::Integer(0u64.into());
+                                units.insert_key(Value::Text("cache_write".into()), zero.clone());
+                                zero
+                            };
+                            for ttl in ["cache_write_30m", "cache_write_12h"] {
+                                if !units.contains_key(ttl) {
+                                    units.insert_key(Value::Text(ttl.into()), eff_cw.clone());
+                                }
+                            }
+                        }
+                        CacheBilling::WritesInInput => {
+                            let eff_cw = units
+                                .get_key("input")
+                                .cloned()
+                                .unwrap_or_else(|| Value::Integer(0u64.into()));
+                            units.insert_key(Value::Text("cache_write".into()), eff_cw.clone());
+                            for ttl in ["cache_write_30m", "cache_write_12h"] {
+                                if !units.contains_key(ttl) {
+                                    units.insert_key(Value::Text(ttl.into()), eff_cw.clone());
+                                }
+                            }
+                        }
+                        CacheBilling::ReadsInInput => {
+                            if let Some(input) = units.get_key("input").cloned() {
+                                units.insert_key(Value::Text("cache_read".into()), input.clone());
+                                if !units.contains_key("cache_write") {
+                                    units.insert_key(Value::Text("cache_write".into()), input);
+                                }
+                            }
+                            let eff_cw = units
+                                .get_key("cache_write")
+                                .or_else(|| units.get_key("input"))
+                                .cloned();
+                            if let Some(cw) = eff_cw {
+                                for ttl in ["cache_write_30m", "cache_write_12h"] {
+                                    if !units.contains_key(ttl) {
+                                        units.insert_key(Value::Text(ttl.into()), cw.clone());
+                                    }
+                                }
+                            }
+                        }
+                        CacheBilling::WritesDefaultToInput => {
+                            if let Some(input) = units.get_key("input").cloned() {
+                                if !units.contains_key("cache_write") {
+                                    units.insert_key(Value::Text("cache_write".into()), input);
+                                }
+                            }
+                            let eff_cw = units
+                                .get_key("cache_write")
+                                .or_else(|| units.get_key("input"))
+                                .cloned();
+                            if let Some(cw) = eff_cw {
+                                for ttl in ["cache_write_30m", "cache_write_12h"] {
+                                    if !units.contains_key(ttl) {
+                                        units.insert_key(Value::Text(ttl.into()), cw.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    rest.insert_key(Value::Text("units".into()), Value::Map(units));
                 }
-                Value::Map(fields)
+                Value::Map(rest)
             }
             other => other,
         };
@@ -244,8 +319,26 @@ fn fill(map: &mut Pairs, key: &str, value: Value) {
 /// The moves only a written document needs. The LLM plane's section: the root `models:` (if any) move into
 /// `pools.models`, `per_request_fee` into `pools.fees.per_request`, and `rate_card` into `pools.rate_card`.
 /// [`crate::upgrade::plan`] has refused a document where one of these homes is taken.
+#[cfg(test)]
 pub(crate) fn written_moves(doc: &mut Value) {
+    written_moves_with_catalog(doc, None);
+}
+
+pub(crate) fn written_moves_with_catalog(doc: &mut Value, catalog: Option<&Value>) {
     let open = is_open_relay(doc);
+    let rate_card_protocols: Vec<(String, String)> = doc
+        .get("rate_card")
+        .and_then(Value::as_mapping)
+        .map(|card| {
+            card.iter()
+                .filter_map(|(lane, _)| {
+                    let lane = lane.as_str()?;
+                    let proto = crate::upgrade::lane_protocol(doc, catalog, lane)?;
+                    Some((lane.to_owned(), proto.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let Some(root) = doc.as_mapping_mut() else {
         return;
     };
@@ -266,7 +359,11 @@ pub(crate) fn written_moves(doc: &mut Value) {
     }
     if let Some(card) = root.remove_key("rate_card") {
         if let Some(Value::Map(pools)) = root.get_key_mut("pools") {
-            fill(pools, "rate_card", convert_legacy_rate_card(card));
+            fill(
+                pools,
+                "rate_card",
+                convert_legacy_rate_card(card, &rate_card_protocols),
+            );
         }
     }
     if root.get_key("store").is_none_or(Value::is_null) {
@@ -901,7 +998,8 @@ pub fn write_back_committed<S: Seal>(
     // address or module word is decided by what it resolves to, and the written text keeps the template.
     crate::upgrade::plan(&mut resolved, Some(config), config_only)?;
     carry_acceptances(&resolved, &mut new);
-    written_moves(&mut new);
+    let catalog = crate::upgrade::sibling_catalog(Some(config), &resolved);
+    written_moves_with_catalog(&mut new, catalog.as_ref());
     convert_legacy_key_files(&mut new, &resolved, config)?;
     let staged_catalog =
         sanitize_providers_file(&mut new, &snap_cat_path, snap_cat_raw.as_deref(), config)?;

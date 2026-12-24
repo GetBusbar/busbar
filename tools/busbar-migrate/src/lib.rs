@@ -85,7 +85,8 @@ pub fn plan_file(
                 .to_owned(),
         );
     }
-    stamp::written_moves(&mut doc);
+    let catalog = upgrade::sibling_catalog(Some(config_path), &doc);
+    stamp::written_moves_with_catalog(&mut doc, catalog.as_ref());
     let mut upgraded_src = String::new();
     busbar_config::load::json(&doc, &mut upgraded_src);
     Ok(Some((upgraded_src, unset, report, read)))
