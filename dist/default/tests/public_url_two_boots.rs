@@ -8,6 +8,8 @@
 //! into the agents section, and an operator who later changes only the top-level `public_url` still boots.
 //! The same holds without a restart (19:06 supplement, reds h and i): after the boot's write-back, a reload of the
 //! file with only the top-level `public_url` changed is applied, and so is an admin apply of that document.
+//! These deployments omit `auth.signing_key` and use anonymous data auth, keeping the core issuer dormant:
+//! a serving issuer deliberately requires a restart when its public identity changes.
 
 #![cfg(unix)]
 #![cfg(all(linked_section_agents, linked_section_streams))]
@@ -34,9 +36,10 @@ fn stop(node: &mut Node) {
 /// streams sections: ready, its config.yaml written back.
 fn boot(tag: &str) -> Node {
     let agent_port = closed_port();
-    realtime(
+    let node = realtime(
         Deployment::new(tag)
             .chain("[anonymous]")
+            .without_signing_key()
             .public_url_override(BEFORE),
         &format!("http://127.0.0.1:{}", closed_port()),
     )
@@ -48,7 +51,21 @@ fn boot(tag: &str) -> Node {
         &["voice-model"],
         "  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
     ))
-    .boot()
+    .boot();
+    let metadata = send(
+        node.data,
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        &[],
+        b"",
+    );
+    assert_eq!(
+        metadata.status,
+        404,
+        "the issuer stays dormant: {}",
+        metadata.text()
+    );
+    node
 }
 
 /// `written` with only its top-level `public_url` line set to `url` (no section's key touched).
