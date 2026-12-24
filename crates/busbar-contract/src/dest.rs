@@ -168,20 +168,37 @@ impl VerifiedDestination {
     }
 
     /// The same sealed destination, re-addressed for the layer underneath this one.
+    /// Trust-unit-only; the seal is what says so.
+    ///
+    /// A caller without a [`KernelSeal`] cannot re-address a sealed destination:
+    ///
+    /// ```compile_fail,E0061
+    /// use busbar_contract::dest::{UpstreamAddress, VerifiedDestination};
+    /// fn mint_without_seal(dest: &VerifiedDestination) -> Option<VerifiedDestination> {
+    ///     let addr = UpstreamAddress::Socket {
+    ///         authority: "127.0.0.1:1",
+    ///         sni: None,
+    ///         extras: &[],
+    ///     };
+    ///     dest.beneath("tcp", addr)
+    /// }
+    /// ```
     #[must_use]
-    pub fn beneath(&self, transport: &'static str, address: UpstreamAddress) -> Option<Self> {
+    pub fn beneath(
+        &self,
+        seal: &dyn KernelSeal,
+        transport: &'static str,
+        address: UpstreamAddress,
+    ) -> Option<Self> {
         let DestinationFacts::Upstream { lane, .. } = self.facts else {
             return None;
         };
-        Some(Self {
-            facts: DestinationFacts::Upstream {
-                transport,
-                address,
-                lane,
-            },
+        let facts = DestinationFacts::Upstream {
             transport,
-            budget_remaining: self.budget_remaining,
-        })
+            address,
+            lane,
+        };
+        Some(Self::seal(seal, facts, transport, self.budget_remaining))
     }
 
     /// The destination's remaining lifetime request budget, where it declares one.
@@ -348,10 +365,7 @@ impl TransportKeyHandle {
 impl fmt::Debug for TransportKeyHandle {
     /// Says what the handle is and what it is not. A handle is a registry entry, never bytes, and
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "TransportKeyHandle(slot {}, {} <no material>)",
-            self.slot, self.fingerprint
-        )
+        let (slot, fp) = (self.slot, self.fingerprint);
+        write!(f, "TransportKeyHandle(slot {slot}, {fp} <no material>)")
     }
 }
