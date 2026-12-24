@@ -901,6 +901,7 @@ fn make_set(name: &str, members: Vec<usize>) -> Set {
         members,
         weights,
         capacities,
+        labels: Vec::new(),
         strategy: None,
         fallback: None,
         explicit_weights: false,

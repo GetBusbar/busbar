@@ -48,18 +48,19 @@ fn omitted_kind_defaults_to_tap_and_explicit_gate_defaults_fail_closed() {
 }
 
 #[test]
-fn tap_with_rw_stays_fail_open_and_mode_is_validated_alongside_kind() {
-    let ok = crate::load::read(
+fn a_tap_asking_to_rewrite_is_refused_and_mode_is_validated_alongside_kind() {
+    let rw = crate::load::read(
         "config_version: 1\nlisten: 127.0.0.1:8080\nauth: {chain: [anonymous]}\nhooks:\n\
          \x20 rw_tap: { module: guardrails, kind: tap, stage: output, prompt: rw }\n",
     )
     .expect("settles");
-    assert!(ok.refusals.is_empty(), "{:?}", ok.refusals);
-    let rw_tap = ok.hooks().into_iter().next().expect("rw_tap");
-    assert!(rw_tap.tap);
-    assert_eq!(rw_tap.grant, HookGrant::Rw);
-    assert_eq!(rw_tap.on_error, HookOnError::FailOpen);
-    assert_eq!(rw_tap.output_overlap_bytes, 16 * 1024);
+    assert!(
+        rw.refusals
+            .iter()
+            .any(|r| r.contains("`prompt: rw` on a tap")),
+        "{:?}",
+        rw.refusals
+    );
 
     let bad = crate::load::read(
         "config_version: 1\nlisten: 127.0.0.1:8080\nauth: {chain: [anonymous]}\nhooks:\n\
