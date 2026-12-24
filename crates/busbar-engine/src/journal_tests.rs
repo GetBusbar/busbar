@@ -180,3 +180,40 @@ fn fix1_decode_row_refuses_a_segment_longer_than_an_append() {
         "no append writes more than APPEND_MAX entries in one row"
     );
 }
+
+#[test]
+fn a_backlog_commits_many_segments_at_once_in_the_same_row_format() {
+    let (store, held) = fixture::store("journal-multi-segment");
+    let journal = fixture::run(Journal::open(Arc::clone(&store), 7)).expect("open");
+    let batch: Vec<(Class, u64, [u8; 8])> = (0..1_100u64)
+        .map(|n| (Class::Transaction, n, n.to_be_bytes()))
+        .collect();
+    let before = lock(&held).generation;
+    assert_eq!(fixture::run(journal.append(&batch[..600], &[])), Ok(600));
+    assert_eq!(lock(&held).generation, before + 1, "one atomic commit");
+    let segments = || -> Vec<(u64, u64)> {
+        let kept = lock(&held);
+        let rows = kept.rows.values().filter_map(|row| decode_row(row, 7));
+        rows.map(|(start, end, ..)| (start, end)).collect()
+    };
+    assert_eq!(segments(), [(1, 256), (257, 512), (513, 600)]);
+
+    // An append whose answers are all lost is found again as the head of a longer one.
+    lock(&held).lose = 3;
+    assert!(fixture::run(journal.append(&batch[600..900], &[])).is_err());
+    assert_eq!(fixture::run(journal.append(&batch[600..], &[])), Ok(300));
+    assert_eq!(fixture::run(journal.append(&batch[900..], &[])), Ok(200));
+    assert_eq!(
+        segments()[3..],
+        [(601, 856), (857, 900), (901, 1_100)],
+        "no row holds more than 256 frames"
+    );
+    let across = fixture::run(journal.frames_at(255, 4)).expect("across two segments");
+    let seqs: Vec<u64> = across.iter().map(|frame| frame.node_seq).collect();
+    assert_eq!(seqs, [255, 256, 257, 258]);
+    let reopened = fixture::run(Journal::open(store, 7)).expect("reopen");
+    let all = fixture::run(reopened.frames()).expect("the chain verifies");
+    let bodies: Vec<&[u8]> = all.iter().map(|frame| frame.body.as_slice()).collect();
+    let sent: Vec<&[u8]> = batch.iter().map(|(_, _, body)| body.as_slice()).collect();
+    assert_eq!(bodies, sent);
+}

@@ -29,6 +29,14 @@ stamp over line M, together with the digest-and-link walk from a line up to M, v
 line of the page. A line after the last stamp is not yet vouched for; a verifier reports it as
 unauthenticated, never as sealed.
 
+A request refused `503` with `durability_unavailable` before any work was done for it writes no line
+of its own: a line for each would keep full the journal whose backlog caused the refusal. Those
+refusals are counted, and once the journal has room the node links one ordinary line for all of
+them, with the subject tag `arrival` and no subject. Its one `lines[]` entry has the class
+`durability_unavailable` and the number of refusals as its `quantity`, `wall_ms` is when the first of
+them arrived, `total_us` is the time from then to the last, and `status` is `503`. It bills nothing.
+A request that had already reached an upstream keeps a line of its own.
+
 ## Fields
 
 The fingerprint is SHA-256 (every crypto backend, FIPS included) over the fields of the table
