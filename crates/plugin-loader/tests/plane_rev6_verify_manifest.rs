@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
 use busbar_plugin_sdk::plane as p;
 use busbar_plugin_sdk::records::Records;
-use plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
 
 #[test]
 fn fb_verify_manifest_requires_m_probe() {

@@ -3,12 +3,12 @@
 
 #![cfg(feature = "host")]
 
-use busbar_plugin_sdk::host_side::codec::fallback_usage::Declaration;
 use busbar_plugin_sdk::host_side::codec::plane::answer::{Call, Silent, decode_answer};
 use busbar_plugin_sdk::host_side::codec::plane::out::PlaneOut;
+use busbar_plugin_sdk::host_side::codec::plane::usage::Declaration;
 use busbar_plugin_sdk::plane as p;
 use busbar_plugin_sdk::records::{Records, Reply, Writer as _};
-use busbar_plugin_sdk::typed::plane::{SightWriter, Sink as _, Staged};
+use busbar_plugin_sdk::typed::plane::{SightWriter, Staged};
 
 #[test]
 fn sight_writer_encodes_raw_json_manifest_doc_and_items_and_decodes_cleanly() {
@@ -24,7 +24,7 @@ fn sight_writer_encodes_raw_json_manifest_doc_and_items_and_decodes_cleanly() {
     decode_answer(
         Call::End,
         false,
-        Declaration::default(),
+        Declaration::legacy(),
         Records::new(staged.as_bytes()),
         &mut |item| {
             if let PlaneOut::Sight {
@@ -70,7 +70,7 @@ fn sight_writer_mark_stale_encodes_and_decodes_cleanly() {
     decode_answer(
         Call::End,
         false,
-        Declaration::default(),
+        Declaration::legacy(),
         Records::new(staged.as_bytes()),
         &mut |item| {
             if let PlaneOut::Sight {
@@ -111,7 +111,7 @@ fn raw_manifest_records_without_sight_raw_json_flag_are_rejected() {
     let err = decode_answer(
         Call::End,
         false,
-        Declaration::default(),
+        Declaration::legacy(),
         Records::new(out.as_bytes()),
         &mut |_| {},
         &mut Silent,

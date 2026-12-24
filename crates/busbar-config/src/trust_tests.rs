@@ -151,3 +151,35 @@ fn verify_duration_parser_rejects_multibyte_utf8_without_panicking() {
     }
 }
 
+#[test]
+fn capability_check_refuses_verify_ttl_and_trust_section_independently() {
+    let no_verify = crate::Plane {
+        term: "decisions".into(),
+        protocols: vec!["jev".into()],
+        members: vec!["/models/*".into()],
+        catalog: true,
+        can_verify_manifest: Some(false),
+        ..crate::Plane::default()
+    };
+    let only_ttl = crate::load::read(
+        "providers:\n  p1: { protocol: jev, base_url: https://risk.example }\ndecisions:\n  models:\n    m1:\n      provider: p1\n      verify_ttl: 5s\n",
+    )
+    .expect("settles");
+    assert!(
+        only_ttl
+            .judge_planes(std::slice::from_ref(&no_verify), &[])
+            .iter()
+            .any(|r| r.contains("FB_VERIFY_MANIFEST")),
+        "verify_ttl alone must be refused without FB_VERIFY_MANIFEST"
+    );
+
+    let h = "a".repeat(64);
+    let only_trust = crate::load::read(&format!(
+        "providers:\n  p1: {{ protocol: jev, base_url: https://risk.example }}\ndecisions:\n  models:\n    m1:\n      provider: p1\ntrust:\n  decisions:\n    m1:\n      fingerprint: \"sha256:{h}\"\n"
+    ))
+    .expect("settles");
+    assert!(
+        only_trust.judge_planes(&[no_verify], &[]).is_empty(),
+        "non-manifest trust.<term>.* remains allowed without FB_VERIFY_MANIFEST"
+    );
+}

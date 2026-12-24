@@ -29,7 +29,7 @@ fn the_catalogue_is_rc1s_87_families_each_named_once_with_a_type_and_help() {
         assert!(["counter", "gauge", "histogram"].contains(&kind), "{name}");
         assert!(!help.is_empty(), "{name}");
     }
-    assert_eq!(names.len(), 87);
+    assert_eq!(names.len(), 89);
 }
 
 #[test]
