@@ -631,7 +631,7 @@ impl Plane {
                         }
                     }
                 }
-                busbar_plugin_sdk::general::tag::D_FACTS => {
+                busbar_plugin_sdk::records::tag::D_FACTS => {
                     if let Ok(bits) = rec.pod::<busbar_plugin_sdk::records::U64Rec>() {
                         if bits.value & p::FB_VERIFY_MANIFEST != 0 {
                             verify_manifest = true;
