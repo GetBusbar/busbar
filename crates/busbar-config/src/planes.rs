@@ -572,6 +572,53 @@ impl_one! {
     fn bad_hook(at: &str, hook: &str) -> String { coded(HOOK_INVALID, format!("{at}.hooks: names `{hook}`, which is not defined in the top-level `hooks:` map. Define it there, or remove the reference.")) }
 }
 
+/// A plane section's `routes` block: core's settings of each route, by its id (written as a number or as text).
+pub struct RouteBlocks {
+    at: String,
+    routes: Vec<(Value, Value)>,
+}
+
+impl RouteBlocks {
+    fn of(&self, id: u32) -> Option<&Value> {
+        let named = |k: &Value| match k.as_str() {
+            Some(text) => text.parse::<u32>() == Ok(id),
+            None => k.as_u64() == Some(u64::from(id)),
+        };
+        self.routes.iter().find(|(k, _)| named(k)).map(|(_, r)| r)
+    }
+
+    /// The auth instances route `id` is bound to (`auth_instances`), in order.
+    pub fn auth_instances(&self, id: u32) -> Vec<String> {
+        let bound = self.of(id).and_then(|r| r.seq_of("auth_instances"));
+        let names = bound.into_iter().flatten().filter_map(Value::as_str);
+        names.map(str::to_owned).collect()
+    }
+
+    /// Route `id`'s own RFC 8707 resource audience (`audience`), when written.
+    pub fn audience(&self, id: u32) -> Option<String> {
+        self.of(id)?.str_of("audience").map(str::to_owned)
+    }
+
+    /// The IP address route `id`'s media sessions bind (`media.listen`), when written; or why what is written is none.
+    pub fn media_listen(&self, id: u32) -> Result<Option<std::net::IpAddr>, String> {
+        let Some(route) = self.of(id) else {
+            return Ok(None);
+        };
+        media_listen(&format!("{}.{id}", self.at), route)
+    }
+}
+
+/// `route`'s `media.listen` as a bare IP address; `at` names the route in the refusal of anything else.
+fn media_listen(at: &str, route: &Value) -> Result<Option<std::net::IpAddr>, String> {
+    let Some(listen) = route.path("media", "listen") else {
+        return Ok(None);
+    };
+    let ip = listen.as_str().and_then(|s| s.trim().parse().ok());
+    ip.map(Some).ok_or_else(|| {
+        format!("{at}.media.listen must be an IP address with no port: each media session binds a port of its own")
+    })
+}
+
 impl Settled {
     /// Every `{ module, settings }` secret reference authored under any section's member `auth` block
     /// (`<section>.<collection>.<member>.auth.{bearer,api_key.secret,token_exchange.subject_token}`).
@@ -655,47 +702,14 @@ impl Settled {
         out
     }
 
-    /// Whether `term`'s block binds its route `id` to auth instances (`routes.<id>.auth_instances`, a non-empty
-    /// list; the id written as a number or as text).
-    pub fn binds_route(&self, term: &str, id: u32) -> bool {
-        !self.route_auth_instances(term, id).is_empty()
-    }
-
-    /// The auth instance names `term`'s block binds to route `id` (`routes.<id>.auth_instances`), in order.
-    pub fn route_auth_instances(&self, term: &str, id: u32) -> Vec<String> {
+    /// `term`'s `routes` block, read once for all of its routes.
+    pub fn route_blocks(&self, term: &str) -> RouteBlocks {
         let doc = self.document();
-        let routes = doc.get(term).and_then(|b| b.get("routes"));
-        let text = id.to_string();
-        let route = routes
-            .and_then(Value::as_mapping)
-            .into_iter()
-            .flatten()
-            .find(|(k, _)| k.as_str() == Some(text.as_str()) || k.as_u64() == Some(u64::from(id)))
-            .map(|(_, route)| route);
-        route
-            .and_then(|r| r.get("auth_instances"))
-            .and_then(Value::as_sequence)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    }
-
-    /// The IP address configured at `<term>.routes.<id>.media.listen`, when stated.
-    pub fn route_media_listen(&self, term: &str, id: u32) -> Option<String> {
-        let doc = self.document();
-        let routes = doc.get(term).and_then(|b| b.get("routes"))?;
-        let text = id.to_string();
-        let route = routes
-            .as_mapping()?
-            .iter()
-            .find(|(k, _)| k.as_str() == Some(text.as_str()) || k.as_u64() == Some(u64::from(id)))
-            .map(|(_, route)| route)?;
-        route
-            .at_str("media", "listen")
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
+        let routes = doc.at_map(term, "routes").cloned().unwrap_or_default();
+        RouteBlocks {
+            at: format!("{term}.routes"),
+            routes,
+        }
     }
 
     /// The block as the plane's members are judged in it: core's section words lifted off.
@@ -1257,18 +1271,13 @@ impl Settled {
             }
             if let Some(routes) = doc.at_map(term, "routes") {
                 for (rk, rv) in routes {
-                    let listen = rv.path("media", "listen").filter(|v| !v.is_null());
-                    let bare = |v: &Value| {
-                        v.as_str()
-                            .is_some_and(|s| s.trim().parse::<std::net::IpAddr>().is_ok())
-                    };
-                    if listen.is_some_and(|v| !bare(v)) {
-                        let rid = rk.as_u64().map_or_else(
-                            || rk.as_str().unwrap_or_default().to_owned(),
-                            |n| n.to_string(),
-                        );
-                        out.push(coded(SECTION_INVALID, format!("{term}.routes.{rid}.media.listen must be an IP address with no port")));
-                    }
+                    let rid = rk
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| rk.as_u64().map(|n| n.to_string()))
+                        .unwrap_or_default();
+                    let media = media_listen(&format!("{term}.routes.{rid}"), rv).err();
+                    out.extend(media.map(|why| coded(SECTION_INVALID, why)));
                     if let Some(ai) = rv.get("auth_instances").filter(|v| !v.is_null()) {
                         let bad = match ai.as_sequence() {
                             Some(seq) if !seq.is_empty() => seq
@@ -1277,11 +1286,6 @@ impl Settled {
                             _ => true,
                         };
                         if bad {
-                            let rid = rk
-                                .as_str()
-                                .map(str::to_owned)
-                                .or_else(|| rk.as_u64().map(|n| n.to_string()))
-                                .unwrap_or_default();
                             out.push(format!(
                                 "{term}.routes.{rid}.auth_instances must be a non-empty list of auth instance names"
                             ));

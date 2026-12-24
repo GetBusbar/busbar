@@ -8,7 +8,8 @@
 //! the slot table's mutex; healthy calls record nothing, so the breaker trips on consecutive faults.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
+use std::time::Instant;
 
 use busbar_kernel_breaker::cell::{
     BreakerCell, BreakerState, BreakerVerdict, FailureEffect, ProbeAdmit,
@@ -24,10 +25,27 @@ use super::{report_health, HealthCause, HealthState, SlotCell, SlotRecord, SlotT
 /// Resolves `(kind, instance_name)` to its [`BreakerCfg`].
 pub type BreakerCfgs = Arc<dyn Fn(KindCode, &str) -> BreakerCfg + Send + Sync>;
 
-pub(crate) fn unix_now() -> u64 {
+fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+/// Seconds on the monotonic clock, counted from the Unix time of the process's first reading. Every breaker
+/// deadline is armed and compared on it, so a wall-clock step never stretches or ends a cooldown.
+pub(crate) fn steady_now() -> u64 {
+    static START: OnceLock<(Instant, u64)> = OnceLock::new();
+    let (at, unix) = START.get_or_init(|| (Instant::now(), unix_now()));
+    unix.saturating_add(at.elapsed().as_secs())
+}
+
+/// `at` (read on [`steady_now`], which reads `steady` while the wall clock reads `unix`) as the Unix seconds an
+/// operator is shown; 0 (none) stays 0.
+fn shown(at: u64, steady: u64, unix: u64) -> u64 {
+    if at == 0 || steady.abs_diff(unix) <= 1 {
+        return at;
+    }
+    at.saturating_add(unix).saturating_sub(steady)
 }
 
 pub(crate) struct PluginBreaker {
@@ -212,7 +230,7 @@ impl SlotTable {
         rec: &SlotRecord,
         breaker: &PluginBreaker,
     ) {
-        let now = unix_now();
+        let now = steady_now();
         let mut moved = false;
         let mut tripped = false;
         loop {
@@ -384,7 +402,7 @@ impl SlotTable {
             breaker.answered.store(0, Ordering::Relaxed);
             breaker.ripe.store(0, Ordering::Relaxed);
         }
-        let cooldown_until = breaker.cell.cooldown_until();
+        let cooldown_until = shown(breaker.cell.cooldown_until(), now, unix_now());
         match state {
             HealthState::Stopped => tracing::error!(
                 kind = rec.kind.word(),
@@ -469,12 +487,13 @@ impl SlotTable {
             _ => "open",
         };
         let last = breaker.last.load(Ordering::Relaxed);
+        let (steady, unix) = (steady_now(), unix_now());
         Some(BreakerView {
             kind: rec.kind.word(),
             instance: Arc::clone(&rec.name),
             state,
-            since: breaker.since.load(Ordering::Relaxed),
-            cooldown_until: breaker.cell.cooldown_until(),
+            since: shown(breaker.since.load(Ordering::Relaxed), steady, unix),
+            cooldown_until: shown(breaker.cell.cooldown_until(), steady, unix),
             ok: breaker.cell.ok_count(),
             err: breaker.cell.err_count(),
             trips: breaker.trips.load(Ordering::Relaxed),
@@ -503,7 +522,7 @@ impl SlotTable {
         rec: &SlotRecord,
         breaker: &PluginBreaker,
     ) {
-        let now = unix_now();
+        let now = steady_now();
         if integrity(reason) {
             if cell.stop(epoch) {
                 self.moved(
@@ -601,7 +620,7 @@ impl SlotTable {
                 HealthState::Reopened,
                 HealthCause::Operator,
                 false,
-                unix_now(),
+                steady_now(),
             );
             return Reopen::Reopened;
         }
@@ -708,7 +727,7 @@ impl SlotTable {
         if cell.state(epoch).is_none() || breaker.cell.probe_epoch() != won {
             return;
         }
-        let now = unix_now();
+        let now = steady_now();
         match probed {
             Probed::Served | Probed::Answered => {
                 self.probe_answered_locked(epoch, &cell, &rec, &breaker, probed, now);
@@ -747,6 +766,7 @@ impl SlotTable {
 
 impl SlotTable {
     /// Longest remaining cooldown (seconds) across open/probing instances of `kind`, or `None`.
+    /// `now` is a [`steady_now`] reading.
     /// Lock-free single `Acquire` load.
     pub fn open_cooldown(&self, kind: KindCode, now: u64) -> Option<u64> {
         let at = KindCode::ALL.iter().position(|code| *code == kind)?;
@@ -914,3 +934,7 @@ impl SlotTable {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "breaker_tests.rs"]
+mod tests;

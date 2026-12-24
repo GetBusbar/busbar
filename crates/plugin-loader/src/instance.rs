@@ -2260,7 +2260,7 @@ pub(crate) fn judge_private_reach(
 pub use busbar_plugin_sdk::host_side::driver::SlotCell;
 
 mod breaker;
-pub(crate) use breaker::unix_now;
+pub(crate) use breaker::steady_now;
 pub use breaker::{
     BreakerCfgs, BreakerView, ProbeFuture, Probed, Reopen, StoreProber, UnknownKind,
 };
@@ -2304,7 +2304,7 @@ pub struct SlotTable {
     breaker_cfgs: Mutex<Option<breaker::BreakerCfgs>>,
     /// Locked only while `cold` is held.
     store_probers: Mutex<Vec<(u32, u32, breaker::StoreProber)>>,
-    /// Per-kind cooldown watermark in Unix seconds (`0` = closed); updated under `cold`, read lock-free.
+    /// Per-kind cooldown watermark on the breaker clock ([`steady_now`]; `0` = closed); updated under `cold`, read lock-free.
     open_until: [std::sync::atomic::AtomicU64; KindCode::ALL.len()],
     /// Per-kind count of integrity-stopped instances; updated under `cold`, read lock-free.
     stopped: [std::sync::atomic::AtomicU32; KindCode::ALL.len()],
@@ -2490,7 +2490,7 @@ impl SlotTable {
             return;
         };
         let epoch = cell.epoch();
-        self.before_fault_locked(epoch, &cell, &rec, &breaker, refused, unix_now());
+        self.before_fault_locked(epoch, &cell, &rec, &breaker, refused, steady_now());
         self.fault_locked(slot, epoch, reason, &cell, &rec, &breaker);
     }
 
@@ -2849,7 +2849,7 @@ pub fn probe_open_stores() {
     let (Some(table), Ok(runtime)) = (ACTIVE.get(), tokio::runtime::Handle::try_current()) else {
         return;
     };
-    for (slot, epoch, won, prober) in table.store_probes_won(unix_now()) {
+    for (slot, epoch, won, prober) in table.store_probes_won(steady_now()) {
         let table = Arc::clone(table);
         drop(runtime.spawn(async move {
             let probed = prober().await;

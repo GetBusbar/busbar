@@ -354,6 +354,11 @@ impl SecretCustody {
             .map_err(|r| (r.code, r.text))
     }
 
+    /// Whether an opened instance answers `source`.
+    pub(crate) fn admits(&self, source: &str) -> bool {
+        self.sources.contains_key(source)
+    }
+
     /// Shares the opened secret sources with caching disabled, for lease-managed renewal (`BearerLease`).
     pub(crate) fn for_lease(&self) -> Self {
         Self {

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Per-node metering and budget usage custody (`busbar.nodemtr1`, `busbar.moneywm1`).
+//! Per-node metering and budget usage custody (`busbar.nodemtr1`, `busbar.nodeuse1`, `busbar.moneywm1`).
 //!
 //! Each node writes only its own cumulative cell rows (blind `Put`) alongside its watermark `W` guarded by
 //! `Exact(prev W)` for exactly-once commits. Keys: `framed(N, [busbar.nodemtr1, day, key, lane, provider,
 //! priced_from_ms, group, version, counter, node])`, value `0x01 ‖ scale (0|6) ‖ total (i128 BE)`; day index
-//! `framed(P, [day]) = 0x01 ‖ day`; watermark `framed(W, [node]) = 0x01 ‖ node ‖ seq ‖ digest`.
+//! `framed(P, [day]) = 0x01 ‖ day`; budget rows (`busbar.nodeuse1`) are keyed by bucket and window instead;
+//! watermark `framed(W, [node]) = 0x01 ‖ node ‖ seq ‖ digest`.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use busbar_plugin_sdk::json;
@@ -27,6 +28,12 @@ pub(super) const FEE_UNIT: &str = "per_request";
 pub(super) const SESSION_FEE_UNIT: &str = "per_session";
 const TAKE_ATTEMPTS: usize = 8;
 const CHUNK_ROWS: usize = 256;
+/// The store rolled back because its database is full: never a statement about one cell.
+const CAPACITY: u32 = busbar_plugin_sdk::fail::refused::R_BUDGET;
+/// The commits a store must apply between refusals of one lone cell before that cell is unwritable.
+const PROOFS: u32 = 2;
+/// The expired windows one retention pass empties, so a backlog never holds the money loop past its stall limit.
+const PRUNE_WINDOWS: usize = 16;
 
 impl_one! {
     pub(super) fn framed(tag: u8, parts: &[&[u8]]) -> Vec<u8> { let mut key = vec![tag]; for part in parts { key.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes()); key.extend_from_slice(part); } key }
@@ -156,40 +163,6 @@ fn make_cell(
         version: String::new(),
         counter,
     }
-}
-
-#[cfg(test)]
-pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
-    let unit = &sealed.unit;
-    let Some(key_id) = unit.key.as_deref().filter(|_| {
-        (unit.money || unit.counted) && unit.instance != ADMIN && !refused_unbilled(unit)
-    }) else {
-        return Vec::new();
-    };
-    let (lane, provider) = unit_lane_provider(unit);
-    let mut cells = vec![(
-        make_cell(unit, key_id, &lane, &provider, Counter::Requests),
-        1,
-    )];
-    if !unit.money {
-        return cells;
-    }
-    let sess = unit.session_fees.min(sealed.fee_count);
-    let req = sealed.fee_count.saturating_sub(sess);
-    for (name, n) in [(FEE_UNIT, req), (SESSION_FEE_UNIT, sess)] {
-        if n > 0 {
-            let fee = Counter::Unit(name.to_owned());
-            cells.push((make_cell(unit, key_id, "", &unit.instance, fee), fees(n)));
-        }
-    }
-    for (class, micros) in unit.classes.iter().filter(|(_, m)| *m > 0) {
-        let counter = Counter::Unit(class.as_ref().to_owned());
-        cells.push((
-            make_cell(unit, key_id, &lane, &provider, counter),
-            i128::from(*micros),
-        ));
-    }
-    cells
 }
 
 impl_one! {
@@ -350,12 +323,14 @@ fn sum<K: Ord>(
     own: u64,
 ) -> Result<BTreeMap<K, i128>, String> {
     let mut sums: BTreeMap<K, i128> = BTreeMap::new();
+    // Every per-node key ends in its framed node: this node's own rows are skipped before they are parsed.
+    let mine = framed(b'N', &[&own.to_be_bytes()]);
     for (key, value) in rows {
-        let corrupt = || "a per-node ledger row does not read".to_owned();
-        let (cell, node) = parse(key).ok_or_else(corrupt)?;
-        if node == own {
+        if own != 0 && key.ends_with(&mine[1..]) {
             continue;
         }
+        let corrupt = || "a per-node ledger row does not read".to_owned();
+        let (cell, _) = parse(key).ok_or_else(corrupt)?;
         let total = decode_total(counter(&cell), value).ok_or_else(corrupt)?;
         let slot = sums.entry(cell).or_default();
         *slot = slot
@@ -365,7 +340,7 @@ fn sum<K: Ord>(
     Ok(sums)
 }
 
-// Atomic fail-closed stall latch: refuses billable admissions if unsaved money goes uncommitted past stall_limit.
+// Atomic fail-closed stall latch, stamped on the monotonic clock (`mono_ms`): refuses billable admissions if unsaved money goes uncommitted past stall_limit.
 #[derive(Debug, Default)]
 pub(super) struct Latch {
     live: AtomicBool,
@@ -393,7 +368,7 @@ impl Latch {
         pub(super) fn stamp(&self, now: u64) { let _ = self.unsaved.compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire); }
         // Reads `now` only when unsaved or writer-held money exists.
         pub(super) fn stalled_with(&self, unsaved: u64, now: impl FnOnce() -> u64) -> bool { if !self.live() { return false; } let seq = self.commit_seq.load(Ordering::Acquire); let since = match (unsaved, self.held.load(Ordering::Acquire)) { (0, 0) => return self.stalled.load(Ordering::Acquire), (0, h) => h, (u, 0) => u, (u, h) => u.min(h) }; if self.stalled.load(Ordering::Acquire) { return true; } let from = since.max(self.committed.load(Ordering::Acquire)); if now().saturating_sub(from) > self.limit.load(Ordering::Acquire) && self.commit_seq.load(Ordering::Acquire) == seq { let was = self.stalled.swap(true, Ordering::SeqCst); if self.commit_seq.load(Ordering::SeqCst) != seq { self.stalled.store(false, Ordering::Release); return false; } else if !was { crate::pipeline::warn("BUSBAR-2060: no money batch has committed for longer than the stall limit while money is unsaved; requests that would create money are refused"); } } self.stalled.load(Ordering::Acquire) }
-        pub(super) fn is_stalled(&self) -> bool { self.stalled_with(self.unsaved(), super::now_ms) }
+        pub(super) fn is_stalled(&self) -> bool { self.stalled_with(self.unsaved(), mono_ms) }
     }
 
     pub(super) fn holding(&self, since: u64) {
@@ -423,6 +398,8 @@ impl Latch {
 
 impl_one! {
     pub(super) fn stall_limit(tick_ms: u64) -> u64 { tick_ms.saturating_mul(3).max(2_000) }
+    /// Milliseconds on the process's monotonic clock: every latch stamp is on it, so a wall-clock step neither hides nor fakes a stall.
+    pub(super) fn mono_ms() -> u64 { u64::try_from(busbar_plugin_sdk::host_side::mono_epoch().elapsed().as_millis()).unwrap_or(u64::MAX) }
     fn store_error(e: StoreError) -> String { format!("the money store answered {e:?}") }
 }
 
@@ -559,22 +536,62 @@ pub(super) async fn prune_shared(store: &CoreStore, now: u64) -> Result<u64, Str
                     .is_some_and(|cells| cells.iter().all(|(c, _)| c.window == window))
             })
             .collect();
-        for chunk in rows.chunks(CHUNK_ROWS) {
-            let guards = chunk
-                .iter()
-                .map(|(key, value)| (namespace, key.clone(), Some(value.as_slice())))
-                .collect::<Vec<_>>();
-            let deletes = chunk
-                .iter()
-                .map(|(key, _)| (namespace, key.clone(), None))
-                .collect::<Vec<_>>();
-            let done = store.commit_raw(&guards, &deletes).await;
-            if done.map_err(store_error)? == Outcome::Applied {
-                gone += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-            }
+        gone += u64::try_from(delete(store, namespace, &rows).await?).unwrap_or(u64::MAX);
+    }
+    Ok(gone)
+}
+
+// Deletes `rows` of `namespace` in bounded commits, each guarded by the bytes read; how many went.
+async fn delete(
+    store: &CoreStore,
+    namespace: [u8; 16],
+    rows: &[(Vec<u8>, Vec<u8>)],
+) -> Result<usize, String> {
+    let mut gone = 0;
+    for chunk in rows.chunks(CHUNK_ROWS) {
+        let guards = chunk
+            .iter()
+            .map(|(key, value)| (namespace, key.clone(), Some(value.as_slice())))
+            .collect::<Vec<_>>();
+        let deletes = chunk
+            .iter()
+            .map(|(key, _)| (namespace, key.clone(), None))
+            .collect::<Vec<_>>();
+        let done = store.commit_raw(&guards, &deletes).await;
+        if done.map_err(store_error)? == Outcome::Applied {
+            gone += chunk.len();
         }
     }
     Ok(gone)
+}
+
+// Deletes every node's budget rows of windows older than `HORIZON_S` (never lifetime window 0), then each window's
+// index row. One pass takes the oldest `PRUNE_WINDOWS`; `true` when more may wait. Metering rows stay: they are the
+// usage record, and its retention is the operator's.
+pub(super) async fn prune_nodes(store: &CoreStore, now: u64) -> Result<bool, String> {
+    let before = now.saturating_sub(HORIZON_S);
+    // Index keys sort by time, so the oldest windows are on the first page.
+    let page = store.scan_raw(USAGE, b"P", None).await;
+    let page = page.map_err(store_error)?;
+    let old = page
+        .rows
+        .iter()
+        .filter_map(|(key, value)| index_time(key, value.as_slice()))
+        .filter(|window| expired(*window, before))
+        .take(PRUNE_WINDOWS);
+    let mut emptied = 0;
+    for window in old {
+        let namespace = partition(&USAGE, &[&window.to_be_bytes()]);
+        let rows = scan(store, namespace, &framed(b'N', &[&USAGE])).await?;
+        let ours = |key: &[u8]| Use::parse(key).is_some_and(|(cell, _)| cell.window == window);
+        if rows.iter().all(|(key, _)| ours(key))
+            && delete(store, namespace, &rows).await? == rows.len()
+        {
+            delete(store, USAGE, &[(index_key(window), index_value(window))]).await?;
+            emptied += 1;
+        }
+    }
+    Ok(emptied == PRUNE_WINDOWS)
 }
 
 fn index_time(key: &[u8], value: &[u8]) -> Option<u64> {
@@ -592,13 +609,10 @@ async fn family(
     tag: u8,
     times: &[u64],
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
-    let mut rows = Vec::new();
-    for (key, value) in scan(store, family, b"P").await? {
-        let time = index_time(&key, &value).ok_or("a ledger partition index row does not read")?;
-        if times.contains(&time) {
-            let prefix = framed(tag, &[&family]);
-            rows.extend(scan(store, partition(&family, &[&time.to_be_bytes()]), &prefix).await?);
-        }
+    // The wanted partitions are named by their times: no index is read, however many windows it holds.
+    let (mut rows, prefix) = (Vec::new(), framed(tag, &[&family]));
+    for time in times.iter().collect::<BTreeSet<_>>() {
+        rows.extend(scan(store, partition(&family, &[&time.to_be_bytes()]), &prefix).await?);
     }
     Ok(rows)
 }
@@ -684,6 +698,8 @@ pub(super) struct Writer<'s> {
     store: &'s CoreStore,
     node: u64,
     own: BTreeMap<Row, i128>,
+    // The partitions whose index row this process wrote, so a batch never looks for one among its rows.
+    indexed: BTreeSet<([u8; 16], u64)>,
     mark: Watermark,
     held: Option<Held<'s>>,
     carry: BTreeMap<Row, i128>,
@@ -692,7 +708,12 @@ pub(super) struct Writer<'s> {
     unexplained: u32,
     terminal: bool,
     dropped_unbilled: bool,
+    // The next commit is a bare watermark: whether the store commits at all, apart from any cell.
     probe: bool,
+    // A cell refused alone, and the commits applied since; it waits behind every other cell.
+    suspect: Option<(Row, u32)>,
+    // Whether the store took money since the last cell it was let off.
+    billed: bool,
     evicted_meter_cutoff: u64,
     evicted_use_max: u64,
     adopted_meter: Vec<(Cell, u128)>,
@@ -701,10 +722,8 @@ pub(super) struct Writer<'s> {
 enum Sent {
     Applied,
     Again,
-    Refused {
-        // True on `StoreError::Refused` (triggers batch halving) vs `Outcome::Conflict`.
-        capacity: bool,
-    },
+    // The refusal code, or `None` for `Outcome::Conflict`.
+    Refused(Option<u32>),
 }
 
 impl<'s> Writer<'s> {
@@ -737,6 +756,7 @@ impl<'s> Writer<'s> {
             store,
             node,
             own: BTreeMap::new(),
+            indexed: BTreeSet::new(),
             mark,
             held: None,
             carry: BTreeMap::new(),
@@ -746,6 +766,8 @@ impl<'s> Writer<'s> {
             terminal: false,
             dropped_unbilled: false,
             probe: false,
+            suspect: None,
+            billed: false,
             evicted_meter_cutoff: 0,
             evicted_use_max: 0,
             adopted_meter: Vec::new(),
@@ -782,7 +804,13 @@ impl<'s> Writer<'s> {
     }
 
     fn batch(&mut self) -> Result<Option<Held<'s>>, String> {
-        let deltas: BTreeMap<Row, i128> = {
+        let aside = match &self.suspect {
+            Some((row, _)) if self.carry.len() > 1 => self.carry.remove_entry(row),
+            _ => None,
+        };
+        let deltas: BTreeMap<Row, i128> = if self.probe {
+            BTreeMap::new()
+        } else {
             let at = self.carry.keys().nth(self.rows).cloned();
             match at {
                 Some(at) => {
@@ -792,7 +820,9 @@ impl<'s> Writer<'s> {
                 None => std::mem::take(&mut self.carry),
             }
         };
+        self.carry.extend(aside);
         let (mut totals, mut writes) = (BTreeMap::new(), Vec::new());
+        let mut fresh = BTreeSet::new();
         let mut digest = busbar_crypto::Sha256::new();
         for (cell, delta) in &deltas {
             let total = self.own.get(cell).copied().unwrap_or(0).checked_add(*delta);
@@ -805,12 +835,7 @@ impl<'s> Writer<'s> {
             digest.update(&value);
             // A partition this node has no row in yet gets its index row (identical bytes from every node).
             let (family, time) = cell.family();
-            if !self
-                .own
-                .keys()
-                .chain(totals.keys())
-                .any(|known: &Row| known.family() == (family, time))
-            {
+            if !self.indexed.contains(&(family, time)) && fresh.insert((family, time)) {
                 writes.push((
                     family,
                     index_key(time),
@@ -874,7 +899,8 @@ impl<'s> Writer<'s> {
         let missing: Vec<Row> = self
             .carry
             .keys()
-            .take(self.rows)
+            // One more than a batch: the suspect among them is passed over.
+            .take(self.rows.saturating_add(1))
             .filter(|r| {
                 !self.own.contains_key(*r)
                     && match r {
@@ -917,33 +943,42 @@ impl<'s> Writer<'s> {
         ) {
             return self.stop(why);
         }
-        let mut committed = false;
+        // Whether money applied in this tick, and whether anything did (a bare watermark bills nothing).
+        let (mut committed, mut applied) = (false, false);
+        // Money that applied before a deferral is progress: the tick reports it, and the rest waits for the next one.
+        let deferred = |committed: bool| {
+            if committed {
+                Tick::Committed
+            } else {
+                Tick::Held
+            }
+        };
         loop {
             if self.held.is_none() {
                 if self.carry.is_empty() && !self.probe {
-                    return if committed {
-                        Tick::Committed
-                    } else {
-                        Tick::Idle
-                    };
+                    return if applied { Tick::Committed } else { Tick::Idle };
                 }
                 if self.rehydrate_evicted().await.is_err() {
-                    return Tick::Held;
+                    return deferred(committed);
                 }
                 match self.batch() {
                     Ok(Some(held)) => self.held = Some(held),
-                    Ok(None) => return Tick::Held,
+                    Ok(None) => return deferred(committed),
                     Err(why) => return self.stop(&why),
                 }
             }
             match self.send().await {
                 Sent::Applied => {
-                    self.adopt();
-                    self.probe = false;
-                    committed = true;
+                    committed |= self.adopt();
+                    applied = true;
                 }
-                Sent::Again => return Tick::Held,
-                Sent::Refused { capacity } => return self.refused(capacity).await,
+                Sent::Again => return deferred(committed),
+                Sent::Refused(code) => {
+                    return match self.refused(code).await {
+                        Tick::Held => deferred(committed),
+                        tick => tick,
+                    }
+                }
             }
         }
     }
@@ -954,14 +989,15 @@ impl<'s> Writer<'s> {
         };
         match self.store.redrive(&held.attempt).await {
             Ok(Outcome::Applied) => Sent::Applied,
-            Ok(Outcome::Conflict) => Sent::Refused { capacity: false },
-            Err(StoreError::Refused(_)) => Sent::Refused { capacity: true },
+            Ok(Outcome::Conflict) => Sent::Refused(None),
+            Err(StoreError::Refused(code)) => Sent::Refused(Some(code)),
             Err(_) => Sent::Again,
         }
     }
 
-    // Reconciles a refused commit via stored `W`: target applied, unchanged retries/halves on capacity, other writer terminates.
-    async fn refused(&mut self, capacity: bool) -> Tick {
+    // Reconciles a refused commit via stored `W`: the target applied, an unchanged mark retries (a refusal halves the
+    // batch), another writer's mark terminates.
+    async fn refused(&mut self, code: Option<u32>) -> Tick {
         let Ok(stored) = self.stored().await else {
             return Tick::Held;
         };
@@ -979,23 +1015,21 @@ impl<'s> Writer<'s> {
         }
         let (deltas, attempt) = (held.deltas, held.attempt);
         drop(attempt);
-        if capacity {
+        if let Some(code) = code {
+            if deltas.is_empty() {
+                // The store refuses even a bare watermark: no cell is to blame. With nothing else to send it is sent
+                // again, since only a commit clears the stall latch.
+                (self.probe, self.suspect, self.refusals) = (self.carry.is_empty(), None, 0);
+                return Tick::Held;
+            }
             self.refusals += 1;
             if self.refusals >= 2 {
                 self.refusals = 0;
-                if deltas.len() == 1 {
-                    for (cell, delta) in &deltas {
-                        crate::pipeline::warn(&format!(
-                            "BUSBAR-8036: node_{:016x}'s money cell {cell:?} (delta {delta}) is refused alone by the \
-                             store and is unbilled",
-                            self.node
-                        ));
-                    }
-                    self.dropped_unbilled = true;
-                    self.probe = true;
+                if deltas.len() > 1 {
+                    self.rows = deltas.len() / 2;
+                } else if code != CAPACITY && self.unwritable(&deltas) {
                     return Tick::Held;
                 }
-                self.rows = (deltas.len() / 2).max(1);
             }
         } else {
             self.unexplained += 1;
@@ -1010,19 +1044,60 @@ impl<'s> Writer<'s> {
         Tick::Held
     }
 
-    fn adopt(&mut self) {
-        if let Some(held) = self.held.take() {
-            for (row, delta) in &held.deltas {
-                if let Row::Meter(c) = row {
-                    if *delta > 0 {
-                        self.adopted_meter.push((c.clone(), delta.unsigned_abs()));
-                    }
+    // Whether the lone cell of `deltas` is proven unwritable: the store applied `PROOFS` commits between refusals of
+    // this one cell, and took other money since the last cell dropped (a store that takes only the watermark refuses
+    // money, not a cell). Such a cell is named and dropped; until then it stays carried and a bare watermark is sent
+    // next. A store at capacity proves nothing about a cell and never gets here.
+    fn unwritable(&mut self, deltas: &BTreeMap<Row, i128>) -> bool {
+        let Some((cell, delta)) = deltas.first_key_value() else {
+            return false;
+        };
+        self.probe = true;
+        let proofs = match &self.suspect {
+            Some((suspect, proofs)) if suspect == cell => *proofs,
+            _ => 0,
+        };
+        if proofs < PROOFS || !self.billed {
+            self.suspect = Some((cell.clone(), proofs));
+            return false;
+        }
+        crate::pipeline::warn(&format!(
+            "BUSBAR-8036: node_{:016x}'s money cell {cell:?} (delta {delta}) is refused alone by a store that \
+             commits others, and is unbilled",
+            self.node
+        ));
+        (self.suspect, self.dropped_unbilled, self.billed) = (None, true, false);
+        true
+    }
+
+    // Takes the applied batch into this node's totals; whether it billed any money.
+    fn adopt(&mut self) -> bool {
+        let Some(held) = self.held.take() else {
+            return false;
+        };
+        let billed = !held.deltas.is_empty();
+        for (row, delta) in &held.deltas {
+            if let Row::Meter(c) = row {
+                if *delta > 0 {
+                    self.adopted_meter.push((c.clone(), delta.unsigned_abs()));
                 }
             }
-            self.own.extend(held.totals);
-            self.mark = held.next;
-            (self.unexplained, self.refusals) = (0, 0);
         }
+        if matches!(&self.suspect, Some((cell, _)) if held.totals.contains_key(cell)) {
+            self.suspect = None;
+        } else if let Some((_, proofs)) = self.suspect.as_mut() {
+            *proofs = proofs.saturating_add(1);
+        }
+        if billed {
+            // Batches grow back once the store takes them.
+            self.rows = self.rows.saturating_mul(2).min(CHUNK_ROWS);
+            self.billed = true;
+        }
+        self.indexed.extend(held.totals.keys().map(Row::family));
+        self.own.extend(held.totals);
+        self.mark = held.next;
+        (self.unexplained, self.refusals, self.probe) = (0, 0, false);
+        billed
     }
 
     impl_one! {
@@ -1052,6 +1127,10 @@ impl<'s> Writer<'s> {
                     .chain(self.held.iter().flat_map(|h| h.deltas.keys()))
                     .any(|r| matches!(r, Row::Use(u) if u.window == win))
         };
+        self.indexed.retain(|(family, time)| match *family {
+            METERING => *time >= cutoff,
+            _ => live_win(*time),
+        });
         let mut max_evicted_win = 0u64;
         self.own.retain(|row, _| match row {
             Row::Meter(c) => c.day >= cutoff,

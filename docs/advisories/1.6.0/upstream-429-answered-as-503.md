@@ -39,9 +39,7 @@ timeout).
 
 1. In earlier builds (`crates/busbar-engine/src/exchange.rs`), before the first response byte
    reached the client, an upstream `429` was handled as a transient upstream fault alongside `408`
-   and `5xx` rather than being relayed verbatim. (The standalone classifier crate
-   `crates/busbar-kernel-breaker/src/classify.rs` and `port.rs` likewise maps
-   `WireFault::RateLimit` to `Disposition::TransientUpstream`.)
+   and `5xx` rather than being relayed verbatim.
 2. Recording the failure against the lane breaker (`LaneStats::record` in
    `crates/busbar-engine/src/pipeline.rs`) depends on credential ownership and the consecutive
    failure threshold:
@@ -94,8 +92,6 @@ integrator awareness, not as a fix-tracked defect.
   `streak >= trip` (default `consecutive_n: 3` from `crates/busbar-config/src/planes.rs`) and
   honors upstream `Retry-After` cooldowns bounded by `limits.max_honored_retry_after_secs`;
   `UNAVAILABLE` handles gateway capacity refusals with `503` and `Retry-After: 1`.
-- `crates/busbar-kernel-breaker/src/classify.rs` and `port.rs`: standalone breaker classifier maps
-  `WireFault::RateLimit` to `Disposition::TransientUpstream` and carries `retry_after`.
 
 ## Remediation / operator action
 

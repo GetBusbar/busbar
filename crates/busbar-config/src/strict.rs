@@ -45,6 +45,7 @@ groups.*.child_default limits";
 const NOT_AVAILABLE: &str = "\
 auth.login_limits||hosted sign-in and the admin API run their built-in limits
 client_address||a client is told apart by its socket address; set the address at the proxy that fronts busbar
+plugins.breakers||a plugin instance's breaker is fixed and takes no settings
 pricing||price a plane under its own `rate_card` and `fees`
 advanced.wait_for_commit|false|an answer is released before its audit line is committed
 outbound.http1_only|false|the HTTP transport chooses the protocol

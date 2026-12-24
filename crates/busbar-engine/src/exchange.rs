@@ -3204,9 +3204,8 @@ async fn exchanges_slow(
                     match lease.resolve_async(&member.name).await {
                         crate::snapshot::Lease::Value(val) => Some((
                             Box::<str>::from("authorization"),
-                            SecureVec::from(val.as_bytes()),
+                            SecureVec::from(val.0.as_bytes()),
                         )),
-                        crate::snapshot::Lease::Absent => None,
                         crate::snapshot::Lease::Revoked if first => {
                             return Ok(Tried::fail(
                                 503,
@@ -4643,7 +4642,7 @@ async fn probe_on(
 impl_one! {
     /// The credential lines a probe or sighting exchange carries, as a request's would: the member's minted ones, its request
     /// signature and its leased bearer; none on an exchange the plane states uncredentialed.
-    async fn probe_lines( serving: &Serving, member: &Member, (ex, dialled): (&UpEx, &busbar_host::kinds::Transport), minted: &[(Box<str>, SecureVec)], ) -> Result<Vec<(Box<str>, SecureVec)>, String> { if ex.outbound == p::OUTBOUND_NONE { return Ok(Vec::new()); } let mut lines = minted.to_vec(); let (signature, _, _) = signed(serving, member, (ex, dialled)).await.map_err(|code| format!("the member's probe was not signed (error_kind={code})"))?; lines.extend(signature); if let Some(lease) = &member.bearer_lease { match lease.resolve_async(&member.name).await { crate::snapshot::Lease::Value(val) => lines.push(( Box::<str>::from("authorization"), SecureVec::from(val.as_bytes()), )), crate::snapshot::Lease::Absent => {} crate::snapshot::Lease::Revoked => { return Err("the member's leased credential is unavailable".to_owned()); } } } Ok(lines) }
+    async fn probe_lines( serving: &Serving, member: &Member, (ex, dialled): (&UpEx, &busbar_host::kinds::Transport), minted: &[(Box<str>, SecureVec)], ) -> Result<Vec<(Box<str>, SecureVec)>, String> { if ex.outbound == p::OUTBOUND_NONE { return Ok(Vec::new()); } let mut lines = minted.to_vec(); let (signature, _, _) = signed(serving, member, (ex, dialled)).await.map_err(|code| format!("the member's probe was not signed (error_kind={code})"))?; lines.extend(signature); if let Some(lease) = &member.bearer_lease { match lease.resolve_async(&member.name).await { crate::snapshot::Lease::Value(val) => lines.push(( Box::<str>::from("authorization"), SecureVec::from(val.0.as_bytes()), )), crate::snapshot::Lease::Revoked => { return Err("the member's leased credential is unavailable".to_owned()); } } } Ok(lines) }
 }
 
 /// A probe's client: nothing a plane renders for it goes anywhere.

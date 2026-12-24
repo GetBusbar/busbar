@@ -107,6 +107,12 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     }
     for provider in providers {
         refusals.extend(provider.acceptance_refused.clone());
+        if holds_userinfo(&provider.base_url) {
+            refusals.push(format!(
+                "providers.{}.base_url holds a user name or password: remove it and state the credential in `api_key`",
+                provider.name
+            ));
+        }
         credential(provider, stamped, &mut refusals);
     }
     let migration = match open_relay(doc).filter(|_| !stamped) {
@@ -122,6 +128,13 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
         refusals,
         migration,
     }
+}
+
+/// Whether `url`'s authority carries `user[:password]@`.
+fn holds_userinfo(url: &str) -> bool {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .is_some_and(|authority| authority.contains('@'))
 }
 
 const ACCEPT_MISSING: &str = "is missing: name plaintext, unverified_tls or both";

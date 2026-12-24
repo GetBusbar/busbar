@@ -4,7 +4,7 @@ version = "1.6.0"
 publish = false
 edition = "2021"
 rust-version = "1.97"
-description = "The breaker unit: per-(pool, destination) circuit breaker (trip/cooldown/half-open) and lifetime request budget."
+description = "One standalone circuit-breaker cell (trip, cooldown, half-open probe) and its configuration, kept per plugin instance by plugin-loader."
 license = "Apache-2.0"
 
 [lib]

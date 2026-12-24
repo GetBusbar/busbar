@@ -134,7 +134,7 @@ pub(crate) fn scan_once(table: &SlotTable) {
             table.hung(slot, epoch, entry, busy_ms, &Holder::of(held))
         },
     );
-    table.tend(crate::instance::unix_now());
+    table.tend(crate::instance::steady_now());
     table
         .scrubs()
         .visit(busbar_plugin_sdk::host_side::scrub::Scrub::reclaim);

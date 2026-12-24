@@ -1036,7 +1036,7 @@ With no store/keys, one unambiguous rule: `GET /keys` answers `200` with an empt
 
 ## Groups
 
-The `groups:` limit tree, where every limit lives (keys are pure auth), is fully readable and mutable at runtime under `/api/v1/admin/groups`. Reads are `read-only` scope; every mutation is `full`. The read shape (`GroupView`) is `{name, parent?, enabled, limits, child_default?}`; each limit is projected **explicitly** as `{metric, amount, per?, member_set?, on_exhaust?, downgrade_to?}` (`metric` ∈ `requests`|`tokens`|`budget`|`concurrent`; `per` absent only for `concurrent`; `member_set` present only on a set-scoped limit, naming the set; the 1.5.5 read named it `pool`). The config file's compact `{ budget: 3000, per: month }` form is write-side sugar, a consumer never has to know the metric is the map key. The **write** verbs accept a `GroupCfg` verbatim: paste a `groups:` block from config.yaml.
+The `groups:` limit tree, where every limit lives (keys are pure auth), is fully readable and mutable at runtime under `/api/v1/admin/groups`. Reads are `read-only` scope; every mutation is `full`. The read shape (`GroupView`) is `{name, parent?, enabled, limits, child_default?}`; each limit is projected **explicitly** as `{metric, amount, per?, member_set?, on_exhaustion?}` (`metric` ∈ `requests`|`tokens`|`budget`|`concurrent`; `per` absent only for `concurrent`; `member_set` present only on a set-scoped limit, naming the set; the 1.5.5 read named it `pool`). The config file's compact `{ budget: 3000, per: month }` form is write-side sugar, a consumer never has to know the metric is the map key. The **write** verbs accept a `GroupCfg` verbatim: paste a `groups:` block from config.yaml.
 
 ### Reading the tree
 
