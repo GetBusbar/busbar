@@ -280,6 +280,8 @@ impl Image {
                 (KindCode::Plane, g::D_FACTS) => {
                     if let Ok(m) = rec.pod::<busbar_plugin_sdk::records::MaskRec>() {
                         out.trip_only = (m.mask & busbar_plugin_sdk::plane::FB_TRIP_ONLY) != 0;
+                        out.verify_manifest |=
+                            (m.mask & busbar_plugin_sdk::plane::FB_VERIFY_MANIFEST) != 0;
                     }
                 }
                 (KindCode::Plane, pt::D_ADOPTS_ROOT) => {
@@ -328,13 +330,6 @@ impl Image {
                 }
                 (KindCode::Plane, pt::D_GROUP_PATH) => {
                     out.groups.extend(rec.text().ok().map(str::to_owned));
-                }
-                (KindCode::Plane, g::D_FACTS) => {
-                    if let Ok(bits) = rec.pod::<busbar_plugin_sdk::records::U64Rec>() {
-                        if bits.value & busbar_plugin_sdk::plane::FB_VERIFY_MANIFEST != 0 {
-                            out.verify_manifest = true;
-                        }
-                    }
                 }
                 (KindCode::Plane, g::D_METHODS) => {
                     if let Ok(bits) = rec.pod::<busbar_plugin_sdk::records::U64Rec>() {

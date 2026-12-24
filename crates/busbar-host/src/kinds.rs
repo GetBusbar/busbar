@@ -632,12 +632,9 @@ impl Plane {
                     }
                 }
                 busbar_plugin_sdk::records::tag::D_FACTS => {
-                    if rec
+                    verify_manifest |= rec
                         .pod::<busbar_plugin_sdk::records::U64Rec>()
-                        .is_ok_and(|b| b.value & p::FB_VERIFY_MANIFEST != 0)
-                    {
-                        verify_manifest = true;
-                    }
+                        .is_ok_and(|b| b.value & p::FB_VERIFY_MANIFEST != 0);
                 }
                 _ => {}
             }
