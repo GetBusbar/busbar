@@ -304,8 +304,8 @@ mod grow_class_tests {
         let mut lease = OutLease::new(vec![0u8; 1 << 20], max_out).expect("a lease");
         assert_eq!(
             lease.raw.cap(),
-            CLASSES[0],
-            "initial window is one base page"
+            WINDOW_QUANTUM,
+            "initial window is one exposure quantum"
         );
         {
             let mut out = Out::new(lease.arm(), &HOST);
@@ -329,8 +329,8 @@ mod grow_class_tests {
         let lease = OutLease::new(vec![0u8; 64 << 10], 64 << 20).expect("a lease");
         assert_eq!(
             lease.raw.cap(),
-            CLASSES[0],
-            "initial exposure of a large pooled block must not exceed one base page"
+            WINDOW_QUANTUM,
+            "initial exposure of a large pooled block must not exceed one quantum"
         );
         let (buf, len) = lease.into_buf();
         assert_eq!((buf.len(), len), (64 << 10, 0));
@@ -564,7 +564,7 @@ impl OutLease<'static> {
     /// Leases an already-zeroed `buf` without re-zeroing; writable window is clamped to `min(buf.len(), max_out)`.
     /// `Err` hands `buf` back untouched when `DEPTH` is reached.
     pub fn clean(mut buf: Vec<u8>, max_out: usize) -> Result<Self, Vec<u8>> {
-        let window = window_of(CLASSES[0], 0, buf.len(), max_out);
+        let window = window_of(WINDOW_QUANTUM, 0, buf.len(), max_out);
         let raw = RawOut::over(buf.get_mut(..window).unwrap_or(&mut []));
         let Some(serial) = NEXT_LEASE.get().checked_add(1) else {
             return Err(buf);
@@ -999,12 +999,15 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         let recycler = RECYCLER.get();
         let mut next = grown_block(recycler, want, buf.len(), max_out);
         GROWN.set(GROWN.get().wrapping_add(1));
-        top.exposed = window_of(want, top.exposed, next.len(), max_out);
+        let old_exposed = top.exposed;
+        top.exposed = window_of(want, old_exposed, next.len(), max_out);
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
             crate::raw::copy_secret_bytes(dst, src);
         }
-        buf.fill(0);
-        core::hint::black_box(&*buf);
+        if let Some(used) = buf.get_mut(..old_exposed.min(buf.len())) {
+            used.fill(0);
+            core::hint::black_box(&*used);
+        }
         raw.repoint(next.get_mut(..top.exposed).unwrap_or(&mut []));
         let outgrown = core::mem::replace(buf, next);
         if let Some(recycler) = recycler {
@@ -1014,18 +1017,19 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
     })
 }
 
+/// Initial writable exposure quantum inside a class-0 block (1 KiB; grows 1 KiB -> 2 KiB -> 4 KiB).
+const WINDOW_QUANTUM: usize = 1 << 10;
+
 /// Output buffer size classes (4 KiB, 64 KiB, 1 MiB, 16 MiB).
 pub const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
 
-// How much of a `block`-byte buffer the plugin may write once `want` bytes fit: grows geometrically in `CLASSES[0]`
-// steps (`want.max(exposed * 2)` rounded up to 4 KiB) so large pooled blocks never dirty untouched pages on wipe.
+// How much of a `block`-byte buffer the plugin may write once `want` bytes fit: grows geometrically from
+// 1 KiB (`1024 -> 2048 -> 4096`) inside a 4 KiB block, then in 4 KiB (`CLASSES[0]`) steps above 4 KiB.
 fn window_of(want: usize, exposed: usize, block: usize, max_out: usize) -> usize {
     let cap = block.min(max_out);
     let target = want.max(exposed.saturating_mul(2)).min(cap);
-    target
-        .checked_next_multiple_of(CLASSES[0])
-        .unwrap_or(cap)
-        .min(cap)
+    let step = if target < CLASSES[0] { WINDOW_QUANTUM } else { CLASSES[0] };
+    target.checked_next_multiple_of(step).unwrap_or(cap).min(cap)
 }
 
 fn grown_block(

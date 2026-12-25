@@ -387,6 +387,13 @@ impl BufQueues {
             queues: Some(self),
         }
     }
+    /// Acquires a buffer sized up front for at least `initial` bytes (clamped to `[CLASSES[0], max_out]`).
+    pub fn acquire_sized(&'static self, initial: usize, max_out: usize) -> HostOut {
+        HostOut {
+            buf: Some(self.take(initial.clamp(CLASSES[0], max_out.max(CLASSES[0])), max_out)),
+            queues: Some(self),
+        }
+    }
     /// A buffer holding `bytes` verbatim (an `open` request: the bound config is not a record frame), growing up
     /// to `max_out`. Full when `bytes` does not fit.
     pub fn acquire_with(
@@ -522,7 +529,7 @@ impl BufQueues {
 
 // Per-thread magazine capacities (classes 0..=1; classes 2..=3 use the shared queue only, bounding
 // per-worker idle RSS) and refill/spill batch sizes.
-const LOCAL_CAP: [usize; 4] = [4, 1, 0, 0];
+const LOCAL_CAP: [usize; 4] = [8, 1, 0, 0];
 const BATCH: [usize; 4] = [2, 1, 0, 0];
 const MAG: usize = 8;
 const TRIM_EVERY: u32 = 1024;

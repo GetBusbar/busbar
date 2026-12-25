@@ -606,7 +606,7 @@ impl_one! {
 impl_one! {
     fn accept_driver(doors: Share, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let Ok(runtime) = crate::rt::current_thread().map_err(|e| { let _ = ready.send(Err(format!("cannot start accept runtime: {e}"))); }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(doors.len()); for (socket, door) in doors { let Ok(listener) = TcpListener::from_std(socket).map_err(|e| { let _ = ready.send(Err(format!("cannot register listener socket: {e}"))); }) else { for h in handles { h.abort(); let _ = h.await; } return; }; handles.push(tokio::task::spawn_local(accept_handoff(listener, door, txs.clone(), Arc::clone(&active_counts), accept_stopped.clone()))); } drop(txs); let _ = ready.send(Ok(())); let _ = accept_stopped.wait_for(|s| *s).await; for h in handles { h.abort(); let _ = h.await; } }); }
     async fn accept_handoff(listener: TcpListener, door: Door, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>) { let (n_workers, mut rr, mut backoff, mut told) = (txs.len(), 0usize, Duration::ZERO, None); loop { let res = tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = listener.accept() => res }; match res { Ok((stream, peer)) => { let Some(slot) = Slot::take(&door.gate) else { drop(stream); LISTENER_REFUSED.fetch_add(1, Ordering::AcqRel); backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); let at = listener.local_addr().map(|a| a.to_string()).unwrap_or_default(); crate::console(2, format_args!(" WARN busbar: listen: a connection past the listener's cap was closed unanswered; accepting again after the backoff listen={at} peer={peer} max_conns={} backoff_ms={}", door.gate.max, backoff.as_millis())); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } continue; }; backoff = Duration::ZERO; let Ok(stream) = stream.into_std() else { continue; }; let (mut best, mut best_load) = (rr % n_workers, active_counts[rr % n_workers].load(Ordering::Relaxed)); for step in 1..n_workers { let idx = (rr + step) % n_workers; let load = active_counts[idx].load(Ordering::Relaxed); if load < best_load { best = idx; best_load = load; } } rr = rr.wrapping_add(1); let mut pending = Some(Accepted { stream, peer, accepted_at: cached_now(), door: door.clone(), slot, count_guard: None }); for step in 0..n_workers { let Some(mut acc) = pending.take() else { break }; let idx = (best + step) % n_workers; active_counts[idx].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), idx)); match txs[idx].try_send(acc) { Ok(()) => break, Err(tokio::sync::mpsc::error::TrySendError::Full(mut back)) => { back.count_guard = None; pending = Some(back); } Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return } }; if let Some(mut acc) = pending { active_counts[best].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), best)); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = txs[best].send(acc) => if res.is_err() { return; } } } } Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => {} Err(e) => { accept_failed(&listener, &e, &mut told); backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } } } } }
-    fn worker_handoff<E: Exchange>(mut rx: tokio::sync::mpsc::Receiver<Accepted>, _worker_idx: usize, _active_counts: Arc<[AtomicUsize]>, exchange: Arc<E>, stopped: watch::Receiver<bool>, listeners_open: Arc<AtomicUsize>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let mut ready = Some(ready); let Ok(runtime) = crate::rt::current_thread().map_err(|e| { listeners_open.fetch_sub(1, Ordering::Release); if let Some(tx) = ready.take() { let _ = tx.send(Err(format!("cannot start a worker runtime: {e}"))); } }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let (active, drained, local_stop) = (Rc::new(Cell::new(0usize)), Rc::new(Notify::new()), LocalStop::new()); let (stop_done, idle_reaper) = (spawn_stop_mirror(stopped, local_stop.clone()), spawn_idle_reaper(local_stop.clone())); let handoff = { let (active, drained, local_stop, listeners_open) = (Rc::clone(&active), Rc::clone(&drained), local_stop.clone(), Arc::clone(&listeners_open)); tokio::task::spawn_local(async move { while let Some(acc) = rx.recv().await { let Ok(stream) = TcpStream::from_std(acc.stream) else { continue; }; active.set(active.get() + 1); let (guard, cd, ex, stop) = (ConnGuard { active: Rc::clone(&active), drained: Rc::clone(&drained) }, acc.count_guard, Arc::clone(&exchange), local_stop.clone()); tokio::task::spawn_local(async move { let _cd = cd; conn(stream, acc.peer, acc.accepted_at, acc.door, (acc.slot, guard), ex, stop).await; }); } listeners_open.fetch_sub(1, Ordering::Release); }) }; if let Some(tx) = ready.take() { let _ = tx.send(Ok(())); } let _ = stop_done.await; let _ = handoff.await; idle_reaper.abort(); let _ = idle_reaper.await; drained_or_cut(&active, &drained).await; }); }
+    fn worker_handoff<E: Exchange>(mut rx: tokio::sync::mpsc::Receiver<Accepted>, _worker_idx: usize, _active_counts: Arc<[AtomicUsize]>, exchange: Arc<E>, stopped: watch::Receiver<bool>, listeners_open: Arc<AtomicUsize>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let mut ready = Some(ready); let Ok(runtime) = crate::rt::current_thread().map_err(|e| { listeners_open.fetch_sub(1, Ordering::Release); if let Some(tx) = ready.take() { let _ = tx.send(Err(format!("cannot start a worker runtime: {e}"))); } }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let (active, drained, local_stop) = (Rc::new(Cell::new(0usize)), Rc::new(Notify::new()), LocalStop::new()); let (stop_done, idle_reaper) = (spawn_stop_mirror(stopped, local_stop.clone()), spawn_idle_reaper(local_stop.clone())); let handoff = { let (active, drained, local_stop, listeners_open) = (Rc::clone(&active), Rc::clone(&drained), local_stop.clone(), Arc::clone(&listeners_open)); tokio::task::spawn_local(async move { let spawn_one = |acc: Accepted| { let Ok(stream) = TcpStream::from_std(acc.stream) else { return; }; active.set(active.get() + 1); let (guard, cd, ex, stop) = (ConnGuard { active: Rc::clone(&active), drained: Rc::clone(&drained) }, acc.count_guard, Arc::clone(&exchange), local_stop.clone()); tokio::task::spawn_local(async move { let _cd = cd; conn(stream, acc.peer, acc.accepted_at, acc.door, (acc.slot, guard), ex, stop).await; }); }; while let Some(first) = rx.recv().await { spawn_one(first); for _ in 0..7 { match rx.try_recv() { Ok(next) => spawn_one(next), Err(_) => break } } } listeners_open.fetch_sub(1, Ordering::Release); }) }; if let Some(tx) = ready.take() { let _ = tx.send(Ok(())); } let _ = stop_done.await; let _ = handoff.await; idle_reaper.abort(); let _ = idle_reaper.await; drained_or_cut(&active, &drained).await; }); }
     /// Waits for the open connections to end: at most 20 s, and not past one more stop signal.
     async fn drained_or_cut(active: &Cell<usize>, drained: &Notify) { let mut cut = DRAIN_CUT.subscribe(); let ended = async { while active.get() > 0 { drained.notified().await; } }; tokio::select! { () = ended => {} _ = cut.wait_for(|cut| *cut) => {} () = tokio::time::sleep(Duration::from_secs(20)) => {} } }
 }
@@ -1221,9 +1221,12 @@ impl Answer<'_> {
 }
 
 impl_one! {
+    thread_local! { static WRITE_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
+    struct ScratchWipe<'a>(std::cell::RefMut<'a, Vec<u8>>, usize);
+    impl Drop for ScratchWipe<'_> { fn drop(&mut self) { let end = self.1.min(self.0.len()); wipe_bytes(&mut self.0[..end]); } }
     struct WipeStack<const N: usize>([u8; N], usize);
     impl<const N: usize> Drop for WipeStack<N> { fn drop(&mut self) { wipe_bytes(&mut self.0[..self.1]); } }
-    fn try_write_vectored_plain(tcp: &TcpStream, iov: &[std::io::IoSlice<'_>], all_payload: bool) -> Result<usize, String> { let res = if iov.len() == 1 { tcp.try_write(iov[0].as_ref()) } else { let total: usize = iov.iter().map(|s| s.len()).sum(); if total <= 4096 { let mut stack = WipeStack([0u8; 4096], total); let mut at = 0; for slice in iov { let b = slice.as_ref(); if all_payload { stack.0[at..at + b.len()].copy_from_slice(b); } else { busbar_plugin_sdk::secure::copy_bytes(&mut stack.0[at..at + b.len()], b); } at += b.len(); } tcp.try_write(&stack.0[..total]) } else { tcp.try_write_vectored(iov) } }; match res { Ok(0) => Err("write: zero bytes".into()), Ok(n) => Ok(n), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0), Err(e) => Err(format!("write: {e}")) } }
+    fn try_write_vectored_plain(tcp: &TcpStream, iov: &[std::io::IoSlice<'_>], all_payload: bool) -> Result<usize, String> { let res = if iov.len() == 1 { tcp.try_write(iov[0].as_ref()) } else { let total: usize = iov.iter().map(|s| s.len()).sum(); if total <= 4096 { WRITE_SCRATCH.with(|cell| { if let Ok(mut buf) = cell.try_borrow_mut() { if buf.len() < 4096 { buf.resize(4096, 0); } let mut scratch = ScratchWipe(buf, total); let mut at = 0; for slice in iov { let b = slice.as_ref(); if all_payload { scratch.0[at..at + b.len()].copy_from_slice(b); } else { busbar_plugin_sdk::secure::copy_bytes(&mut scratch.0[at..at + b.len()], b); } at += b.len(); } tcp.try_write(&scratch.0[..total]) } else { tcp.try_write_vectored(iov) } }) } else { tcp.try_write_vectored(iov) } }; match res { Ok(0) => Err("write: zero bytes".into()), Ok(n) => Ok(n), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0), Err(e) => Err(format!("write: {e}")) } }
     fn call_stamped<T>(parts: &[&[u8]], stamped: &[u8], f: impl FnOnce(&[&[u8]]) -> T) -> T { if parts.len() <= 4 { let mut adj: [&[u8]; 4] = [&[]; 4]; adj[0] = stamped; adj[1..parts.len()].copy_from_slice(&parts[1..]); f(&adj[..parts.len()]) } else { let mut adj = Vec::with_capacity(parts.len()); adj.push(stamped); adj.extend_from_slice(&parts[1..]); f(&adj) } }
     /// Stamps security response headers onto `parts[0]` when `pieces` includes `E_HEAD`, calling `f` with the slice.
     fn with_stamped_head<T>(security: &PreparedSecurity, tls: bool, pieces: u32, parts: &[&[u8]], f: impl FnOnce(&[&[u8]]) -> T) -> T {
@@ -1645,6 +1648,10 @@ struct ServeConnMeta<'a> {
     head_start: Instant,
 }
 
+impl_one! {
+    fn try_ready_read(tcp: &ConnStream, chunk: &mut [u8], streak: &mut u8, allow: bool) -> Option<ReadStep> { if !allow || *streak >= 4 { *streak = 0; return None; } match tcp { ConnStream::Plain(s) => match s.try_read(chunk) { Ok(n) => { *streak += 1; Some(ReadStep::Read(Ok(n))) } Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => { *streak = 0; None } Err(e) => Some(ReadStep::Read(Err(e))) }, ConnStream::Tls(_) => None } }
+}
+
 /// One connection's bytes: its session begins, then every read is ingested and every request it frames answered.
 async fn serve_conn<E: Exchange>(
     mut tcp: ConnStream,
@@ -1735,11 +1742,12 @@ async fn serve_conn<E: Exchange>(
         }};
     }
     let mut wake = run_settle!(flow);
-    let (mut input, mut chunk, mut first_read, mut preface) = (
+    let (mut input, mut chunk, mut first_read, mut preface, mut ready_streak) = (
         InputBuf::default(),
         WipedVec(vec![0u8; READ_INITIAL]),
         true,
         WipedVec::default(),
+        0u8,
     );
     let stop_wait = stopped.wait();
     tokio::pin!(stop_wait);
@@ -1757,10 +1765,17 @@ async fn serve_conn<E: Exchange>(
         } else {
             inbox.next_body_deadline(read_timeout)
         };
-        let read = tokio::select! {
-            biased;
-            () = &mut stop_wait, if !stopped.is_stopped() => continue,
-            res = read_or_wake(&mut tcp, &mut chunk, wake, deadline, &mut sleep) => res,
+        let can_fast = !stopped.is_stopped()
+            && inbox.open.is_empty()
+            && wake.is_none()
+            && deadline.is_none_or(|d| cached_tokio_now() < d);
+        let read = match try_ready_read(&tcp, &mut chunk, &mut ready_streak, can_fast) {
+            Some(step) => step,
+            None => tokio::select! {
+                biased;
+                () = &mut stop_wait, if !stopped.is_stopped() => continue,
+                res = read_or_wake(&mut tcp, &mut chunk, wake, deadline, &mut sleep) => res,
+            },
         };
         let read = match read {
             ReadStep::Deadline if inbox.open.is_empty() => return,
@@ -2352,8 +2367,10 @@ async fn settle<E: Exchange>(
         return None;
     }
     while let Some(request) = inbox.done.pop_front() {
+        if answered {
+            busbar_plugin_sdk::host_side::refresh_mono_ns();
+        }
         answered = true;
-        busbar_plugin_sdk::host_side::refresh_mono_ns();
         let mut answer = Answer {
             tcp: &mut *tcp,
             write_timeout: Some(due),
@@ -2420,7 +2437,7 @@ fn h2_next_deadline(
 impl_one! {
     /// One read of `tcp` into `chunk`, bounded by the earlier of the session's WAKE_AT time `wake` and `deadline`.
     /// A read cut short by either timer takes no bytes (tokio's read is cancel safe).
-    async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(tcp: &mut S, chunk: &mut [u8], wake: Option<u64>, deadline: Option<tokio::time::Instant>, sleep: &mut Timer) -> ReadStep { let wake_at = wake.map(|at| tokio::time::Instant::from_std(busbar_plugin_sdk::host_side::mono_epoch()) + Duration::from_nanos(at)); let (target, is_deadline) = match (wake_at, deadline) { (None, None) => { let res = tcp.read(chunk).await; busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(res); } (Some(w), None) => (w, false), (None, Some(d)) => (d, true), (Some(w), Some(d)) if d <= w => (d, true), (Some(w), Some(_)) => (w, false) }; if cached_tokio_now() >= target { let now = tokio::time::Instant::now(); busbar_plugin_sdk::host_side::set_mono_instant(now.into_std()); if now >= target { return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; } } std::future::poll_fn(|cx| { let mut rbuf = tokio::io::ReadBuf::new(chunk); if let Poll::Ready(res) = Pin::new(&mut *tcp).poll_read(cx, &mut rbuf) { busbar_plugin_sdk::host_side::refresh_mono_ns(); return Poll::Ready(ReadStep::Read(res.map(|()| rbuf.filled().len()))); } loop { let cur = sleep.deadline(); if sleep.is_elapsed() || target < cur || target.saturating_duration_since(cur) > Duration::from_millis(250) { sleep.as_mut().reset(target); } match sleep.as_mut().poll(cx) { Poll::Ready(()) => { if sleep.deadline() < target { sleep.as_mut().reset(target); continue; } busbar_plugin_sdk::host_side::refresh_mono_ns(); return Poll::Ready(if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }); } Poll::Pending => return Poll::Pending, } } }).await }
+    async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(tcp: &mut S, chunk: &mut [u8], wake: Option<u64>, deadline: Option<tokio::time::Instant>, sleep: &mut Timer) -> ReadStep { let wake_at = wake.map(|at| tokio::time::Instant::from_std(busbar_plugin_sdk::host_side::mono_epoch()) + Duration::from_nanos(at)); let (target, is_deadline) = match (wake_at, deadline) { (None, None) => { let mut waited = false; let res = std::future::poll_fn(|cx| { let mut rbuf = tokio::io::ReadBuf::new(chunk); match Pin::new(&mut *tcp).poll_read(cx, &mut rbuf) { Poll::Ready(r) => { if waited { busbar_plugin_sdk::host_side::refresh_mono_ns(); } Poll::Ready(r.map(|()| rbuf.filled().len())) } Poll::Pending => { waited = true; Poll::Pending } } }).await; return ReadStep::Read(res); } (Some(w), None) => (w, false), (None, Some(d)) => (d, true), (Some(w), Some(d)) if d <= w => (d, true), (Some(w), Some(_)) => (w, false) }; if cached_tokio_now() >= target { let now = tokio::time::Instant::now(); busbar_plugin_sdk::host_side::set_mono_instant(now.into_std()); if now >= target { return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; } } let mut waited = false; std::future::poll_fn(|cx| { let mut rbuf = tokio::io::ReadBuf::new(chunk); if let Poll::Ready(res) = Pin::new(&mut *tcp).poll_read(cx, &mut rbuf) { if waited { busbar_plugin_sdk::host_side::refresh_mono_ns(); } return Poll::Ready(ReadStep::Read(res.map(|()| rbuf.filled().len()))); } waited = true; loop { let cur = sleep.deadline(); if sleep.is_elapsed() || target < cur || target.saturating_duration_since(cur) > Duration::from_millis(250) { sleep.as_mut().reset(target); } match sleep.as_mut().poll(cx) { Poll::Ready(()) => { if sleep.deadline() < target { sleep.as_mut().reset(target); continue; } busbar_plugin_sdk::host_side::refresh_mono_ns(); return Poll::Ready(if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }); } Poll::Pending => return Poll::Pending, } } }).await }
 }
 
 impl_one! {
@@ -2476,6 +2493,8 @@ impl AsyncWrite for UpstreamWire {
     }
 }
 
+impl_one! { #[derive(Default)] struct UpCold { pending_events: Vec<UpEvent>, failed: Option<String> } }
+
 /// One upstream connection: a dialled socket (TLS over it for an `https` member) and its client transport
 /// session, carrying one exchange (one stream) at a time.
 pub struct Upstream {
@@ -2495,10 +2514,8 @@ pub struct Upstream {
     /// The session's WAKE_AT: its `timer` is due then (the SDK host clock).
     wake: Option<u64>,
     sleep: Timer,
-    /// Decoded events buffered across `flush_out` awaits so `read_events` is cancellation-safe under `select!`.
-    pending_events: Vec<UpEvent>,
-    /// The write that failed after `pending_events` were read: told once they are handed over.
-    failed: Option<String>,
+    /// Cold duplex/error state (`pending_events`, deferred write `failed`), boxed off hot H1 moves.
+    cold: Option<Box<UpCold>>,
     /// While a flush is owed: when the peer last took a byte of it.
     flushing: Option<Instant>,
     /// The blocked-hosts list its address was judged under.
@@ -2645,7 +2662,7 @@ impl Upstream {
         pub fn take_cached(t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) -> Option<Self> { UPSTREAM_CACHE.with(|c| c.borrow_mut().take(cache_ref(t, h, p, tls, r))) }
         /// Returns a clean, reusable upstream connection to this worker's keep-alive cache under `reach`.
         pub fn release_judged(mut self, t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) { if self.reusable() { self.shrink_idle(); UPSTREAM_CACHE.with(|c| c.borrow_mut().put(cache_ref(t, h, p, tls, r), self)); } }
-        fn shrink_idle(&mut self) { let hwm = std::mem::take(&mut self.chunk_hwm); if self.chunk.len() > UPSTREAM_READ { return_read_buf(std::mem::take(&mut self.chunk.0), hwm); } else { let end = hwm.min(self.chunk.len()); wipe_bytes(&mut self.chunk[..end]); }; clear_wiped(&mut self.out); if self.out.capacity() > 8 * 1024 { self.out = WipedVec::default(); }; if self.pending_events.capacity() > 0 { self.pending_events = Vec::new(); } }
+        fn shrink_idle(&mut self) { let hwm = std::mem::take(&mut self.chunk_hwm); if self.chunk.len() > UPSTREAM_READ { return_read_buf(std::mem::take(&mut self.chunk.0), hwm); } else { let end = hwm.min(self.chunk.len()); wipe_bytes(&mut self.chunk[..end]); }; clear_wiped(&mut self.out); if self.out.capacity() > 8 * 1024 { self.out = WipedVec::default(); }; self.cold = None; }
         fn grow_chunk(&mut self) { let mut full = std::mem::replace(&mut self.chunk, take_read_sized(READ_LARGE)); return_read_buf(std::mem::take(&mut full.0), std::mem::take(&mut self.chunk_hwm)); }
         fn release_idle_bufs(&mut self) { return_read_buf(std::mem::take(&mut self.chunk.0), std::mem::take(&mut self.chunk_hwm)); self.session.release_buf(); self.out = WipedVec::default(); }
     }
@@ -2747,8 +2764,7 @@ impl Upstream {
             req_at: None,
             wake: flow.wake,
             sleep: new_timer(),
-            pending_events: Vec::new(),
-            failed: None,
+            cold: None,
             flushing: None,
             blocked: crate::needs::blocked_generation(),
         })
@@ -2758,7 +2774,7 @@ impl Upstream {
     // What the upstream said before a write that failed is handed over first, the failure at the next call.
     impl_one! {
         async fn flush_within(&mut self, due: Duration) -> Result<(), String> { if self.write_shut { clear_wiped(&mut self.out); return Ok(()); }; if self.out.is_empty() && self.flushing.is_none() { return Ok(()); } let (held, mut sent, mut late) = (self.out.len(), None, false); if held > 0 { let track = Some((&mut self.req_at, &mut self.wrote_any)); sent = try_write_now_to(&mut self.tcp, &mut self.out, track); }; if sent.is_none() { if self.out.len() < held { self.flushing = Some(Instant::now()); } let track = Some((&mut self.req_at, &mut self.wrote_any)); let mut wire = Paced { wire: &mut self.tcp, since: self.flushing.get_or_insert_with(Instant::now), due, sleep: &mut self.sleep, late: false }; let wrote = write_pending_to(&mut wire, &mut self.out, track).await; late = wire.late; sent = Some(if late { Err("upstream write timed out".into()) } else { wrote }); } self.flushing = None; let res = sent.unwrap_or(Ok(())); if res.is_err() { self.closed = true; if self.wrote_any && !late { clear_wiped(&mut self.out); self.write_shut = true; return Ok(()); } } res }
-        async fn events_step(&mut self, deadline: Option<tokio::time::Instant>) -> Result<Option<(bool, Vec<UpEvent>)>, String> { if !self.pending_events.is_empty() { let more = !self.ended && (!self.closed || self.failed.is_some()); return Ok(Some((more, std::mem::take(&mut self.pending_events)))); }; if let Some(why) = self.failed.take() { return Err(why); } self.flush_out().await?; let mut events = Vec::new(); let more = self.read_step(deadline, &mut |event| up_events(event, &mut events)).await?; self.pending_events = events; if let Err(why) = self.flush_out().await { if self.pending_events.is_empty() { return Err(why); } self.failed = Some(why); let events = std::mem::take(&mut self.pending_events); return Ok(Some((!self.ended, events))); } Ok(more.map(|more| (more, std::mem::take(&mut self.pending_events)))) }
+        async fn events_step(&mut self, deadline: Option<tokio::time::Instant>) -> Result<Option<(bool, Vec<UpEvent>)>, String> { if let Some(cold) = self.cold.as_deref_mut() { if !cold.pending_events.is_empty() { let more = !self.ended && (!self.closed || cold.failed.is_some()); return Ok(Some((more, std::mem::take(&mut cold.pending_events)))); }; if let Some(why) = cold.failed.take() { return Err(why); } } self.flush_out().await?; let mut events = Vec::new(); let more = self.read_step(deadline, &mut |event| up_events(event, &mut events)).await?; let cold = self.cold.get_or_insert_with(Default::default); cold.pending_events = events; if let Err(why) = self.flush_out().await { let cold = self.cold.get_or_insert_with(Default::default); if cold.pending_events.is_empty() { return Err(why); } cold.failed = Some(why); let events = std::mem::take(&mut cold.pending_events); return Ok(Some((!self.ended, events))); } let events = self.cold.as_deref_mut().map_or_else(Vec::new, |c| std::mem::take(&mut c.pending_events)); Ok(more.map(|more| (more, events))) }
     }
 
     impl_one! {

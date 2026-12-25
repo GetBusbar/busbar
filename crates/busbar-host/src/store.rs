@@ -176,7 +176,7 @@ impl Store {
 
     impl_one! { fn caller(&self) -> Caller<'_> { caller_of(self.proxy.instance()) } }
 
-    impl_one! { fn request(max_out: usize, encode: impl FnOnce(&mut HostOut) -> Result<(), busbar_plugin_sdk::records::Full>) -> Result<HostOut, Failure> { let mut req = BufQueues::global().acquire(max_out); encode(&mut req).map_err(|_| Failure::Refused(busbar_plugin_sdk::fail::refused::R_INVALID))?; Ok(req) } }
+    impl_one! { fn request(max_out: usize, encode: impl FnOnce(&mut HostOut) -> Result<(), busbar_plugin_sdk::records::Full>) -> Result<HostOut, Failure> { Self::request_sized(0, max_out, encode) } fn request_sized(initial: usize, max_out: usize, encode: impl FnOnce(&mut HostOut) -> Result<(), busbar_plugin_sdk::records::Full>) -> Result<HostOut, Failure> { let mut req = if initial > 0 { BufQueues::global().acquire_sized(initial, max_out) } else { BufQueues::global().acquire(max_out) }; encode(&mut req).map_err(|_| Failure::Refused(busbar_plugin_sdk::fail::refused::R_INVALID))?; Ok(req) } fn estimate_commit_bytes(predicates: &[Condition<'_>], mutations: &[Mutation<'_>]) -> usize { let mut n = 128usize; for p in predicates { n = n.saturating_add(48).saturating_add(p.key.len()).saturating_add(p.expected.map_or(0, <[u8]>::len)); } for m in mutations { let (k, v) = match *m { Mutation::Put { key, value, .. } => (key.len(), value.len()), Mutation::Delete { key, .. } => (key.len(), 0), Mutation::DeleteRange { prefix, .. } => (prefix.len(), 0) }; n = n.saturating_add(56).saturating_add(k).saturating_add(v); } n } }
 
     fn judged(
         answer: Result<OwnedAnswer, busbar_plugin_sdk::fail::CallError>,
@@ -221,7 +221,7 @@ impl Store {
         /// Ordered range scan over a namespace.
         pub async fn scan(&self, request: &ScanRequest<'_>) -> Result<ScanOut, Failure> { let _turn = self.turns.acquire().await.map_err(|_| Failure::Unknown("the store is closed".to_owned()))?; let req = Self::request(self.max_out, |w| codec::encode_scan(w, request))?; let owned = store_call!(self, scan, req); codec::decode_scan(&owned.answer(), request).map_err(|_| Failure::Corrupt) }
         /// Atomic conditional commit of `predicates` and `mutations`.
-        pub async fn commit(&self, head: &CandidateHead, predicates: &[Condition<'_>], mutations: &[Mutation<'_>]) -> Result<Verdict, Failure> { let _turn = self.turns.acquire().await.map_err(|_| Failure::Unknown("the store is closed".to_owned()))?; let req = Self::request(self.commit_out, |w| codec::encode_candidate(w, head, std::iter::empty(), predicates.iter().copied(), mutations.iter().copied(), &[]))?; let owned = store_call!(self, commit, req); codec::decode_commit_verdict(&owned.answer()).map_err(|_| Failure::Corrupt) }
+        pub async fn commit(&self, head: &CandidateHead, predicates: &[Condition<'_>], mutations: &[Mutation<'_>]) -> Result<Verdict, Failure> { let _turn = self.turns.acquire().await.map_err(|_| Failure::Unknown("the store is closed".to_owned()))?; let est = Self::estimate_commit_bytes(predicates, mutations); let req = Self::request_sized(est, self.commit_out, |w| codec::encode_candidate(w, head, std::iter::empty(), predicates.iter().copied(), mutations.iter().copied(), &[]))?; let owned = store_call!(self, commit, req); codec::decode_commit_verdict(&owned.answer()).map_err(|_| Failure::Corrupt) }
     }
 
     /// Reads the store's authoritative UTC clock.
