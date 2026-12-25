@@ -240,10 +240,132 @@ fn check_manifest(root: &Path, rel_path: &str, findings: &mut Vec<String>) -> Re
     Ok(())
 }
 
+const BOOT_RS: &str = "crates/busbar/src/boot.rs";
+const PIPELINE_RS: &str = "crates/busbar-engine/src/pipeline.rs";
+const FFI_RAW_RS: &str = "crates/busbar-ffi/src/raw.rs";
+const SDK_SECURE_RS: &str = "crates/busbar-plugin-sdk/src/secure.rs";
+
+/// `16a.1`: verify `-Oz` `crates/busbar` enters the hot data-plane through `busbar-engine`'s
+/// concrete `#[inline(never)] pub fn serve_node` rather than monomorphizing `carriers::serve` at `-Oz`.
+fn check_serve_node_boundary(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
+    let boot_path = root.join(BOOT_RS);
+    let pipe_path = root.join(PIPELINE_RS);
+    let real_workspace = root.join("crates/busbar/Cargo.toml").is_file();
+    if real_workspace && !boot_path.is_file() {
+        findings.push(format!(
+            "{BOOT_RS}: missing for 16a.1 serve_node boundary check"
+        ));
+    }
+    if real_workspace && !pipe_path.is_file() {
+        findings.push(format!(
+            "{PIPELINE_RS}: missing for 16a.1 serve_node boundary check"
+        ));
+    }
+    if boot_path.is_file() {
+        let boot = std::fs::read_to_string(&boot_path).map_err(|e| format!("{BOOT_RS}: {e}"))?;
+        if !boot.contains("busbar_engine::pipeline::serve_node(") {
+            findings.push(format!(
+                "{BOOT_RS}: must call `busbar_engine::pipeline::serve_node(...)` so the hot data-plane compiles at -O3 (16a.1)"
+            ));
+        }
+        if boot.contains("carriers::serve(") {
+            findings.push(format!(
+                "{BOOT_RS}: direct `carriers::serve(...)` call in -Oz `busbar` monomorphizes the hot data-plane at -Oz; route through `busbar_engine::pipeline::serve_node` (16a.1)"
+            ));
+        }
+    }
+    if pipe_path.is_file() {
+        let pipe =
+            std::fs::read_to_string(&pipe_path).map_err(|e| format!("{PIPELINE_RS}: {e}"))?;
+        let has_entry = pipe
+            .lines()
+            .any(|line| line.contains("#[inline(never)]") && line.contains("pub fn serve_node("));
+        if !has_entry {
+            findings.push(format!(
+                "{PIPELINE_RS}: must define `#[inline(never)] pub fn serve_node(...)` so LLVM cannot inline the hot data-plane into -Oz `busbar` (16a.1)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `16a.2`: verify Q24 secret copy/shift helpers use `#[inline(never)]` + per-word
+/// `compiler_fence(SeqCst)` without address-taken `black_box(&...)` stack spills.
+fn check_q24_secret_copy_file(
+    root: &Path,
+    rel_path: &str,
+    symbols: &[&str],
+    real_workspace: bool,
+    findings: &mut Vec<String>,
+) -> Result<(), String> {
+    let path = root.join(rel_path);
+    if !path.is_file() {
+        if real_workspace {
+            findings.push(format!(
+                "{rel_path}: missing for 16a.2 Q24 secret-copy check"
+            ));
+        }
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel_path}: {e}"))?;
+    for sym in symbols {
+        let matched: Vec<&str> = text.lines().filter(|l| l.contains(sym)).collect();
+        if matched.is_empty() {
+            findings.push(format!(
+                "{rel_path}: missing Q24 secret-copy helper `{sym}` (16a.2)"
+            ));
+            continue;
+        }
+        for line in matched {
+            if !line.contains("#[inline(never)]") {
+                findings.push(format!(
+                    "{rel_path}: `{sym}` must carry `#[inline(never)]` (16a.2)"
+                ));
+            }
+            if !line.contains("compiler_fence(SeqCst)") {
+                findings.push(format!(
+                    "{rel_path}: `{sym}` must fence scalar word loads/stores with `compiler_fence(SeqCst)` (16a.2)"
+                ));
+            }
+            if line.contains("black_box(&") {
+                findings.push(format!(
+                    "{rel_path}: `{sym}` must not use address-taken `black_box(&...)` stack-spilling barriers (16a.2)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_q24_secret_copy(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
+    let real_workspace = root.join("crates/busbar/Cargo.toml").is_file();
+    check_q24_secret_copy_file(
+        root,
+        FFI_RAW_RS,
+        &[
+            "fn copy_secret_uninit(",
+            "fn copy_secret_bytes(",
+            "fn shift_secret_front(",
+        ],
+        real_workspace,
+        findings,
+    )?;
+    check_q24_secret_copy_file(
+        root,
+        SDK_SECURE_RS,
+        &["pub fn copy_bytes(", "pub fn shift_front("],
+        real_workspace,
+        findings,
+    )?;
+    Ok(())
+}
+
 pub(crate) fn release_opt_level(root: &Path) -> Outcome {
     let mut findings = Vec::new();
     for rel_path in MANIFESTS {
         check_manifest(root, rel_path, &mut findings)?;
     }
+    check_serve_node_boundary(root, &mut findings)?;
+    check_q24_secret_copy(root, &mut findings)?;
     Ok(findings)
 }

@@ -118,11 +118,20 @@ pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out
         )?);
         Ok(())
     });
+    let actor = format!("{provider}:{subject}");
     match res {
         Ok(()) => {
             let Some((key, token)) = issued else {
                 return refused(out, 500, MINT_FAILED);
             };
+            node.ledger()
+                .admin_async(
+                    "self_serve.mint",
+                    &format!("key:{}", key.id),
+                    "applied",
+                    &actor,
+                )
+                .await;
             let body = format!(
                 "{{\"api_key\":{},\"base_url\":{},\"exp\":{exp},\"group\":{},\"key_id\":{}}}",
                 quote(&token),
@@ -132,7 +141,17 @@ pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out
             );
             whole(out, 200, JSON, &body, &[]);
         }
-        Err(SelfMint::Held(words)) => refused(out, 403, words),
+        Err(SelfMint::Held(words)) => {
+            node.ledger()
+                .admin_async(
+                    "self_serve.mint",
+                    &format!("subject:{subject}"),
+                    "rejected",
+                    &actor,
+                )
+                .await;
+            refused(out, 403, words);
+        }
         Err(SelfMint::Failed(why)) => {
             warn(&format!("token-exchange mint failed: {why}"));
             refused(out, 500, MINT_FAILED);

@@ -100,6 +100,7 @@ impl_one! {
     fn read_u64(raw: Option<&[u8]>) -> u64 { raw.and_then(|b| b.get(..8)).and_then(|b| <[u8; 8]>::try_from(b).ok()).map_or(0, u64::from_be_bytes) }
     /// Hydrates persisted subject hold tombstones from `store` on boot.
     pub fn hydrate_holds(store: &Arc<CoreStore>) -> Result<HashSet<Box<str>>, String> { crate::store::host_scan_fold_sync(store, HOLDS_INSTANCE, HOLDS_SCHEMA, HashSet::new(), |set, key, _| { if let Ok(entry) = std::str::from_utf8(key) { set.insert(entry.into()); } Ok(()) }) }
+    pub async fn hydrate_holds_async(store: &CoreStore) -> Result<HashSet<Box<str>>, String> { crate::store::host_scan_fold(store, HOLDS_INSTANCE, HOLDS_SCHEMA, HashSet::new(), |set, key, _| { if let Ok(entry) = std::str::from_utf8(key) { set.insert(entry.into()); } Ok(()) }).await }
 }
 
 struct Entry {

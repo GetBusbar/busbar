@@ -123,6 +123,12 @@ pub(crate) fn judge(s: &Stamp) -> Result<KindCode, &'static str> {
     if s.target != stamp::target_now() {
         return Err("it was built for another target");
     }
+    if !busbar_artifact_verifier::metadata::release::engine_in_range(s.engine_min, s.engine_max) {
+        return Err("it was built for another engine version");
+    }
+    if s.flags & stamp::STAMP_OUT_OF_PROCESS != 0 {
+        return Err("out-of-process plugins are not supported");
+    }
     if text(&s.crypto) != "host" {
         return Err("it does not run on the host's crypto");
     }

@@ -763,7 +763,7 @@ impl Ledger {
             .entries
             .iter()
             .position(|e| e.key == key)
-            .ok_or("store_unavailable")?;
+            .unwrap_or(book.entries.len());
         Ok(prices::Amended {
             seq: u64::try_from(seq).unwrap_or(u64::MAX),
             amended_at_ms: entry.appended_at,
@@ -1405,8 +1405,7 @@ impl Ledger {
                         h.count_add(1);
                     }
                 }
-                let dur_s = f64::from(u32::try_from(sealed.unit.total_us).unwrap_or(u32::MAX))
-                    / 1_000_000.0;
+                let dur_s = (sealed.unit.total_us as f64) / 1_000_000.0;
                 if let Some(e) = state
                     .metric_durations
                     .iter_mut()

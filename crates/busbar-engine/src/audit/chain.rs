@@ -35,6 +35,7 @@ const RING: u64 = 1024;
 const SCAN_POSITIONS: u64 = 64;
 const CUT_BATCH: u64 = 256;
 const RETAIN_TAIL: u64 = 512;
+const CUT_TAILS_MAX: usize = 8_192;
 pub(super) const HELD_MOST: (usize, usize) = (65_536, 64 * 1024 * 1024);
 const RENEW_EVERY: Duration = Duration::from_millis(super::restart::LEASE_TTL_MS / 3);
 const BOOT_FATAL: u16 = 9007;
@@ -109,6 +110,7 @@ pub(super) struct Chain {
     joined: BTreeSet<u64>,
     limits: (usize, usize),
     pub(super) durable: bool,
+    ephemeral: bool,
     dropping: bool,
     dropped: u64,
     batches: u64,
@@ -120,7 +122,6 @@ pub(super) struct Chain {
     cut_tails: VecDeque<Tail>,
     cut_tails_from: u64,
     heads: Option<super::heads::Current>,
-    scratch: Writer,
     frame: Writer,
     text_buf: String,
     hash_buf: Vec<u8>,
@@ -314,7 +315,11 @@ impl Chain {
                 node_seq: line.at,
                 fp: line.hash,
             });
-            let max_cached = (RETAIN_TAIL + CUT_BATCH) as usize;
+            let max_cached = if self.ephemeral {
+                CUT_TAILS_MAX
+            } else {
+                (RETAIN_TAIL + CUT_BATCH) as usize
+            };
             if self.cut_tails.len() > max_cached {
                 if let Some(evicted) = self.cut_tails.pop_front() {
                     self.cut_tails_from = evicted.node_seq.saturating_add(1);
@@ -350,8 +355,12 @@ impl Chain {
             let (unit, (outcome, step, finish)) = (&sealed.unit, ended(sealed.unit.end));
             let ((tag, val), op_class, wall) = (unit.key.as_deref().map_or(("arrival", ""), |k| ("principal", k)), if unit.instance == ADMIN { "admin" } else { "data" }, unit.arrived_ms / 1000);
             let step_lower = match step { Some("Approve") => "approve", Some("Route") => "route", Some("Admit") => "admit", _ => "" };
-            self.scratch.clear(); self.hash_buf.clear();
-            let (w, h) = (&mut self.scratch, &mut self.hash_buf);
+            let (seq, prev) = (self.seq + 1, self.head);
+            self.frame.clear(); self.hash_buf.clear();
+            self.frame.text(body::LINK_TAG).text(LINK_V1).num(seq).bytes(&prev);
+            let hash_at = self.frame.len() + 4;
+            self.frame.bytes(&[0u8; 32]).num(linked_ms);
+            let (w, h) = (&mut self.frame, &mut self.hash_buf);
             for s in [tag, val] { put_text(w, h, s); } for n in [unit.request_id, 0] { put_num(w, h, n); } put_text(w, h, op_class);
             self.text_buf.clear(); let has_dest = if let Some(member) = &unit.member { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); self.text_buf.push_str(member); true } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); true } else { false };
             w.opt_text(has_dest.then_some(self.text_buf.as_str())); frame(h, self.text_buf.as_bytes()); w.extend(&SCRATCH_ZERO3); h.extend_from_slice(&HASH_ZERO_EMPTY2);
@@ -363,10 +372,10 @@ impl Chain {
             put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO16); h.extend_from_slice(&HASH_ZERO32);
             for n in [u64::from(unit.status), 0, unit.total_us, 0, u64::from(unit.attempts)] { put_num(w, h, n); }
             w.extend(&SCRATCH_ZERO2); let (state, reason) = delivery(unit); for s in [state, reason.unwrap_or_default()] { put_text(w, h, s); } put_num(w, h, unit.body_bytes);
-            let (seq, prev) = (self.seq + 1, self.head); for raw in [&linked_ms.to_be_bytes()[..], &seq.to_be_bytes()[..], &prev[..]] { frame(h, raw); }
+            for raw in [&linked_ms.to_be_bytes()[..], &seq.to_be_bytes()[..], &prev[..]] { frame(h, raw); }
             let hash = busbar_crypto::sha256(h); if h.capacity() > 8192 { h.shrink_to(2048); }
+            self.frame.patch(hash_at, &hash);
             let mut line = Line { seq, at: 0, prev_hash: prev, hash, wall, text: None, body: Arc::from([]) };
-            self.frame.clear(); self.frame.text(body::LINK_TAG).text(LINK_V1).num(seq).bytes(&prev).bytes(&line.hash).num(linked_ms); self.frame.extend(self.scratch.as_slice());
             let body: Arc<[u8]> = Arc::from(self.frame.as_slice()); line.body = Arc::clone(&body);
             let head = PendingHead::Known(super::heads::Head { node, seq: line.seq, hash: line.hash, wall: line.wall }, unit.instance != ADMIN && unit.end == End::Completed && (200..300).contains(&unit.status));
             line.at = self.journal_checked(body, linked_ms, head, drop_on_full); if line.at == 0 { return None; } let linked = (line.seq, line.hash); self.push(line); Some(linked)
@@ -654,8 +663,9 @@ impl Ledger {
                     state.chain.cut_tails.pop_front();
                 }
                 let cap = (RETAIN_TAIL + CUT_BATCH) as usize;
-                if state.chain.cut_tails.capacity() > cap * 2 {
-                    state.chain.cut_tails.shrink_to(cap);
+                if state.chain.cut_tails.len() <= cap && state.chain.cut_tails.capacity() > cap * 4
+                {
+                    state.chain.cut_tails.shrink_to(cap * 2);
                 }
                 if state.chain.cut_tails_from != 0 {
                     state.chain.cut_tails_from =
@@ -1351,10 +1361,11 @@ impl Ledger {
                 c.stamped,
             )
         };
-        if base > 0 {
+        if first > base.saturating_add(1) && last >= first {
             findings.push(format!(
-                "audit lines 1 to {base} are cut below this node's retained base; the chain is held from {}",
-                base.saturating_add(1)
+                "audit lines {} to {} are missing above this node's retained base {base}",
+                base.saturating_add(1),
+                first.saturating_sub(1)
             ));
         }
         let (mut prev, mut before) = (None::<(u64, [u8; 32])>, None::<u64>);
@@ -1373,6 +1384,12 @@ impl Ledger {
             }
             prev = Some((seq, hash));
         }
+        let stamped = if stamped < last {
+            self.stamp();
+            self.state().chain.stamped
+        } else {
+            stamped
+        };
         if stamped < last {
             findings.push(format!(
                 "audit lines {} to {last} are not yet vouched for by a page stamp",
@@ -2138,6 +2155,7 @@ async fn bind(node: &Node, every_ms: u64, at_rest_key: Option<&[u8]>) -> Result<
         // Every chain row from here takes the journal's next position.
         let mut state = ledger.state();
         state.chain.durable = true;
+        state.chain.ephemeral = journal.ephemeral();
         state.chain.rows = journal.sequence();
         state.chain.limits = journal.limits();
         state.chain.heads = heads;

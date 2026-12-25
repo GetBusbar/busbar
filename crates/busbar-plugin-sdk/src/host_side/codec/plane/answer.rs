@@ -651,27 +651,32 @@ fn decode_plane_slab<'o>(
         }
     }
 
-    for part in slab.parts() {
-        match part.cls {
-            part_cls::PLANE_MSG => s.client = true,
-            part_cls::PLANE_UP_MSG => {
-                if cx.call == Call::Request && !inline {
-                    return Err(misplaced(t::UP_MSG));
-                }
-                s.up = true;
-                s.up_msg = true;
+    let pmask = slab.part_mask();
+    if pmask != 0 {
+        let allowed_mask = (1u16 << part_cls::PLANE_MSG) | (1u16 << part_cls::PLANE_UP_MSG);
+        if pmask & !allowed_mask != 0 {
+            return Err(misplaced(g::ANSWER_SLAB));
+        }
+        if pmask & (1u16 << part_cls::PLANE_MSG) != 0 {
+            s.client = true;
+        }
+        if pmask & (1u16 << part_cls::PLANE_UP_MSG) != 0 {
+            if cx.call == Call::Request && !inline {
+                return Err(misplaced(t::UP_MSG));
             }
-            _ => return Err(misplaced(g::ANSWER_SLAB)),
+            s.up = true;
+            s.up_msg = true;
         }
     }
 
-    for (_, _, pair) in slab.pairs() {
-        if pair.flags & pair_flags::UPSTREAM != 0 {
-            if cx.call == Call::Request && !inline {
-                return Err(misplaced(g::PAIR));
-            }
-            s.up = true;
-        } else if upstream {
+    if slab.has_upstream_pair() {
+        if cx.call == Call::Request && !inline {
+            return Err(misplaced(g::PAIR));
+        }
+        s.up = true;
+    }
+    if slab.has_non_upstream_pair() {
+        if upstream {
             s.up = true;
         } else {
             s.client = true;

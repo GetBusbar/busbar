@@ -38,8 +38,8 @@ checkout. A C compiler (`cc`) is needed to build the crypto backend (AWS-LC). Th
 cargo build --locked -p busbar --bin busbar          # the core binary, target/debug/busbar
 cargo test --locked -p <crate>                        # one crate's tests
 cargo install cargo-nextest --locked                  # the runner CI uses
-cargo nextest run --locked --workspace --features busbar-kernel/openapi-schema,busbar-core-admin/openapi-schema
-cargo test --locked --workspace --doc --features busbar-kernel/openapi-schema,busbar-core-admin/openapi-schema
+cargo nextest run --locked --workspace
+cargo test --locked --workspace --doc
 ```
 
 The last two are what CI's `test` job runs. [Testing](docs/testing.md) says where each kind of test

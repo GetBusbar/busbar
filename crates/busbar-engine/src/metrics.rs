@@ -290,8 +290,13 @@ impl_one! {
 pub fn registry() -> &'static Registry {
     static PROCESS: LazyLock<Registry> = LazyLock::new(|| {
         let registry = Registry::default();
-        // Pre-register so scrapes always expose this counter from boot.
+        // Pre-register so scrapes always expose these families from boot.
         registry.count("busbar_billing_truncated_total", &[], 0);
+        registry.set(
+            "busbar_build_info",
+            &[("version", env!("CARGO_PKG_VERSION"))],
+            1.0,
+        );
         registry
     });
     &PROCESS

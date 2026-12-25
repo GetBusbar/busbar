@@ -505,7 +505,7 @@ impl CoreStore {
         /// absent) all hold and `writes` (namespace, key, the value, or `None` to delete) all apply, or none does.
         pub(crate) async fn commit_raw(&self, conditions: &[RawRow<'_>], writes: &[RawRow<'_>]) -> Result<Outcome, StoreError> { let attempt = self.attempt(Vec::new(), Vec::new())?; let predicates: Vec<Condition<'_>> = conditions.iter().map(|(namespace, key, expected)| Condition { namespace: *namespace, key, expected: *expected }).collect(); let mutations: Vec<Mutation<'_>> = writes.iter().map(|(namespace, key, value)| match value { Some(value) => Mutation::Put { namespace: *namespace, key, value }, None => Mutation::Delete { namespace: *namespace, key } }).collect(); let mut last = StoreError::Unavailable(String::new()); for _ in 0..=REDRIVES { match self.store.commit(&attempt.head, &predicates, &mutations).await { Ok(verdict) => return outcome_of(verdict), Err(Failure::Unknown(why)) => last = StoreError::Unavailable(why), Err(other) => return Err(other.into()) } } Err(last) }
         /// Self-fenced atomic commit (`SLOT_SELF_FENCED`, `seq = 0`) for callers carrying exact preconditions and readback reconciliation.
-        pub(crate) async fn commit_raw_self_fenced(&self, conditions: &[RawRow<'_>], writes: &[RawRow<'_>]) -> Result<Outcome, StoreError> { let operation = busbar_crypto::random::<16>().map_err(|_| StoreError::Unavailable("no entropy for the operation".to_owned()))?; let head = CandidateHead { id: AttemptId { dataset: self.store.info().dataset, writer: self.writer, operation, writer_epoch: 1, execution_epoch: 1 }, codec: CODEC_VERSION, slot: busbar_plugin_sdk::store::SLOT_SELF_FENCED, seq: 0, time: None }; let predicates: Vec<Condition<'_>> = conditions.iter().map(|(namespace, key, expected)| Condition { namespace: *namespace, key, expected: *expected }).collect(); let mutations: Vec<Mutation<'_>> = writes.iter().map(|(namespace, key, value)| match value { Some(value) => Mutation::Put { namespace: *namespace, key, value }, None => Mutation::Delete { namespace: *namespace, key } }).collect(); let mut last = StoreError::Unavailable(String::new()); for _ in 0..=REDRIVES { match self.store.commit(&head, &predicates, &mutations).await { Ok(verdict) => return outcome_of(verdict), Err(Failure::Unknown(why)) => last = StoreError::Unavailable(why), Err(other) => return Err(other.into()) } } Err(last) }
+        pub(crate) async fn commit_raw_self_fenced(&self, conditions: &[RawRef<'_>], writes: &[RawRef<'_>]) -> Result<Outcome, StoreError> { let operation = busbar_crypto::random::<16>().map_err(|_| StoreError::Unavailable("no entropy for the operation".to_owned()))?; let head = CandidateHead { id: AttemptId { dataset: self.store.info().dataset, writer: self.writer, operation, writer_epoch: 1, execution_epoch: 1 }, codec: CODEC_VERSION, slot: busbar_plugin_sdk::store::SLOT_SELF_FENCED, seq: 0, time: None }; let predicates: Vec<Condition<'_>> = conditions.iter().map(|(namespace, key, expected)| Condition { namespace: *namespace, key, expected: *expected }).collect(); let mutations: Vec<Mutation<'_>> = writes.iter().map(|(namespace, key, value)| match value { Some(value) => Mutation::Put { namespace: *namespace, key, value }, None => Mutation::Delete { namespace: *namespace, key } }).collect(); let mut last = StoreError::Unavailable(String::new()); for _ in 0..=REDRIVES { match self.store.commit(&head, &predicates, &mutations).await { Ok(verdict) => return outcome_of(verdict), Err(Failure::Unknown(why)) => last = StoreError::Unavailable(why), Err(other) => return Err(other.into()) } } Err(last) }
         /// Raw namespaces written during `Ledger::notarize` for store-transition rollback.
         pub fn notary_namespaces(node: u64) -> Vec<[u8; 16]> { let mut nss = vec![*b"busbar.prices1\0\0", *b"busbar.moneywm1\0", partition(b"busbar.audhead1\0", &[&node.to_be_bytes()]), partition(b"busbar.journal4\0", &[&node.to_be_bytes()])]; if let Ok(sc) = Scope::host_private("busbar.boot") { for sch in ["busbar.keyset.v1", crate::atrest::AT_REST_KID_SCHEMA, "busbar.node.v1"] { if let Ok((ns, _)) = sc.frame(sch) { nss.push(ns); } } } nss }
         /// Verifies `namespace` remains at `generation` using a pinned single-row scan.
@@ -881,6 +881,7 @@ type NamespaceSnapshot = ([u8; 16], Vec<(Vec<u8>, Vec<u8>)>);
 type Row = ([u8; 16], Vec<u8>, Option<SecureVec>);
 /// A row as a caller names it: its value borrowed (`None`: absent, or a delete).
 type RawRow<'a> = ([u8; 16], Vec<u8>, Option<&'a [u8]>);
+type RawRef<'a> = ([u8; 16], &'a [u8], Option<&'a [u8]>);
 
 /// Retained slotted commit attempt for exactly-once redrives; values wipe on drop.
 pub struct Attempt<'s> {
@@ -1072,10 +1073,26 @@ pub fn open_with(
             settled.signing_key(),
             Some(busbar_config::Key::Module { .. })
         );
-    let held = opening.map(|o| o.clone().reaching(settled.private_reach(&["store"])));
+    let (bound_settings, bound_secrets, bound_trust) =
+        if crate::secrets::SecretCustody::declares_bindings(image) {
+            if let Some(op) = opening {
+                let custody = crate::secrets::SecretCustody::open(images, settled, op)?;
+                custody.bind_config(image, &settings)?
+            } else {
+                crate::secrets::SecretCustody::bind_static(image, &settings)?
+            }
+        } else {
+            (settings, Vec::new(), std::collections::HashMap::new())
+        };
+    let held = opening.map(|o| {
+        o.clone()
+            .reaching(settled.private_reach(&["store"]))
+            .holding_all(bound_secrets)
+            .trusting(bound_trust)
+    });
     let store = Store::open_with(
         image,
-        settings.as_bytes(),
+        bound_settings.as_bytes(),
         held.as_ref(),
         accept,
         recoverable,
@@ -1908,34 +1925,32 @@ pub fn opening_with(
                 format!("directory holds hydration failed: {why}"),
             )
         })?;
-        if !prov.is_empty() || !persisted.is_empty() {
-            let holds = Arc::new(crate::directory::HoldSet::default());
-            if !persisted.is_empty() {
-                holds.replace(persisted);
-            }
-            holds_out = Some(Arc::clone(&holds));
-            if !prov.is_empty() {
-                let policies = prov
-                    .into_iter()
-                    .map(|p| {
-                        (
-                            p.instance.into_boxed_str(),
-                            crate::directory::ProvisioningPolicy {
-                                max_subjects: p.max_subjects,
-                                max_groups: p.max_groups,
-                                guard_max_deprovisions: p.guard_max_deprovisions,
-                                guard_window_s: p.guard_window_s,
-                            },
-                        )
-                    })
-                    .collect();
-                let dir = Arc::new(crate::directory::EngineDirectory::new(
-                    Arc::clone(store),
-                    policies,
-                    holds,
-                ));
-                opening = opening.directing(Some(dir));
-            }
+        let holds = Arc::new(crate::directory::HoldSet::default());
+        if !persisted.is_empty() {
+            holds.replace(persisted);
+        }
+        holds_out = Some(Arc::clone(&holds));
+        if !prov.is_empty() {
+            let policies = prov
+                .into_iter()
+                .map(|p| {
+                    (
+                        p.instance.into_boxed_str(),
+                        crate::directory::ProvisioningPolicy {
+                            max_subjects: p.max_subjects,
+                            max_groups: p.max_groups,
+                            guard_max_deprovisions: p.guard_max_deprovisions,
+                            guard_window_s: p.guard_window_s,
+                        },
+                    )
+                })
+                .collect();
+            let dir = Arc::new(crate::directory::EngineDirectory::new(
+                Arc::clone(store),
+                policies,
+                holds,
+            ));
+            opening = opening.directing(Some(dir));
         }
     }
     Ok(((image.alias.clone(), transport), store, opening, holds_out))

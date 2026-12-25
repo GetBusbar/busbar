@@ -275,7 +275,10 @@ impl KeyTableDoc {
         cred: &DecodedCredential,
         sealer: Option<&Sealer>,
     ) -> Result<bool, Refusal> {
-        if cred.meta.revoked_at.is_some() {
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if cred.meta.revoked_at.is_some() || cred.meta.expires_at.is_some_and(|at| at <= now_s) {
             return Ok(false);
         }
         let Some(plain) = &cred.plain_secret else {

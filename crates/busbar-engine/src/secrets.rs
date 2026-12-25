@@ -427,6 +427,20 @@ impl SecretCustody {
         })
     }
 
+    /// Whether `image` declares any `D_SECRET_PATH`, `D_REF_PATH`, or `D_TRUST_PATH` config bindings.
+    pub fn declares_bindings(image: &Image) -> bool {
+        image.describe().is_ok_and(|items| {
+            Records::new(&items)
+                .flatten()
+                .any(|rec| matches!(rec.tag, g::D_SECRET_PATH | g::D_REF_PATH | g::D_TRUST_PATH))
+        })
+    }
+
+    /// Resolves offline (`env`, `file`, inline `text`) secret/ref/trust bindings without opening secret plugins.
+    pub fn bind_static(image: &Image, config_json: &str) -> Result<BoundConfig, Refusal> {
+        bind_config_with(image, config_json, |key, _| Ok(Self::read_static(key)))
+    }
+
     /// Reads an offline `env`, `file`, or inline `text` key into a wiping `SecureVec`.
     pub(crate) fn read_static(key: &Key) -> Option<SecureVec> {
         match key {

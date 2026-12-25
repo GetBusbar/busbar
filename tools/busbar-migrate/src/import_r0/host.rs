@@ -405,7 +405,8 @@ pub fn migrate_store(config_path: &Path) -> Result<Option<Report>, ConfigRefusal
     let signing_key = resolve_signing_key(&settled)?;
     let settings = resolve_store_ref_paths(store_img, &raw_settings)?;
     let accept = Accept(settled.accept(&["store"]));
-    let opening = Opening::network_only(Arc::new(settled.outbound.clone()));
+    let opening = Opening::network_only(Arc::new(settled.outbound.clone()))
+        .reaching(settled.private_reach(&["store"]));
     let store = Store::open_with(
         store_img,
         settings.as_bytes(),

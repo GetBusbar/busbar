@@ -37,7 +37,7 @@ busbar_engine::impl_one! {
 pub(crate) const ROOT_SETTINGS_KEYS: &[&str] = &["security", "limits", "advanced", "health", "routing", "listen", "admin_listen", "tls", "admin_tls", "admin_require_mtls", "store"];
 /// The settings each process reads once, at boot, as `(section, key)`.
 const BOOT_NESTED: &[(&str, &str)] = &[("limits", "upstream_request_timeout_secs"), ("limits", "idle_conn_timeout_secs"), ("limits", "max_idle_per_host"), ("limits", "max_inbound_concurrent"), ("limits", "request_body_max_bytes"), ("advanced", "worker_threads")];
-const RESTART_TOP_KEYS: &[&str] = &["listen", "tls", "admin_listen", "admin_tls", "admin_require_mtls", "store"];
+const RESTART_TOP_KEYS: &[&str] = &["listen", "tls", "admin_listen", "admin_tls", "admin_require_mtls", "store", "outbound"];
 }
 
 busbar_engine::impl_one! {

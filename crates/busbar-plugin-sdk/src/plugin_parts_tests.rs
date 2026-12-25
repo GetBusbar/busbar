@@ -10,6 +10,14 @@ use crate::plugin::__rt::image::Admitted;
 use crate::plugin::__rt::kind as marker;
 use crate::records::{FailRec, Records};
 
+extern "C" fn grow_entry(
+    _ctx: crate::ffi::Ctx<'_>,
+    raw: &mut crate::ffi::RawOut,
+    need: usize,
+) -> bool {
+    crate::plugin::__rt::host::grow(raw, need)
+}
+
 static HOST: Host = Host::new(
     0,
     HostFns {
@@ -19,7 +27,7 @@ static HOST: Host = Host::new(
         crypto: None,
         log: None,
         log_level: None,
-        grow: None,
+        grow: Some(grow_entry),
         deployment: None,
         service: None,
     },

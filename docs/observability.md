@@ -46,7 +46,7 @@ Per-lane fields emitted by `/stats` (`Node::stats_json` in `crates/busbar-engine
 | `at_capacity` | Currently always the constant `false`. |
 | `availability` | One of `"available"`, `"breaker_open"`, or `"budget_exhausted"`. (`"at_capacity"`, `"dead"`, `"probe_in_flight"`, and `"shedding"` are not emitted by `/stats`.) |
 | `recovery_hint_ms` | Currently always `null` in `/stats`. (In the shared `classify` taxonomy specification: For `probe_in_flight` it is `250`, a fixed lost-probe retry floor; for `at_capacity` with no drain estimate it is the 2000ms at-capacity floor.) |
-| `breaker_state` | `"closed"`, `"half_open"`, or `"open"`. Reflects the lane's shared breaker and active-probe state. |
+| `breaker_state` | `"closed"`, `"cooling"`, `"half_open"`, or `"open"`. Reflects the lane's shared breaker and active-probe state. |
 | `ok` | Lifetime successful upstream responses. |
 | `err` | Lifetime recorded upstream failures. |
 | `client_fault` | Currently always the constant `0`. |

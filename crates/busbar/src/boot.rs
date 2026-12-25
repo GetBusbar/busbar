@@ -1449,7 +1449,10 @@ fn serve(prepared: Prepared) -> Result<u8, Refused> {
                     "busbar-admin",
                 )?);
             }
-            running = Some(carriers::serve(listeners, Arc::clone(&node))?);
+            running = Some(busbar_engine::pipeline::serve_node(
+                listeners,
+                Arc::clone(&node),
+            )?);
             if cfg!(target_os = "linux") && carriers::release_boot_pages() == 0 {
                 log("WARN", "post-boot page release advised 0 bytes");
             }

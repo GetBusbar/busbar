@@ -1311,7 +1311,24 @@ fn normalize_overlay_hook(val: &Value) -> Value {
             }
         } else if key == "on_error" {
             let mapped = match v.as_str() {
-                Some(s) if !matches!(s, "reject" | "skip" | "allow" | "log" | "passthrough") => {
+                Some(s)
+                    if !matches!(
+                        s,
+                        "reject"
+                            | "fail_closed"
+                            | "closed"
+                            | "nothing"
+                            | "pass"
+                            | "weighted"
+                            | "fail_open"
+                            | "open"
+                            | "allow"
+                            | "first"
+                            | "skip"
+                            | "log"
+                            | "passthrough"
+                    ) =>
+                {
                     Value::Map(vec![(
                         Value::Text("hook".into()),
                         Value::Text(s.to_owned()),
@@ -1376,7 +1393,12 @@ fn listeners(doc: &mut Value, report: &mut Vec<String>) {
         };
         let loopback = address
             .parse::<std::net::SocketAddr>()
-            .is_ok_and(|at| at.ip().is_loopback());
+            .is_ok_and(|at| match at.ip() {
+                std::net::IpAddr::V4(v4) => v4.is_loopback(),
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+                }
+            });
         if loopback || !bindable(&address) {
             continue;
         }

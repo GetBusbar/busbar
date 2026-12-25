@@ -604,6 +604,13 @@ async fn fetch_with(
                         }
                     }
                 }
+                Event::SlabHead { slab, end, .. } => {
+                    ended |= end;
+                    status = u32::from(slab.header().status);
+                    for (name, value, _) in slab.pairs() {
+                        fields.push((name.to_ascii_lowercase(), SecureVec::from(value)));
+                    }
+                }
                 Event::Body { bytes, .. } if !status_only => {
                     if body.len() + bytes.len() > max {
                         over = true;

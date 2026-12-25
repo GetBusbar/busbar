@@ -1311,3 +1311,66 @@ opt-level = "z"
         "non-table package override entry must be refused: {findings2:?}"
     );
 }
+
+#[test]
+fn release_opt_level_enforces_serve_node_and_q24_secret_copy_gates() {
+    let root = raw_alloc_scratch("opt-level-16a-gates");
+    raw_alloc_put(&root, "Cargo.toml", "[profile.release]\nopt-level = 3\n");
+    raw_alloc_put(
+        &root,
+        "dist/default/Cargo.toml",
+        "[profile.release]\nopt-level = 3\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar/src/boot.rs",
+        "fn boot() { let _ = carriers::serve(listeners, node); }\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-engine/src/pipeline.rs",
+        "pub fn serve_node() {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-ffi/src/raw.rs",
+        "fn copy_secret_uninit() { black_box(&w); }\nfn copy_secret_bytes() { compiler_fence(SeqCst); }\nfn shift_secret_front() { compiler_fence(SeqCst); }\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-plugin-sdk/src/secure.rs",
+        "#[inline(never)] pub fn copy_bytes() { black_box(&w); }\n#[inline(never)] pub fn shift_front() { compiler_fence(SeqCst); }\n",
+    );
+    let findings =
+        super::release_opt_level::release_opt_level(&root).expect("scan 16a bad gate tree");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("boot.rs:") && f.contains("serve_node")),
+        "expected boot.rs serve_node finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("boot.rs:") && f.contains("carriers::serve(")),
+        "expected boot.rs direct carriers::serve finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("pipeline.rs:") && f.contains("#[inline(never)]")),
+        "expected pipeline.rs inline(never) finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("raw.rs:") && f.contains("black_box(&")),
+        "expected raw.rs black_box finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("secure.rs:") && f.contains("black_box(&")),
+        "expected secure.rs black_box finding: {findings:?}"
+    );
+}

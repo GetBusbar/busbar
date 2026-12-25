@@ -451,8 +451,15 @@ fn run_inner(
                 ));
             }
             let (head, pending) = read_state(&store)?;
-            check_previous_head(&doc, head.as_deref()).map_err(fail)?;
             let doc_sha = hex_sha256(text.as_bytes());
+            if action == "apply" && head.as_deref() == Some(doc_sha.as_str()) && pending.is_none() {
+                return Ok(ok_out(format!(
+                    "{{\"ok\":true,\"action\":{},\"principal_receipt_head_sha256\":{}}}\n",
+                    json_escape(action),
+                    json_escape(&doc_sha)
+                )));
+            }
+            check_previous_head(&doc, head.as_deref()).map_err(fail)?;
             let (pending_mode, epoch) = if action == "apply" {
                 let att_path = attestation.ok_or_else(|| {
                     usage("--transition-attestation is required for apply".into())

@@ -265,6 +265,10 @@ pub struct Serving {
     pub(crate) has_send_hooks: bool,
     pub(crate) has_output_hooks: bool,
     pub(crate) has_project_hooks: bool,
+    /// Precomputed immutable route/member flat-eligibility flags (recomputed on construction/builder updates).
+    pub(crate) has_any_caller: bool,
+    member_flat_flags: Box<[u8]>,
+    set_has_capacities: Box<[bool]>,
     /// Held push targets and outbound webhook delivery hub (`PUSH_TARGET` / `I_PUSH` / `P_PUSH`).
     pub(crate) push: Option<Arc<crate::push::PushHub>>,
     /// Shared long-lived upstream channels (`CHANNEL` / `CH_READY` / `DEMUX` / `EX_MSG`).
@@ -579,7 +583,14 @@ impl Serving {
         let label = crate::audit::instance_of(&snapshot.term);
         let trust = Arc::new(crate::trust::TrustBook::labelled(label, &snapshot.parties));
         trust.set_verify_policies(&snapshot.verify_policies);
-        Self {
+        let has_any_caller = snapshot.sets.iter().any(|s| s.caller.is_some())
+            || snapshot.members.iter().any(|m| m.caller.is_some());
+        let set_has_capacities: Box<[bool]> = snapshot
+            .sets
+            .iter()
+            .map(|s| s.capacities.iter().any(|c| !c.is_empty()))
+            .collect();
+        let mut serving = Self {
             snapshot,
             plane,
             transport,
@@ -600,6 +611,9 @@ impl Serving {
             has_send_hooks: false,
             has_output_hooks: false,
             has_project_hooks: false,
+            has_any_caller,
+            member_flat_flags: Box::new([]),
+            set_has_capacities,
             push: None,
             channels: Arc::new(crate::channel::ChannelHub::default()),
             signals: Arc::new(crate::channel::SignalHub::default()),
@@ -612,7 +626,9 @@ impl Serving {
             plugin_name: String::new(),
             instance_name: String::new(),
             connections: None,
-        }
+        };
+        serving.refresh_flat_flags();
+        serving
     }
 
     impl_one! {
@@ -637,7 +653,11 @@ impl Serving {
         pub fn with_datagram(self, _datagram: Option<Arc<Transport>>) -> Self { self }
         /// Attaches the data-driven `D_PROTOCOL -> Transport` table derived from admitted transport plugins.
         #[must_use]
-        pub fn with_protocol_transports(mut self, transports: Vec<(String, Arc<Transport>)>) -> Self { self.protocol_transports = transports; self }
+        pub fn with_protocol_transports(mut self, transports: Vec<(String, Arc<Transport>)>) -> Self { self.protocol_transports = transports; self.refresh_flat_flags(); self }
+        fn refresh_flat_flags(&mut self) { self.member_flat_flags = self.snapshot.members.iter().enumerate().map(|(at, m)| { let no_minter = self.minters.get(at).and_then(Option::as_ref).is_none(); let non_msg = !self.dial_transport(None, &m.scheme).0.messages(); let base = m.mints.is_none() && m.command.is_none() && m.bearer_lease.is_none() && m.connection.is_none() && no_minter && non_msg; let is_plain = matches!(m.scheme.as_str(), "http" | "ws") || m.tls.is_none(); let in_clear = m.credential.is_some(); let plain_ok = !is_plain || m.plaintext_refusal(in_clear).is_none(); let flat_ok = base && m.params.is_empty() && plain_ok; u8::from(flat_ok) | (u8::from(is_plain && in_clear) << 1) | (u8::from(base) << 2) }).collect(); }
+        pub(crate) fn member_flat_ok(&self, at: usize) -> bool { let f = self.member_flat_flags.get(at).copied().unwrap_or(0); (f & 1 != 0) && (f & 2 == 0 || self.is_plaintext_audited(at)) }
+        pub(crate) fn member_inline_ok(&self, at: usize) -> bool { self.member_flat_flags.get(at).copied().unwrap_or(0) & 4 != 0 }
+        pub(crate) fn set_has_caps(&self, walk: Walk<'_>) -> bool { self.set_index(walk).and_then(|i| self.set_has_capacities.get(i)).copied().unwrap_or(false) }
         fn declared_transport(&self, word: &str) -> Option<(&Transport, Option<&str>)> { self.protocol_transports.iter().find(|(p, _)| p.eq_ignore_ascii_case(word)).map(|(_, tr)| (tr.as_ref(), tr.alpn())) }
         /// Whether `member` at index `at` already emitted its plaintext-credential admission audit row.
         pub(crate) fn is_plaintext_audited(&self, at: usize) -> bool { self.plaintext_audited.get(at).is_some_and(|flag| flag.load(Ordering::Acquire)) }
@@ -650,7 +670,7 @@ impl Serving {
         pub fn recording(mut self, records: crate::records::Records) -> Self { self.records = records; self }
         /// This serving minting its members' credentials through `minters` (by member index).
         #[must_use]
-        pub fn minting(mut self, minters: Vec<Option<Arc<busbar_host::mint::Minter>>>) -> Self { self.minters = minters; self }
+        pub fn minting(mut self, minters: Vec<Option<Arc<busbar_host::mint::Minter>>>) -> Self { self.minters = minters; self.refresh_flat_flags(); self }
         /// This serving authenticating routes with `routes.<id>.auth_instances` through `chains`.
         #[must_use]
         pub fn route_chaining(mut self, chains: Vec<(u32, Arc<Chain>)>) -> Self { self.route_chains = chains; self }
@@ -1160,7 +1180,8 @@ impl Node {
         pub(crate) fn route_headers_enabled(&self) -> bool { self.route_headers.load(Ordering::Acquire) }
         pub fn holds_arc(&self) -> Option<Arc<crate::directory::HoldSet>> { self.holds.clone() }
         pub fn is_subject_held(&self, provider: &str, subject: &str) -> bool { self.holds.as_deref().is_some_and(|holds| holds.holds(provider, subject)) }
-        fn is_held(&self, principal: &Principal) -> bool { matches!((&self.holds, principal), (Some(holds), Principal::Identity { provider, subject, .. }) if holds.holds(provider, subject)) }
+        pub async fn refresh_holds(&self) -> Result<(), String> { let (Some(store), Some(holds)) = (self.store.as_deref(), self.holds.as_deref()) else { return Ok(()); }; let persisted = crate::directory::hydrate_holds_async(store).await?; holds.replace(persisted); Ok(()) }
+        fn is_held(&self, principal: &Principal) -> bool { let Some(holds) = self.holds.as_deref() else { return false; }; match principal { Principal::Identity { provider, subject, .. } => holds.holds(provider, subject), Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id).is_some_and(|e| e.key.idp.as_ref().is_some_and(|(p, s)| holds.holds(p, s))), Principal::Anonymous => false } }
         fn key_entry_for(&self, principal: &Principal) -> Option<Arc<crate::authn::KeyEntry>> { match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id), _ => None } }
         /// RFC 8707: a core-signed key whose audience is not the route's, or a plugin-verified identity whose VF_AUDIENCE is not the audience its route states or whose VF_LIVE_UNTIL has passed, is refused.
         fn refused_on(principal: &Principal, key: Option<&crate::authn::KeyEntry>, audience: Option<&str>) -> bool { match principal { Principal::Key { .. } | Principal::Delegate { .. } => key.and_then(|e| e.key.audience.as_deref()) != audience, Principal::Identity { facts, .. } => facts.live_until.is_some_and(|t| t <= crate::authn::now_s()) || (audience.is_some() && facts.audience.as_deref() != audience), Principal::Anonymous => false } }
@@ -1851,7 +1872,12 @@ impl Exchange for Node {
     }
 }
 
-impl_one! { type FastAdmit<'s> = (&'s Serving, &'s Route, Principal, Option<Arc<crate::authn::KeyEntry>>); }
+impl_one! {
+    /// Concrete non-generic `-O3` entry into `carriers::serve::<Node>` so the hot data-plane
+    /// state machine monomorphizes in `busbar-engine` instead of `-Oz` `busbar`.
+    #[inline(never)] pub fn serve_node(listeners: Vec<busbar_host::carriers::Listener>, node: Arc<Node>) -> Result<busbar_host::carriers::Running, busbar_host::errors::Refusal> { busbar_host::carriers::serve(listeners, node) }
+    type FastAdmit<'s> = (&'s Serving, &'s Route, Principal, Option<Arc<crate::authn::KeyEntry>>);
+}
 
 impl Node {
     /// One request's answer, through the locked steps.
@@ -2074,9 +2100,12 @@ impl Node {
                         );
                         return flush(out).await;
                     }
-                    // A disabled key at `/auth/token` returns the uniform 401.
+                    // A disabled key at `/auth/token` or delegate routes returns the uniform 401.
                     Outcome::Disabled
-                        if method == "POST" && path == crate::token_exchange::PATH =>
+                        if (method == "POST"
+                            && (path == crate::token_exchange::PATH
+                                || path == crate::token_exchange::DELEGATE))
+                            || (method == "DELETE" && path.starts_with(DELEGATE_PATH)) =>
                     {
                         answer_core(out, 401, UNVERIFIED, REJECTED_HDR);
                         return flush(out).await;
