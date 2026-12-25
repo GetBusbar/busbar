@@ -100,7 +100,8 @@ fn a_dropped_answer_leaves_only_the_bytes_that_were_sent() {
     assert_eq!(unsent.unit.body_bytes, 0);
 
     let mut cut = client(&state);
-    (cut.began, cut.output_gate_buf) = (true, Some(Vec::new()));
+    cut.began = true;
+    cut.cold_mut().output_gate_buf = Some(Vec::new());
     cut.unit.body_bytes = 7;
     cut.take(PlaneOut::Body(b"held"));
     cut.clear_pending_response();
@@ -111,7 +112,7 @@ fn a_dropped_answer_leaves_only_the_bytes_that_were_sent() {
 fn a_gated_body_past_its_bound_fails_the_answer() {
     let state = idle();
     let mut gated = client(&state);
-    gated.output_gate_buf = Some(Vec::new());
+    gated.cold_mut().output_gate_buf = Some(Vec::new());
     gated.take(PlaneOut::Body(&vec![0u8; MAX_OUTPUT_GATE_BYTES]));
     assert!(gated.error.is_none(), "the bound itself fits");
     gated.take(PlaneOut::Body(b"x"));
@@ -121,7 +122,7 @@ fn a_gated_body_past_its_bound_fails_the_answer() {
     );
 
     let mut framed = client(&state);
-    framed.output_gate_buf = Some(Vec::new());
+    framed.cold_mut().output_gate_buf = Some(Vec::new());
     let piece = vec![0u8; MAX_OUTPUT_GATE_BYTES / 2];
     for _ in 0..2 {
         framed.take(PlaneOut::Msg {
@@ -310,7 +311,7 @@ fn head_of_strips_conflicting_authorization_when_member_credential_attached() {
 fn combined_output_gate_body_and_msgs_enforce_shared_limit() {
     let state = idle();
     let mut client = client(&state);
-    client.output_gate_buf = Some(Vec::new());
+    client.cold_mut().output_gate_buf = Some(Vec::new());
     let body_chunk = vec![b'a'; 10 << 20];
     client.take(PlaneOut::Body(&body_chunk));
     assert!(client.error.is_none(), "10 MiB body fits");
