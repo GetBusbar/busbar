@@ -3,21 +3,21 @@
 # --no-deps). A unit is a root workspace member (package name) or one of the two other manifests (dist/default,
 # tools/system-hammer); busbar-ci-checks test lint_weights_name_exactly_the_lint_units keeps this list equal to them.
 dist/default	220
-busbar-engine	45
+busbar-crypto	205
+busbar-contract	85
+busbar-engine	85
+tools/system-hammer	60
+busbar-plugin-test	31
 busbar-plugin-loader	25
-tools/system-hammer	20
-busbar-contract	20
 busbar-admin	18
 busbar-host	17
 busbar-plugin-sdk	15
-busbar-plugin-test	15
 busbar-config	14
-busbar-ci-checks	8
 busbar	10
+busbar-ci-checks	8
 busbar-plugin-conformance	5
-busbar-crypto	4
-busbar-ffi	4
 busbar-artifact-verifier	5
+busbar-ffi	4
 busbar-kernel-breaker	3
 busbar-migrate	3
 busbar-ports	3
