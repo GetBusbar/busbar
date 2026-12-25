@@ -827,7 +827,7 @@ impl_one! {
     struct Preplanned<'s> { at: usize, member: &'s Member, lease: crate::pipeline::LaneLease<'s>, budget_guard: crate::pipeline::BudgetGuard<'s>, ch_ctx: Option<ChanLoop>, inline_up: Option<InlineUp>, headed: bool }
     struct WalkResume<'s> { rem_order: Option<crate::pipeline::Ordered<'s>>, any_eligible: bool, hops: u64, n: usize, indeterminate_stop: bool, last: WalkLast, last_upstream: LastUp, needs: Vec<(String, u64)>, began: Option<Instant>, connect: Option<Option<String>>, denied: bool }
     struct FlatResume<'s> { walk: Walk<'s>, session: SessionHandle, buf: HostOut, resume: WalkResume<'s>, preplanned: Option<Preplanned<'s>> }
-    enum PreparedExchange<'s, 'r> { Flat(FlatH1<'s, 'r>), Done(Result<(), String>), AfterRequest(Box<SlowAfter<'s>>), Resume(Box<FlatResume<'s>>) }
+    enum PreparedExchange<'s> { Flat, Done(Result<(), String>), AfterRequest(Box<SlowAfter<'s>>), Resume(Box<FlatResume<'s>>) }
     enum PlainDone { ServedOrDone(Tried), Channels(Box<ChanLoop>), WalkTimedOut(bool) }
     fn walk_state_init<'s>(seconds: u64, resume: Option<WalkResume<'s>>) -> WalkResume<'s> { resume.unwrap_or_else(|| WalkResume { rem_order: None, any_eligible: false, hops: 0, n: 0, indeterminate_stop: false, last: (502, refused::R_NO_ROUTE, "the upstream failed"), last_upstream: None, needs: Vec::new(), began: (seconds != u64::MAX).then(cached_mono), connect: None, denied: false }) }
     fn walk_left(began: Option<Instant>, seconds: u64) -> Duration { match began { Some(at) => Duration::from_secs(seconds).saturating_sub(cached_mono().saturating_duration_since(at)), None => Duration::MAX } }
@@ -853,15 +853,16 @@ impl_one! {
         if let Some(why) = client.error.clone() { return Err(why); }; if !client.pending_runs.is_empty() { admit_run_usage(serving, client)?; }; if !client.writes.is_empty() || !client.pending_emits.is_empty() { client.settle().await; }; if !signals.is_empty() { fire_signals(serving, signals, client.who); }; if !client.pending_signals.is_empty() { fire_signals(serving, &mut client.pending_signals, client.who); } Ok(())
     }
     async fn dispatch_exchange<'s, 'm, 'r>(req_ctx: FlatReq<'s, 'r>, (grants, subject, extra_catalog, meter): (&Grants, Option<&str>, &[&str], Meter<'m>), client: &mut ToClient<'_>, handoff: (&mut Option<crate::audit::Hold<'m>>, &mut bool, Instant)) -> Result<(), String> {
-        match prepare_exchange(req_ctx, (grants, subject, extra_catalog, meter), client, handoff.0) {
-            PreparedExchange::Flat(flat) => run_flat_h1(req_ctx, (subject, meter), flat, client, handoff.0).await, PreparedExchange::Done(res) => res,
+        let mut flat = None;
+        match prepare_exchange(req_ctx, (grants, subject, extra_catalog, meter), client, handoff.0, &mut flat) {
+            PreparedExchange::Flat => match flat { Some(flat) => run_flat_h1(req_ctx, (subject, meter), flat, client, handoff.0).await, None => Ok(()) }, PreparedExchange::Done(res) => res,
             PreparedExchange::AfterRequest(slow) => Box::pin(exchange_after_request_boxed(req_ctx, (grants, subject, meter), *slow, client, handoff)).await,
             PreparedExchange::Resume(resume) => Box::pin(resume_flat_walk(req_ctx, (subject, meter), *resume, client, handoff.0)).await,
         }
     }
     struct WipedId([u8; 512], usize);
     impl Drop for WipedId { fn drop(&mut self) { if self.1 > 0 { busbar_plugin_sdk::secure::wipe_bytes(&mut self.0[..self.1]); } } }
-    fn prepare_exchange<'s, 'm, 'r>((serving, route, request, id): FlatReq<'s, 'r>, (grants, subject, extra_catalog, meter): (&Grants, Option<&str>, &[&str], Meter<'m>), client: &mut ToClient<'_>, hold_slot: &mut Option<crate::audit::Hold<'m>>) -> PreparedExchange<'s, 'r> {
+    fn prepare_exchange<'s, 'm, 'r>((serving, route, request, id): FlatReq<'s, 'r>, (grants, subject, extra_catalog, meter): (&Grants, Option<&str>, &[&str], Meter<'m>), client: &mut ToClient<'_>, hold_slot: &mut Option<crate::audit::Hold<'m>>, out_flat: &mut Option<FlatH1<'s, 'r>>) -> PreparedExchange<'s> {
         let strips: &[String] = match meter.principal { Some(crate::authn::Principal::Identity { facts, .. }) => facts.strips.as_slice(), _ => &[] };
         let (mut inline_hdrs, mut spill_hdrs, mut id_stack) = ([Pair { name: Str::EMPTY, value: Bytes::EMPTY }; 8], Vec::new(), WipedId([0u8; 512], 0));
         let (method, target, inline_len) = extract_req_head(&request.head, strips, &serving.snapshot, &mut inline_hdrs, &mut spill_hdrs);
@@ -895,9 +896,9 @@ impl_one! {
         set_unit_member(serving, at, member, &mut client.unit); client.unit.attempts = 1;
         if !is_member_flat_eligible(serving, walk, at, member) { return PreparedExchange::Resume(Box::new(FlatResume { walk, session, buf, resume: WalkResume { rem_order: Some(order), any_eligible: true, hops: 0, n: 1, indeterminate_stop: false, last: default_last, last_upstream: None, needs: Vec::new(), began, connect: None, denied: false }, preplanned: Some(Preplanned { at, member, lease, budget_guard, ch_ctx: None, inline_up: asks.inline_up.take(), headed: false }) })); }
         let breaker = match walk { Walk::Set(s) => s.breaker, Walk::Member(_) => busbar_config::BREAKER };
-        if let Some(up) = asks.inline_up.take().filter(|up| up.member_idx == at && up.flags == 0) { return match finish_inline_upstream(serving, member, &request.body, up) { Ok((head, send_body)) => PreparedExchange::Flat(FlatH1 { walk, at, member, rem_order: order, lease, budget_guard, session, buf, head, send_body, began }), Err(why) => { drop(budget_guard); leave_lane_err(serving, at, lease, breaker, client); PreparedExchange::Done(Err(why)) } }; }
+        if let Some(up) = asks.inline_up.take().filter(|up| up.member_idx == at && up.flags == 0) { return match finish_inline_upstream(serving, member, &request.body, up) { Ok((head, send_body)) => { *out_flat = Some(FlatH1 { walk, at, member, rem_order: order, lease, budget_guard, session, buf, head, send_body, began }); PreparedExchange::Flat }, Err(why) => { drop(budget_guard); leave_lane_err(serving, at, lease, breaker, client); PreparedExchange::Done(Err(why)) } }; }
         match plan_upstream(serving, member, &request.body, &mut session, &mut buf, &target_of(member), client) {
-            Ok(UpstreamPlan::Fast((head, send_body))) => PreparedExchange::Flat(FlatH1 { walk, at, member, rem_order: order, lease, budget_guard, session, buf, head, send_body, began }),
+            Ok(UpstreamPlan::Fast((head, send_body))) => { *out_flat = Some(FlatH1 { walk, at, member, rem_order: order, lease, budget_guard, session, buf, head, send_body, began }); PreparedExchange::Flat },
             Ok(UpstreamPlan::Declined) => { drop(budget_guard); serving.leave_lane_neutral(at, lease); let last = failover_last(false, walk_left(began, seconds), (502, refused::R_NO_ROUTE, "the plane declined the only member")); PreparedExchange::Resume(Box::new(FlatResume { walk, session, buf, resume: WalkResume { rem_order: Some(order), any_eligible: true, hops: 1, n: 1, indeterminate_stop: false, last, last_upstream: None, needs: Vec::new(), began, connect: None, denied: false }, preplanned: None })) }
             Ok(UpstreamPlan::Slow(ups)) => PreparedExchange::Resume(Box::new(FlatResume { walk, session, buf, resume: WalkResume { rem_order: Some(order), any_eligible: true, hops: 0, n: 1, indeterminate_stop: false, last: default_last, last_upstream: None, needs: Vec::new(), began, connect: None, denied: false }, preplanned: Some(Preplanned { at, member, lease, budget_guard, ch_ctx: Some(ChanLoop::from_ups(ups)), inline_up: None, headed: false }) })),
             Err(why) => { drop(budget_guard); leave_lane_err(serving, at, lease, breaker, client); PreparedExchange::Done(Err(why)) }

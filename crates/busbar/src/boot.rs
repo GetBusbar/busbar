@@ -434,8 +434,8 @@ impl_one! {
     fn fetch_plugins_if_configured(images: &[Image], settled: &busbar_config::Settled) -> Result<(), Refused> { if !settled.plugins.enabled || settled.plugins.fetch.is_empty() { return Ok(()); } let tx = carriers::supplier(images, "listen").ok().map(|h| Transport::open_with(h, "fetch", transport_limits(settled).as_bytes())).transpose()?; let p = &settled.plugins; busbar_host::image::fetch::fetch_plugins_sync(std::path::Path::new(&p.dir), p, true, tx.as_ref(), &settled.outbound).map(|_| ()).map_err(Refused::Config) }
 }
 
-/// An apply's or reload's next generation (`settled`), judged, opened and compiled as boot judges, opens and
-/// compiles it: the plane servings over `transport`, or every refusal.
+// An apply's or reload's next generation (`settled`), judged, opened and compiled as boot judges, opens and
+// compiles it: the plane servings over `transport`, or every refusal.
 busbar_engine::impl_one! {
 fn open_chains(images: &[Image], settled: &busbar_config::Settled, opening: &busbar_host::needs::Opening, custody: &busbar_engine::secrets::SecretCustody) -> Result<(busbar_engine::Chain, busbar_engine::Chain, Vec<String>), Refusal> { let chains = settled_chains(images, settled); if chains.data.is_empty() { return Err(boot_fatal(busbar_engine::authn::EMPTY_CHAIN)); } let acc = provider_accept(settled); let reach = |n: &str| settled.private_reach(&["identity-providers", n]); let (data, mut said) = busbar_engine::Chain::open_granting_reaching(images, &chains.data, &settled.issued_kinds(), Some(opening), Some(custody), &acc, &reach)?; let (admin, more) = busbar_engine::Chain::open_granting_reaching(images, &chains.admin, &[], Some(opening), Some(custody), &acc, &reach)?; if let Some(name) = admin.first_responder() { return Err(Refusal::new(BOOT_FATAL, format!("auth.admin_auth: '{name}' is a responder (D_RESPONDER): it never identifies anyone"))); } said.extend(more); Ok((data, admin, said)) }
 }
