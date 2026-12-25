@@ -43,11 +43,11 @@ notes = "Exact-revision adopted funded TLS output/ticket source; its explicit ex
 
 [policy.str0m]
 audit-as-crates-io = true
-notes = "MattJackson/str0m fork at 83c5134 (branch pin/0.24.1-backports: str0m 0.24.1 plus `set_fill`, the Host random source for ICE credentials, not yet upstream, crates.io sctp-proto 0.11.0 and three upstream commits). See the str0m exemption."
+notes = "MattJackson/str0m fork at 57d76b3 (branch pin/0.24.1-backports: str0m 0.24.1 plus `set_fill`, the Host random source for ICE credentials, not yet upstream, crates.io sctp-proto 0.11.0 and three upstream commits). See the str0m exemption."
 
 [policy.str0m-proto]
 audit-as-crates-io = true
-notes = "str0m-proto 0.7.0 from the MattJackson/str0m fork at 83c5134, the crate that gains `set_fill`; see the str0m exemption."
+notes = "str0m-proto 0.7.0 from the MattJackson/str0m fork at 57d76b3, the crate that gains `set_fill`; see the str0m exemption."
 
 [policy.tungstenite]
 audit-as-crates-io = true
@@ -427,7 +427,7 @@ version = "2.12.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.is]]
-version = "0.11.1@git:83c513483d114174c5bd3de2af4c521cad53dc50"
+version = "0.11.1@git:57d76b3bd35d16f5e1cdfa6ad3968a17242048e8"
 criteria = "safe-to-deploy"
 notes = "Unchanged is 0.11.1 from the allow-listed MattJackson/str0m fork revision (str0m 0.24.1 plus `set_fill`), required by the linked webrtc image. No self-audit is claimed."
 
@@ -840,7 +840,7 @@ version = "1.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.sctp-proto]]
-version = "0.11.0"
+version = "0.11.0@git:6f2df1bbf5629fa6b46592dfaa1ba79388a61b4c"
 criteria = "safe-to-deploy"
 notes = "crates.io sctp-proto 0.11.0 (algesten/sctp-proto#84 released: set_fill, optional rand), replacing the MattJackson/sctp-proto fork; the version the webrtc image takes (busbar-transport-webrtc!119). No self-audit is claimed."
 
@@ -936,12 +936,12 @@ criteria = "safe-to-run"
 notes = "Test-only allocation counter: a dev-dependency of the root tests the distribution builds (a68e05861e). The workspace root already exempts the same version. No self-audit is claimed."
 
 [[exemptions.str0m]]
-version = "0.24.1@git:83c513483d114174c5bd3de2af4c521cad53dc50"
+version = "0.24.1@git:57d76b3bd35d16f5e1cdfa6ad3968a17242048e8"
 criteria = "safe-to-deploy"
 notes = "Allow-listed MattJackson/str0m fork revision: str0m 0.24.1 plus `str0m_proto::set_fill` (the media stack's random source points at the host, so every ICE credential is Host-random; not yet upstream) and the changes the policy note lists. Required by the linked webrtc image. No self-audit is claimed."
 
 [[exemptions.str0m-proto]]
-version = "0.7.0@git:83c513483d114174c5bd3de2af4c521cad53dc50"
+version = "0.7.0@git:57d76b3bd35d16f5e1cdfa6ad3968a17242048e8"
 criteria = "safe-to-deploy"
 notes = "str0m-proto 0.7.0 at the allow-listed MattJackson/str0m fork revision, the crate that gains `set_fill`; see the str0m exemption. No self-audit is claimed."
 

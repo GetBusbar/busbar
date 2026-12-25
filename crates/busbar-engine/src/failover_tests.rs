@@ -47,6 +47,7 @@ mod http1_tx {
         buf: Vec<u8>,
         headed: bool,
         ended: bool,
+        close_after_end: bool,
         remaining: Option<usize>,
         pending_wire: Option<(Vec<u8>, Vec<u8>, bool)>,
         abort_on_timer: bool,
@@ -80,6 +81,7 @@ mod http1_tx {
         status: u32,
         headers: Vec<(String, Vec<u8>)>,
         content_length: Option<usize>,
+        close: bool,
     }
 
     fn parse_response_head(raw: &[u8]) -> Option<ParsedHead> {
@@ -89,12 +91,19 @@ mod http1_tx {
         let status: u32 = status_line.split_whitespace().nth(1)?.parse().ok()?;
         let mut headers = Vec::new();
         let mut content_length = None;
+        let mut close = false;
         for line in lines {
             if let Some((name, val)) = line.split_once(':') {
                 let lower = name.trim().to_ascii_lowercase();
                 let trimmed = val.trim();
                 if lower == "content-length" {
                     content_length = trimmed.parse::<usize>().ok();
+                } else if lower == "connection"
+                    && trimmed
+                        .split(',')
+                        .any(|tok| tok.trim().eq_ignore_ascii_case("close"))
+                {
+                    close = true;
                 }
                 headers.push((lower, trimmed.as_bytes().to_vec()));
             }
@@ -103,6 +112,7 @@ mod http1_tx {
             status,
             headers,
             content_length,
+            close,
         })
     }
 
@@ -137,6 +147,7 @@ mod http1_tx {
                 buf: Vec::new(),
                 headed: false,
                 ended: false,
+                close_after_end: false,
                 remaining: None,
                 pending_wire: None,
                 abort_on_timer: false,
@@ -165,6 +176,14 @@ mod http1_tx {
                     s.ended = true;
                     out.put_pod(tag::STREAM_END, &StreamFlow { stream: s.active })
                         .map_err(full)?;
+                    out.put_pod(
+                        tag::CLOSE,
+                        &tp::CloseRec {
+                            how: tp::CLOSE_GRACEFUL,
+                            _r: 0,
+                        },
+                    )
+                    .map_err(full)?;
                 }
                 return Ok(());
             }
@@ -176,6 +195,7 @@ mod http1_tx {
                     })?;
                     s.buf.drain(..pos + 4);
                     s.headed = true;
+                    s.close_after_end = parsed.close;
                     s.remaining = parsed.content_length;
                     let mut head = Reply::new();
                     head.put_pod(
@@ -224,6 +244,16 @@ mod http1_tx {
                             s.ended = true;
                             out.put_pod(tag::STREAM_END, &StreamFlow { stream: s.active })
                                 .map_err(full)?;
+                            if s.close_after_end {
+                                out.put_pod(
+                                    tag::CLOSE,
+                                    &tp::CloseRec {
+                                        how: tp::CLOSE_GRACEFUL,
+                                        _r: 0,
+                                    },
+                                )
+                                .map_err(full)?;
+                            }
                         }
                     }
                     None if !s.buf.is_empty() => {
@@ -302,6 +332,7 @@ mod http1_tx {
         s.buf.clear();
         s.headed = false;
         s.ended = false;
+        s.close_after_end = false;
         s.remaining = None;
         s.pending_wire = None;
         out.put_pod(tag::STREAM_OPENED, &StreamFlow { stream: id })
