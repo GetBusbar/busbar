@@ -317,6 +317,18 @@ mod grow_class_tests {
             "the block goes back whole"
         );
     }
+
+    #[test]
+    fn a_large_clean_block_exposes_only_one_initial_base_page() {
+        let lease = OutLease::new(vec![0u8; 64 << 10], 64 << 20).expect("a lease");
+        assert_eq!(
+            lease.raw.cap(),
+            CLASSES[0],
+            "initial exposure of a large pooled block must not exceed one base page"
+        );
+        let (buf, len) = lease.into_buf();
+        assert_eq!((buf.len(), len), (64 << 10, 0));
+    }
 }
 
 std::thread_local! {
