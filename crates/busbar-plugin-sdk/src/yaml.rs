@@ -761,12 +761,10 @@ impl From<serde_saphyr::SerializeError> for Error {
 /// An untyped read (`T` is [`Value`] or [`Mapping`]) means what serde_yaml's `Value` read meant:
 /// a repeated mapping key is refused, and an application tag is kept as a [`Value::Tag`].
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
-    let tree = parse_tree(text)?;
     if untyped_target::<T>() {
-        from_value(tree)
-    } else {
-        with_value_deserializer(tree, |d| T::deserialize(d))
+        return from_value(parse_tree(text)?);
     }
+    with_deserializer(text, |d| T::deserialize(d))
 }
 
 #[cold]

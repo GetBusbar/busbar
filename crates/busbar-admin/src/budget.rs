@@ -50,10 +50,7 @@ pub(crate) fn classify(rel: &str) -> Class {
     let config = CONFIG_PATHS
         .iter()
         .any(|&(p, exact)| if exact { rel == p } else { rel.starts_with(p) })
-        || (rel.starts_with("/hooks/") && rel.contains("/attachments/"))
-        || rel
-            .strip_suffix("/approve")
-            .is_some_and(|r| r.matches('/').count() == 2);
+        || (rel.starts_with("/hooks/") && rel.contains("/attachments/"));
     if named || config {
         Class::Config
     } else {

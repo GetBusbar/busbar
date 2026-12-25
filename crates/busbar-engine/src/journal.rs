@@ -474,7 +474,7 @@ pub struct Journal {
     selected: Mutex<Selected>,
     // Serializes commits; bool tracks whether audit heads tip must be reloaded before the next commit.
     driver: tokio::sync::Mutex<bool>,
-    // Bounded pool of reusable segment buffers across notary flushes (R4).
+    // Bounded cache of reusable segment buffers across notary flushes (R4).
     scratch: Mutex<Vec<Vec<u8>>>,
 }
 
@@ -568,7 +568,7 @@ impl Journal {
     // `append` commits every row, `extra` and the new head in one self-fenced CAS; an earlier append applied unseen is found as this one's head or as a prefix of it.
     impl_one! {
         fn take_scratch(&self) -> Vec<u8> { lock(&self.scratch).pop().unwrap_or_default() }
-        fn give_scratch(&self, rows: &mut Vec<Row>) { let mut pool = lock(&self.scratch); for row in rows.drain(..) { if let Some(mut v) = row.value { if pool.len() < 4 && v.capacity() >= 1024 && v.capacity() <= 256 * 1024 { v.clear(); pool.push(v); } } } }
+        fn give_scratch(&self, rows: &mut Vec<Row>) { let mut spares = lock(&self.scratch); for row in rows.drain(..) { if let Some(mut v) = row.value { if spares.len() < 4 && v.capacity() >= 1024 && v.capacity() <= 256 * 1024 { v.clear(); spares.push(v); } } } }
         fn encode_run<B: AsRef<[u8]>>(&self, from: Head, entries: &[(Class, u64, B)], pack: bool) -> Option<Run> {
             let mut run = Run { head: from, rows: Vec::new(), spans: Vec::new(), originals: Vec::new() };
             for chunk in entries.chunks(APPEND_MAX) {

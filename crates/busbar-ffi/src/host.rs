@@ -289,19 +289,17 @@ mod grow_class_tests {
     }
 
     #[test]
-    fn a_grow_never_passes_max_out() {
-        let max_out = 10 << 10;
-        let mut lease = OutLease::new(vec![0u8; 4 << 10], max_out).expect("a lease");
-        assert!(grow(lease.arm(), 5 << 10));
-        assert_eq!(lease.raw.cap(), 8 << 10);
-        assert!(grow(lease.arm(), 9 << 10));
-        assert_eq!(lease.raw.cap(), max_out);
-        assert!(!grow(lease.arm(), max_out + 1));
-        assert_eq!(lease.raw.cap(), max_out);
-    }
-
-    #[test]
     fn a_lent_block_larger_than_max_out_is_writable_only_to_max_out() {
+        let grow_cap = 10 << 10;
+        let mut grow_lease = OutLease::new(vec![0u8; 4 << 10], grow_cap).expect("a lease");
+        assert!(grow(grow_lease.arm(), 5 << 10));
+        assert_eq!(grow_lease.raw.cap(), 8 << 10);
+        assert!(grow(grow_lease.arm(), 9 << 10));
+        assert_eq!(grow_lease.raw.cap(), grow_cap);
+        assert!(!grow(grow_lease.arm(), grow_cap + 1));
+        assert_eq!(grow_lease.raw.cap(), grow_cap);
+        drop(grow_lease);
+
         let max_out = 128 << 10;
         let mut lease = OutLease::new(vec![0u8; 1 << 20], max_out).expect("a lease");
         assert_eq!(

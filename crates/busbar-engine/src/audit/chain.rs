@@ -1175,11 +1175,11 @@ impl Ledger {
         plan.records.sort_by_key(|(seq, _)| *seq);
         plan.scanned = count;
         plan.next_journal = end;
-        plan.exhausted = end > plan.journal_end || plan.page_end >= plan.snapshot_to;
         plan.page_end = plan
             .records
             .last()
             .map_or(plan.next_audit.saturating_sub(1), |(seq, _)| *seq);
+        plan.exhausted = end > plan.journal_end || plan.page_end >= plan.snapshot_to;
     }
 
     fn page(&self, mut plan: Plan) -> Option<Page> {
