@@ -1269,16 +1269,13 @@ impl_one! {
 
 type OwnedCasOp = (String, String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
-/// Atomically CAS-writes one or more host-private records asynchronously (`expected: None` requires absent).
-pub async fn host_cas_batch(
-    store: &CoreStore,
-    writes: &[HostCasWrite<'_>],
-) -> Result<bool, String> {
-    let muts: Vec<HostCasMut<'_>> = writes
-        .iter()
-        .map(|&(i, s, k, e, v)| (i, s, k, e, Some(v)))
-        .collect();
-    host_cas_mut_batch(store, &muts).await
+impl_one! {
+    /// Creates host-private `rows` (key, value) of one instance and schema in one commit; `false`, and none, when any exists.
+    pub(crate) async fn host_create_rows(store: &CoreStore, instance: &str, schema: &str, rows: &[(&[u8], &[u8])]) -> Result<bool, String> {
+        let (namespace, prefix) = host_scope(instance)?.frame(schema).map_err(|e| format!("scope: {e:?}"))?; let at = |key: &[u8]| [prefix.as_slice(), key].concat();
+        let absent: Vec<RawRow<'_>> = rows.iter().map(|&(key, _)| (namespace, at(key), None)).collect(); let writes: Vec<RawRow<'_>> = rows.iter().map(|&(key, value)| (namespace, at(key), Some(value))).collect();
+        Ok(store.commit_raw(&absent, &writes).await.map_err(|e| format!("store write: {e:?}"))? == Outcome::Applied)
+    }
 }
 
 /// Atomically applies one or more host-private CAS puts or deletes asynchronously.

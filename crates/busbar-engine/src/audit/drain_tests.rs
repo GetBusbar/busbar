@@ -305,3 +305,193 @@ fn p0_6_omitted_usage_class_does_not_block_budget_admission_or_live_session() {
         admitted.err()
     );
 }
+
+/// A ledger whose notary is live over `store`.
+fn live_over(store: Arc<crate::store::CoreStore>) -> Arc<Ledger> {
+    let ledger = Arc::new(Ledger::new(Vec::new(), Vec::new()));
+    ledger.attach_journal_store(store).expect("attach");
+    ledger.notary_live.store(true, Ordering::Release);
+    ledger
+}
+
+/// Ends one unit per resource, each leaving the one audit row a tool call leaves, and queues those rows for the writer.
+fn queue_rows(ledger: &Ledger, resources: impl IntoIterator<Item = String>) {
+    for (i, resource) in resources.into_iter().enumerate() {
+        ledger.seal(Unit {
+            instance: "plane-mcp".into(),
+            status: 200,
+            request_id: i as u64 + 1,
+            arrived_ms: now_ms(),
+            key: Some("k".repeat(64)),
+            plane_audits: vec![(
+                busbar_plugin_sdk::plane::AUDIT_APPLIED,
+                "tools/call".into(),
+                resource,
+            )],
+            ..Unit::default()
+        });
+    }
+    ledger.flush_intake();
+}
+
+/// `store` read by a fresh ledger holds exactly `rows` rows, each linked to the one before it.
+fn assert_replays(store: Arc<crate::store::CoreStore>, rows: usize) {
+    let reader = Ledger::default();
+    reader
+        .attach_journal_store(store)
+        .expect("the stored chain replays");
+    let read = reader.audit_from("", 0, rows + 100).expect("audit");
+    assert_eq!(read.len(), rows, "every row once");
+    let verified = reader.verify();
+    assert!(verified.contains(r#""ok":true"#), "{verified}");
+}
+
+#[test]
+fn rows_queued_during_a_commit_are_written_by_the_same_drain() {
+    let (store, held) = crate::journal::fixture::store("plane-writer-pulls");
+    let ledger = live_over(Arc::clone(&store));
+    queue_rows(&ledger, (0..64).map(|i| format!("first-{i}")));
+    let (arrived, go) = lock(&held).hold();
+    let worker = Arc::clone(&ledger);
+    let drain = std::thread::spawn(move || crate::journal::fixture::run(worker.drain_plane_step()));
+    arrived
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the first commit");
+    queue_rows(&ledger, (0..100).map(|i| format!("later-{i}")));
+    go.send(()).expect("release the store");
+    assert_eq!(
+        drain.join().expect("drain"),
+        (true, 164),
+        "the writer must not stop and wait to be handed what is already queued"
+    );
+    assert!(ledger.plane_rows_drained());
+    assert_replays(store, 164);
+}
+
+#[test]
+fn a_drain_turn_of_queued_rows_is_one_commit() {
+    let (store, held) = crate::journal::fixture::store("plane-group-commit");
+    let ledger = live_over(Arc::clone(&store));
+    queue_rows(&ledger, (0..256).map(|i| format!("tool-{i}")));
+    let commits = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&commits);
+    lock(&held).on_commit = Some(Box::new(move |keys: &[Vec<u8>]| {
+        lock(&seen).push(keys.len());
+        None
+    }));
+    assert_eq!(
+        crate::journal::fixture::run(ledger.drain_plane_step()),
+        (true, 256)
+    );
+    assert_eq!(*lock(&commits), [256]);
+    lock(&held).on_commit = None;
+    assert_replays(store, 256);
+}
+
+#[test]
+fn rows_past_the_stores_commit_size_are_split_across_commits() {
+    // The widest resource a plane may name, escaped twice over, on the smallest commit a store may declare.
+    let (store, held) = crate::journal::fixture::bounded_store("plane-commit-size", true);
+    let store = store.expect("the fixture opens");
+    lock(&held).page_cap = Some(16);
+    let ledger = live_over(Arc::clone(&store));
+    queue_rows(&ledger, (0..64).map(|_| "\u{1}".repeat(256)));
+    assert_eq!(
+        crate::journal::fixture::run(ledger.drain_plane_step()),
+        (true, 64),
+        "a batch the store can never take must not hold the queue"
+    );
+    assert_replays(store, 64);
+}
+
+#[test]
+fn a_batch_the_store_refuses_is_written_row_by_row() {
+    use busbar_plugin_sdk::fail::{refused, Fail};
+
+    let (store, held) = crate::journal::fixture::store("plane-batch-refused");
+    let ledger = live_over(Arc::clone(&store));
+    queue_rows(&ledger, (0..3).map(|i| format!("tool-{i}")));
+    lock(&held).on_commit = Some(Box::new(|keys: &[Vec<u8>]| {
+        (keys.len() > 1).then(|| Err(Fail::refused_because(refused::R_DENIED, "one at a time")))
+    }));
+    assert_eq!(
+        crate::journal::fixture::run(ledger.drain_plane_step()),
+        (true, 3),
+        "one refused batch must not hold every row behind it"
+    );
+    lock(&held).on_commit = None;
+    assert_replays(store, 3);
+}
+
+#[test]
+fn a_batch_neither_answered_nor_readable_is_kept_and_written_once() {
+    let (store, held) = crate::journal::fixture::store("plane-batch-unsure");
+    let ledger = live_over(Arc::clone(&store));
+    queue_rows(&ledger, (0..3).map(|i| format!("tool-{i}")));
+    {
+        // The commit applies, its three answers are lost, and the read that would tell fails too.
+        let mut kept = lock(&held);
+        kept.lose = 3;
+        kept.reads.push_back(true);
+    }
+    assert_eq!(
+        crate::journal::fixture::run(ledger.drain_plane_step()),
+        (false, 0)
+    );
+    assert_eq!(lock(&ledger.plane_audit.0).queued.len(), 3);
+    assert_eq!(ledger.plane_audit.2.load(Ordering::Acquire), 3);
+    queue_rows(&ledger, ["later".to_owned()]);
+    assert_eq!(
+        crate::journal::fixture::run(ledger.drain_plane_step()),
+        (true, 4)
+    );
+    assert!(ledger.plane_rows_drained());
+    assert_replays(store, 4);
+}
+
+#[test]
+fn a_dropped_drain_neither_loses_nor_repeats_the_rows_being_written() {
+    let (store, held) = crate::journal::fixture::store("plane-drain-dropped");
+    let ledger = live_over(Arc::clone(&store));
+    queue_rows(&ledger, (0..64).map(|i| format!("tool-{i}")));
+    let (arrived, go) = lock(&held).hold();
+    let left = crate::journal::fixture::run(busbar_host::carriers::within(
+        std::time::Duration::from_millis(50),
+        ledger.drain_plane_step(),
+    ));
+    assert_eq!(left, None, "the caller leaves while the commit is out");
+    arrived
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the commit");
+    go.send(()).expect("release the store");
+    crate::journal::fixture::run(ledger.drain_plane_rows_async()).expect("drained");
+    assert!(ledger.plane_rows_drained());
+    assert_replays(store, 64);
+}
+
+#[test]
+fn a_new_request_is_held_back_for_a_bounded_time_and_refused_at_the_bound() {
+    let (store, _held) = crate::journal::fixture::store("plane-pace-bounds");
+    let ledger = live_over(store);
+    for _ in 1..PLANE_PACE_AT {
+        assert_eq!(ledger.try_reserve_plane_row(), Ok(true));
+    }
+    assert!(!ledger.plane_rows_crowded());
+    assert_eq!(ledger.try_reserve_plane_row(), Ok(true));
+    assert!(ledger.plane_rows_crowded());
+    // No writer runs here: the wait ends by itself, and the request is still admitted below the bound.
+    let began = std::time::Instant::now();
+    crate::journal::fixture::run(ledger.pace_plane_rows());
+    assert!(began.elapsed() >= std::time::Duration::from_millis(PLANE_PACE_MS.0));
+    assert!(ledger.admit(None, false).is_ok());
+    // At the bound nothing waits: admission fails closed at once, and running requests still have room for their rows.
+    for _ in PLANE_PACE_AT..PLANE_SHUT_AT {
+        assert_eq!(ledger.try_reserve_plane_row(), Ok(true));
+    }
+    assert!(!ledger.plane_rows_crowded());
+    assert!(ledger.admit(None, false).is_err());
+    for _ in PLANE_SHUT_AT..PLANE_ROWS_MAX {
+        assert_eq!(ledger.try_reserve_plane_row(), Ok(true));
+    }
+    assert_eq!(ledger.try_reserve_plane_row(), Err(()));
+}

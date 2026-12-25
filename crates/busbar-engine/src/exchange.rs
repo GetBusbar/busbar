@@ -858,6 +858,8 @@ impl_one! {
         if let Some(why) = client.error.clone() { return Err(why); }; if !client.pending_runs.is_empty() { admit_run_usage(serving, client)?; }; if !client.writes.is_empty() || !client.pending_emits.is_empty() { client.settle().await; }; if !signals.is_empty() { fire_signals(serving, signals, client.who); }; if !client.pending_signals.is_empty() { fire_signals(serving, &mut client.pending_signals, client.who); } Ok(())
     }
     async fn dispatch_exchange<'s, 'm, 'r>(req_ctx: FlatReq<'s, 'r>, (grants, subject, extra_catalog, meter): (&Grants, Option<&str>, &[&str], Meter<'m>), client: &mut ToClient<'_>, handoff: (&mut Option<crate::audit::Hold<'m>>, &mut bool, Instant)) -> Result<(), String> {
+        // Before anything is admitted or sent: a request the audit writer is behind on waits for it instead of adding to its queue.
+        if meter.ledger.plane_rows_crowded() { Box::pin(meter.ledger.pace_plane_rows()).await; }
         let mut flat = None;
         match prepare_exchange(req_ctx, (grants, subject, extra_catalog, meter), client, handoff.0, &mut flat) {
             PreparedExchange::Flat => match flat { Some(flat) => run_flat_h1(req_ctx, (subject, meter), flat, client, handoff.0).await, None => Ok(()) }, PreparedExchange::Done(res) => res,
@@ -8014,7 +8016,7 @@ mod tests {
         let _ = server.join();
     }
 
-    mod inline_plane {
+    pub(super) mod inline_plane {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use busbar_plugin_sdk::fail::Fail;
@@ -8174,7 +8176,10 @@ mod tests {
     }
 
     /// An upstream answering `line` once on each of `conns` connections, which it holds open until the sender drops.
-    fn upstream_answering(line: &'static [u8], conns: usize) -> (u16, std::sync::mpsc::Sender<()>) {
+    pub(super) fn upstream_answering(
+        line: &'static [u8],
+        conns: usize,
+    ) -> (u16, std::sync::mpsc::Sender<()>) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
@@ -8228,6 +8233,32 @@ mod tests {
             work: Str::EMPTY,
             ticket_record: Bytes::EMPTY,
         }
+    }
+
+    /// The inline plane over the pool `pool` of members `m0` and `m1`, both at the loopback `port`.
+    pub(super) fn inline_pool(port: u16) -> Serving {
+        let set = Set {
+            name: "pool".into(),
+            members: vec![0, 1],
+            weights: vec![1, 1],
+            capacities: Vec::new(),
+            labels: Vec::new(),
+            strategy: None,
+            fallback: None,
+            explicit_weights: true,
+            breaker: busbar_config::BREAKER,
+            failover: (u64::MAX, u64::MAX),
+            caller: None,
+            hedge: None,
+            hooks: Vec::new(),
+        };
+        let snapshot = crate::snapshot::Snapshot {
+            term: "inline".into(),
+            members: vec![loopback_member("m0", port), loopback_member("m1", port)],
+            sets: vec![set],
+            ..Default::default()
+        };
+        serving_on(snapshot, INLINE_PLANE)
     }
 
     /// EA-H03: the inline candidate is the member the walk picks, and a locally answered request moves no rotation.
