@@ -276,11 +276,15 @@ impl Chain {
     ) -> Outcome {
         let mut waits = None;
         let mut outcome = self.walk(head, body, peer, tls_peer_cert, keys, None, &mut waits);
-        let refreshed = match &mut waits {
-            Some(Waits::Refresh(done)) => matches!(done.await, Ok(true)),
-            _ => false,
-        };
-        if refreshed {
+        if let Some(Waits::Refresh(done)) = &mut waits {
+            let cur = *done.borrow();
+            let refreshed = match cur {
+                Some(ok) => ok,
+                None => done.changed().await.is_ok() && *done.borrow() == Some(true),
+            };
+            if !refreshed {
+                return Outcome::Unavailable;
+            }
             waits = None;
             outcome = self.walk(head, body, peer, tls_peer_cert, keys, None, &mut waits);
         }
@@ -380,8 +384,14 @@ impl Chain {
                     match verdict {
                         // Issued-kind verdicts resolve to the live key owning the credential, after any replay claim wins.
                         Verdict::Identity {
-                            subject, replay, ..
+                            subject,
+                            replay,
+                            facts,
+                            ..
                         } if auth.granted_kind().is_some() => {
+                            if facts.live_until.is_some_and(|t| t <= asked.now_s) {
+                                return Outcome::Unverified { presented: true };
+                            }
                             let kind = auth.granted_kind().unwrap_or_default();
                             let Some((key, ttl)) = replay else {
                                 return key_outcome(keys, keys.issued_owner(kind, &subject));
@@ -403,6 +413,9 @@ impl Chain {
                             replay,
                             facts,
                         } => {
+                            if facts.live_until.is_some_and(|t| t <= asked.now_s) {
+                                return Outcome::Unverified { presented: true };
+                            }
                             return Outcome::Verified(Principal::Identity {
                                 provider: name.clone(),
                                 subject,
@@ -410,7 +423,7 @@ impl Chain {
                                 roles: groups,
                                 replay,
                                 facts,
-                            })
+                            });
                         }
                         Verdict::NotMine => {}
                         Verdict::Rejected => return Outcome::Unverified { presented: true },
@@ -496,6 +509,21 @@ impl Chain {
         custody: Option<&crate::secrets::SecretCustody>,
         accept: &dyn Fn(&str) -> u8,
     ) -> Result<(Self, Vec<String>), Refusal> {
+        Self::open_granting_reaching(images, members, granted, opening, custody, accept, &|_| {
+            Vec::new()
+        })
+    }
+
+    /// Like [`Self::open_granting`], additionally passing per-provider `private_reach` origins.
+    pub fn open_granting_reaching(
+        images: &[Image],
+        members: &[Member],
+        granted: &[(String, Vec<String>)],
+        opening: Option<&busbar_host::needs::Opening>,
+        custody: Option<&crate::secrets::SecretCustody>,
+        accept: &dyn Fn(&str) -> u8,
+        reach: &dyn Fn(&str) -> Vec<busbar_plugin_sdk::net::ReachOrigin>,
+    ) -> Result<(Self, Vec<String>), Refusal> {
         let (mut links, mut said) = (Vec::with_capacity(members.len()), Vec::new());
         for (index, member) in members.iter().enumerate() {
             match member {
@@ -527,10 +555,7 @@ impl Chain {
                         continue;
                     };
                     let (methods, _) = image.masks();
-                    let verifies = methods
-                        & (busbar_plugin_sdk::auth::M_VERIFY
-                            | busbar_plugin_sdk::auth::M_VERIFY_IO)
-                        != 0;
+                    let verifies = methods & busbar_plugin_sdk::auth::M_VERIFY != 0;
                     if !verifies {
                         return Err(Refusal::new(
                             BOOT_FATAL,
@@ -545,7 +570,7 @@ impl Chain {
                         Some(c) => c.bind_config(image, settings).map_err(err)?,
                         None => (settings.to_owned(), Vec::new(), std::collections::HashMap::new()),
                     };
-                    let held = opening.map(|o| o.clone().holding_all(secrets).trusting(trust));
+                    let held = opening.map(|o| o.clone().holding_all(secrets).trusting(trust).reaching(reach(name)));
                     let auth = Auth::open_granted(
                         image,
                         name,
@@ -588,22 +613,21 @@ crate::impl_one! {
 }
 
 impl_one! {
-    /// What a walk's verdict waits on: an issued credential's replay claim (its scope, key and ttl, then the `(kind, subject)`
-    /// whose owning key is resolved only once it is won), or the refresh a KEYS_STALE verify started.
-    enum Waits<'c> { Claim(String, Vec<u8>, u64, &'c str, String), Refresh(tokio::sync::oneshot::Receiver<bool>) }
-    /// `Auth::refreshed_at` while a refresh is in flight: no interval is past it, so none starts beside it.
+    /// What a walk's verdict waits on: an issued credential's replay claim or a single-flight KEYS_STALE refresh.
+    enum Waits<'c> { Claim(String, Vec<u8>, u64, &'c str, String), Refresh(tokio::sync::watch::Receiver<Option<bool>>) }
+    /// `Auth::refreshed_at` while a refresh is in flight.
     const REFRESHING: u64 = u64::MAX;
-    /// The one refresh in flight on an instance; however it ends, the instance is stamped with the second it began.
-    struct Refreshing(Arc<Auth>, u64);
-    impl Drop for Refreshing { fn drop(&mut self) { self.0.refreshed_at.store(self.1, Ordering::Release); } }
-    /// Starts one `refresh` of `auth` after a KEYS_STALE verify on its own thread, never the caller's: single-flight per
-    /// instance and at most once per [`UNKNOWN_KEY_REFRESH_S`] (`None` when declined). Whether it answered OK is sent to
-    /// the receiver; it runs to its end though the caller is gone.
-    fn refresh_stale(auth: &Arc<Auth>) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    /// Starts or joins one `refresh_bound` of `auth` after a KEYS_STALE verify on its own thread, single-flight coalesced.
+    fn refresh_stale(auth: &Arc<Auth>) -> Option<tokio::sync::watch::Receiver<Option<bool>>> {
+        let mut slot = locked(&auth.refresh_flight); if let Some(rx) = slot.as_ref() { return Some(rx.clone()); }
         let (now, last) = (now_s(), auth.refreshed_at.load(Ordering::Acquire)); if last != 0 && now < last.saturating_add(UNKNOWN_KEY_REFRESH_S.load(Ordering::Relaxed)) { return None; }
-        auth.refreshed_at.compare_exchange(last, REFRESHING, Ordering::AcqRel, Ordering::Acquire).ok()?; let flight = Refreshing(Arc::clone(auth), now); let (told, done) = tokio::sync::oneshot::channel();
-        let run = move || { let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10); let fresh = busbar_host::rt::current_thread().is_ok_and(|rt| rt.block_on(flight.0.refresh(&busbar_host::needs::Host, deadline)).is_ok()); drop(flight); let _ = told.send(fresh); };
-        std::thread::Builder::new().name("busbar-keys".to_owned()).spawn(run).ok().map(|_| done)
+        auth.refreshed_at.store(REFRESHING, Ordering::Release); let (tx, rx) = tokio::sync::watch::channel(None); *slot = Some(rx.clone()); drop(slot); let auth_c = Arc::clone(auth);
+        let run = move || { struct Clear(Arc<Auth>, u64, tokio::sync::watch::Sender<Option<bool>>, bool); impl Drop for Clear { fn drop(&mut self) { self.0.refreshed_at.store(self.1, Ordering::Release); *locked(&self.0.refresh_flight) = None; let _ = self.2.send(Some(self.3)); } } let mut clear = Clear(auth_c, now, tx, false); let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10); match busbar_host::rt::current_thread().ok().map(|rt| rt.block_on(clear.0.refresh_bound(deadline))) { Some(Ok(next)) => { clear.3 = true; clear.0.next_refresh_at.store(now.saturating_add(next.unwrap_or(3600).max(30)), Ordering::Release); } _ => { clear.0.next_refresh_at.store(now.saturating_add(30), Ordering::Release); } } };
+        match std::thread::Builder::new().name("busbar-keys".to_owned()).spawn(run) { Ok(_) => Some(rx), Err(_) => { auth.refreshed_at.store(last, Ordering::Release); *locked(&auth.refresh_flight) = None; None } }
+    }
+    impl Chain {
+        pub(crate) fn refresh_due(&self) { let now = now_s(); for link in &self.0 { if let Link::Plugin { auth, .. } = link { let due = auth.next_refresh_at.load(Ordering::Acquire); if due != 0 && due <= now { let _ = refresh_stale(auth); } } } }
+        pub(crate) fn has_refreshable(&self) -> bool { self.0.iter().any(|l| matches!(l, Link::Plugin { auth, .. } if auth.next_refresh_at.load(Ordering::Acquire) != 0)) }
     }
 }
 
@@ -813,6 +837,7 @@ pub struct Mint {
     pub grants: Vec<(String, String)>,
     pub labels: std::collections::BTreeMap<String, String>,
     pub exp: Option<u64>,
+    pub enabled: Option<bool>,
 }
 
 const KEY_TTL_S: u64 = 90 * 86_400;
@@ -1142,7 +1167,7 @@ impl Keys {
         /// Drops every cached token verification and re-reads the key table from the Store when one is attached (replay
         /// protection is kept). Answers the verifications dropped.
         pub fn flush_caches(&self) -> u64 { self.signer_epoch.fetch_add(1, Ordering::Release); let dropped = self.verified_n.swap(0, Ordering::AcqRel); if locked(&self.store).is_some() { self.mark_dirty(); let _ = self.resync_if_dirty(); } dropped }
-        pub fn get(&self, id: &str) -> Option<Key> { let _ = self.resync_if_dirty(); self.index.load().get(id).map(|e| e.key.clone()) }
+        pub fn get(&self, id: &str) -> Option<Key> { let _ = self.resync_if_dirty(); if let Some(e) = self.index.load().get(id) { return Some(e.key.clone()); } let store = locked(&self.store).clone()?; let raw = st::host_get_sync(&store, "busbar.keys", "tombstone.v1", id.as_bytes()).ok()??; decode_state(&raw, &[], false).ok()?.0.into_iter().next() }
         pub fn list(&self) -> Vec<Key> { let _ = self.resync_if_dirty(); locked(&self.rows).clone() }
         /// Fail-closed authoritative snapshot `(keys, store_table_bytes)` directly from Store when attached.
         pub fn authoritative_table_snapshot(&self) -> Result<TableSnapshot, String> { let Some(store) = locked(&self.store).clone() else { return Ok((locked(&self.rows).clone(), None)); }; let fenced = Self::is_fenced(&store)?; let signer = self.signer.load(); let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers()); let raw = st::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?; let (rows, _, _) = raw.as_deref().map(|b| decode_state(b, sealers, fenced)).transpose()?.unwrap_or_default(); Ok((rows, Some(raw))) }
@@ -1244,6 +1269,13 @@ impl Keys {
             }
         }
         self.resynced()
+    }
+
+    impl_one! {
+        /// Polls the attached Store for key table updates made by peer nodes and reloads when changed.
+        pub fn refresh(&self) -> Result<(), String> { let Some(store) = locked(&self.store).clone() else { return Ok(()); }; let raw = st::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?; if raw == *locked(&self.last_raw) { return Ok(()); } self.mark_dirty(); self.resync_if_dirty() }
+        /// Polls the attached Store asynchronously for peer key-table updates; keeps the last table on read error.
+        pub async fn follow_store(&self) -> Result<(), String> { let Some(store) = locked(&self.store).clone() else { return Ok(()); }; let (before, gen) = (locked(&self.last_raw).clone(), self.dirty_gen.load(Ordering::Acquire)); let raw = st::host_get(&store, "busbar.keys", "keys.v1", b"table").await?; if raw == before { return Ok(()); } let marker = st::host_get(&store, AT_REST_INSTANCE, AT_REST_KID_SCHEMA, AT_REST_KIDS_KEY).await?; let fenced = Self::marker_fenced(marker.as_deref())?; let signer = self.signer.load(); let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers()); let (rows, rev, iss) = raw.as_deref().map(|b| decode_state(b, sealers, fenced)).transpose()?.unwrap_or_default(); let _serial = locked(&self.persist_lock); if *locked(&self.last_raw) == before && self.dirty_gen.load(Ordering::Acquire) == gen { self.commit_mem(rows, rev, iss, raw); } Ok(()) }
     }
 
     fn resync_if_dirty(&self) -> Result<(), String> {
@@ -1392,189 +1424,13 @@ impl Keys {
             &mut Vec<Issued>,
         ) -> Result<(R, bool), String>,
     ) -> Result<R, String> {
-        let snap = || {
-            (
-                locked(&self.rows).clone(),
-                locked(&self.revoked).clone(),
-                locked(&self.issued).clone(),
-            )
-        };
-        let store = locked(&self.store).clone();
-        let Some(store) = store else {
-            let _serial = locked(&self.persist_lock);
-            let (mut rows, mut rev, mut iss) = snap();
-            let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
-            if changed {
-                if let Some((l, act, res, actor, cg)) = audit {
-                    l.try_admin_typed(&crate::audit::AdminRow {
-                        action: act,
-                        resource: res,
-                        outcome: "applied",
-                        actor,
-                        config_generation: cg,
-                        ..Default::default()
-                    })?;
-                }
-                self.commit_mem(rows, rev, iss, None);
-            }
-            return Ok(out);
-        };
-        let dirty = self.is_dirty();
-        let signer = self.signer.load();
-        let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
-        let durable = store.store().info().durability != busbar_host::store::Durability::Ephemeral;
-        for attempt in 0..8 {
-            let fenced = Self::is_fenced(&store)?;
-            let (mut rows, mut rev, mut iss, expected) = if attempt == 0 && !dirty {
-                let _serial = locked(&self.persist_lock);
-                let (r, v, i) = snap();
-                (r, v, i, locked(&self.last_raw).clone())
-            } else {
-                let g = self.dirty_gen.load(Ordering::Acquire);
-                let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
-                let (r, v, i) = raw
-                    .as_deref()
-                    .map(|b| decode_state(b, sealers, fenced))
-                    .transpose()?
-                    .unwrap_or_default();
-                {
-                    let _serial = locked(&self.persist_lock);
-                    if self.dirty_gen.load(Ordering::Acquire) == g
-                        && self.synced_gen.load(Ordering::Acquire) < g
-                    {
-                        self.commit_mem(r.clone(), v.clone(), i.clone(), raw.clone());
-                        self.synced_gen.store(g, Ordering::Release);
-                    }
-                }
-                (r, v, i, raw)
-            };
-            let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
-            if !changed {
-                return Ok(out);
-            }
-            let next = encode_state(&rows, &rev, &iss, sealers.first())?;
-            let mut staged = audit
-                .filter(|(l, ..)| l.journal_has_store())
-                .map(|(l, a, r, p, cg)| l.prepare_audit_with(a, r, p, cg))
-                .transpose()?;
-            let mut batch = vec![(
-                "busbar.keys",
-                "keys.v1",
-                b"table".as_slice(),
-                expected.as_deref(),
-                next.as_slice(),
-            )];
-            if !fenced && durable && !iss.is_empty() {
-                if let Some(sealer) = sealers.first() {
-                    batch.push((
-                        AT_REST_INSTANCE,
-                        AT_REST_KID_SCHEMA,
-                        AT_REST_KIDS_KEY,
-                        None,
-                        sealer.kid().as_bytes(),
-                    ));
-                }
-            }
-            if let Some(s) = staged.as_ref().filter(|s| s.has_store) {
-                batch.push((
-                    crate::audit::AUDIT_STORE_INSTANCE,
-                    s.schema.as_str(),
-                    s.key.as_slice(),
-                    None,
-                    s.bytes.as_slice(),
-                ));
-            }
-            let write_res = match extra_guard {
-                Some(g) => st::host_cas_guarded_sync(&store, &[g], &batch),
-                None => st::host_cas_batch_sync(&store, &batch),
-            };
-            let applied = match write_res {
-                Ok(false) => {
-                    if let Some(g) = extra_guard {
-                        if st::host_get_sync(&store, g.0, g.1, g.2)?.as_deref() != g.3 {
-                            return Err(
-                                "group_changed: group configuration changed during key mutation"
-                                    .to_owned(),
-                            );
-                        }
-                    }
-                    false
-                }
-                Ok(true) => true,
-                Err(why) => {
-                    let mut outcome = None;
-                    for probe in 0..3 {
-                        if probe > 0 {
-                            std::thread::sleep(std::time::Duration::from_millis(20));
-                        }
-                        let cur = st::host_get_sync(&store, "busbar.keys", "keys.v1", b"table");
-                        if cur.as_ref().ok().and_then(Option::as_deref) == Some(next.as_slice()) {
-                            outcome = Some(Ok(true));
-                            break;
-                        }
-                        if staged.as_ref().filter(|s| s.has_store).is_some_and(|s| {
-                            st::host_get_sync(
-                                &store,
-                                crate::audit::AUDIT_STORE_INSTANCE,
-                                &s.schema,
-                                &s.key,
-                            )
-                            .ok()
-                            .flatten()
-                            .is_some_and(|raw| raw == s.bytes)
-                        }) {
-                            match cur.ok().flatten().and_then(|raw| {
-                                decode_state(&raw, sealers, fenced).ok().map(|s| (s, raw))
-                            }) {
-                                Some(((r, v, i), raw)) => {
-                                    self.publish_mem(r, v, i, &expected, raw);
-                                }
-                                None => self.mark_dirty(),
-                            }
-                            if let Some(s) = staged.take() {
-                                s.commit();
-                            }
-                            return Ok(out);
-                        }
-                        if matches!(cur, Ok(ref raw) if raw == &expected) {
-                            outcome = Some(Err(why.clone()));
-                            break;
-                        }
-                    }
-                    match outcome {
-                        Some(Ok(applied)) => applied,
-                        Some(Err(err)) => return Err(err),
-                        None => {
-                            self.mark_dirty();
-                            if let Some(s) = staged.take() {
-                                s.mark_dirty();
-                            }
-                            return Err(format!("indeterminate: {why}"));
-                        }
-                    }
-                }
-            };
-            if applied {
-                if let Some(s) = staged.take() {
-                    s.commit();
-                } else if let Some((l, act, res, actor, cg)) = audit {
-                    let _ = l.try_admin_typed(&crate::audit::AdminRow {
-                        action: act,
-                        resource: res,
-                        outcome: "applied",
-                        actor,
-                        config_generation: cg,
-                        ..Default::default()
-                    });
-                }
-                self.publish_mem(rows, rev, iss, &expected, next);
-                return Ok(out);
-            }
-            if let Some(s) = staged.filter(|s| s.has_store) {
-                let _ = s.resync_if_present(&store)?;
-            }
-        }
-        Err("key table write conflict after retries".to_owned())
+        self.mutate_guarded_ext(audit, extra_guard, false, |rows, rev, iss, _| {
+            apply(rows, rev, iss)
+        })
+    }
+
+    impl_one! {
+        fn mutate_guarded_ext<R>(&self, audit: Option<(&crate::audit::Ledger, &str, &str, &str, Option<u64>)>, extra_guard: Option<st::HostCasGuard<'_>>, reserve_headroom: bool, mut apply: impl FnMut(&mut Vec<Key>, &mut Vec<(String, u64)>, &mut Vec<Issued>, &mut Option<Key>) -> Result<(R, bool), String>) -> Result<R, String> { const KEY_TABLE_HEADROOM: usize = 64 * 1024; let snap = || (locked(&self.rows).clone(), locked(&self.revoked).clone(), locked(&self.issued).clone()); let store = locked(&self.store).clone(); let Some(store) = store else { let _serial = locked(&self.persist_lock); let (mut rows, mut rev, mut iss) = snap(); let mut tombstone = None; let (out, changed) = apply(&mut rows, &mut rev, &mut iss, &mut tombstone)?; if changed { if let Some((l, act, res, actor, cg)) = audit { l.try_admin_typed(&crate::audit::AdminRow { action: act, resource: res, outcome: "applied", actor, config_generation: cg, ..Default::default() })?; } self.commit_mem(rows, rev, iss, None); } return Ok(out); }; let dirty = self.is_dirty(); let signer = self.signer.load(); let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers()); let durable = store.store().info().durability != busbar_host::store::Durability::Ephemeral; for attempt in 0..8 { let fenced = Self::is_fenced(&store)?; let (mut rows, mut rev, mut iss, expected) = if attempt == 0 && !dirty { let _serial = locked(&self.persist_lock); let (r, v, i) = snap(); (r, v, i, locked(&self.last_raw).clone()) } else { let g = self.dirty_gen.load(Ordering::Acquire); let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?; let (r, v, i) = raw.as_deref().map(|b| decode_state(b, sealers, fenced)).transpose()?.unwrap_or_default(); { let _serial = locked(&self.persist_lock); if self.dirty_gen.load(Ordering::Acquire) == g && self.synced_gen.load(Ordering::Acquire) < g { self.commit_mem(r.clone(), v.clone(), i.clone(), raw.clone()); self.synced_gen.store(g, Ordering::Release); } } (r, v, i, raw) }; let mut tombstone = None; let (out, changed) = apply(&mut rows, &mut rev, &mut iss, &mut tombstone)?; if !changed { return Ok(out); } let next = encode_state(&rows, &rev, &iss, sealers.first())?; if reserve_headroom && next.len().saturating_mul(2).saturating_add(KEY_TABLE_HEADROOM) > store.store().commit_out() { return Err("key_table_full: key table is near the store commit limit; delete unused keys before minting new ones".to_owned()); } let tomb_row = tombstone.as_ref().map(|t| encode_state(std::slice::from_ref(t), &[], &[], None).map(|bytes| (t.id.clone(), bytes))).transpose()?; let mut staged = audit.filter(|(l, ..)| l.journal_has_store()).map(|(l, a, r, p, cg)| l.prepare_audit_with(a, r, p, cg)).transpose()?; let mut batch = vec![("busbar.keys", "keys.v1", b"table".as_slice(), expected.as_deref(), next.as_slice())]; if let Some((ref tid, ref tbytes)) = tomb_row { batch.push(("busbar.keys", "tombstone.v1", tid.as_bytes(), None, tbytes.as_slice())); }; if !fenced && durable && !iss.is_empty() { if let Some(sealer) = sealers.first() { batch.push((AT_REST_INSTANCE, AT_REST_KID_SCHEMA, AT_REST_KIDS_KEY, None, sealer.kid().as_bytes())); } }; if let Some(s) = staged.as_ref().filter(|s| s.has_store) { batch.push((crate::audit::AUDIT_STORE_INSTANCE, s.schema.as_str(), s.key.as_slice(), None, s.bytes.as_slice())); } let write_res = match extra_guard { Some(g) => st::host_cas_guarded_sync(&store, &[g], &batch), None => st::host_cas_batch_sync(&store, &batch) }; let applied = match write_res { Ok(false) => { if let Some(g) = extra_guard { if st::host_get_sync(&store, g.0, g.1, g.2)?.as_deref() != g.3 { return Err("group_changed: group configuration changed during key mutation".to_owned()); } } false } Ok(true) => true, Err(why) => { let mut outcome = None; for probe in 0..3 { if probe > 0 { std::thread::sleep(std::time::Duration::from_millis(20)); } let cur = st::host_get_sync(&store, "busbar.keys", "keys.v1", b"table"); if cur.as_ref().ok().and_then(Option::as_deref) == Some(next.as_slice()) { outcome = Some(Ok(true)); break; }; if staged.as_ref().filter(|s| s.has_store).is_some_and(|s| st::host_get_sync(&store, crate::audit::AUDIT_STORE_INSTANCE, &s.schema, &s.key).ok().flatten().is_some_and(|raw| raw == s.bytes)) { match cur.ok().flatten().and_then(|raw| decode_state(&raw, sealers, fenced).ok().map(|s| (s, raw))) { Some(((r, v, i), raw)) => { self.publish_mem(r, v, i, &expected, raw); } None => self.mark_dirty() } if let Some(s) = staged.take() { s.commit(); } return Ok(out); }; if matches!(cur, Ok(ref raw) if raw == &expected) { outcome = Some(Err(why.clone())); break; } } match outcome { Some(Ok(applied)) => applied, Some(Err(err)) => return Err(err), None => { self.mark_dirty(); if let Some(s) = staged.take() { s.mark_dirty(); } return Err(format!("indeterminate: {why}")); } } } }; if applied { if let Some(s) = staged.take() { s.commit(); } else if let Some((l, act, res, actor, cg)) = audit { let _ = l.try_admin_typed(&crate::audit::AdminRow { action: act, resource: res, outcome: "applied", actor, config_generation: cg, ..Default::default() }); } self.publish_mem(rows, rev, iss, &expected, next); return Ok(out); }; if let Some(s) = staged.filter(|s| s.has_store) { let _ = s.resync_if_present(&store)?; } } Err("key table write conflict after retries".to_owned()) }
     }
 
     /// Mints a short-lived ticket for `spec.resource` carrying `spec.record`, clamped to 1..=600 seconds
@@ -1696,7 +1552,7 @@ impl Keys {
             labels: mint.labels,
             created_at: now_s(),
             revoked: false,
-            enabled: true,
+            enabled: mint.enabled.unwrap_or(true),
             expires_at: Some(exp),
             deleted_at: None,
             idp: None,
@@ -1713,7 +1569,7 @@ impl Keys {
         /// Mints a key (with optional core-issued credential `issue`) and optional atomic admin audit row.
         pub fn mint_audited(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>) -> Result<MintOutcome, String> { self.mint_audited_guarded(mint, issue, audit, None, None) }
         /// [`Self::mint_audited`] with an additional read-only Store precondition and optional config generation.
-        pub fn mint_audited_guarded(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>, guard: Option<st::HostCasGuard<'_>>, config_generation: Option<u64>) -> Result<MintOutcome, String> { let drawn = match issue { Some((kind, shape)) => { let mut public_id = shape.id_prefix.to_string(); public_id.push_str(&draw(&shape.id_alphabet, shape.id_len.saturating_sub(public_id.len()))?); Some((kind, public_id, draw(&shape.secret_alphabet, shape.secret_len)?)) } None => None }; let (key, token) = self.build_key(mint)?; let cred = drawn.as_ref().map(|(kind, public_id, secret)| Issued { key: key.id.clone(), kind: (*kind).to_owned(), public_id: public_id.clone(), secret: SecureVec::from(secret.as_bytes()) }); let res = format!("key:{}", key.id); self.mutate_guarded(audit.map(|(l, a)| (l, "key.create", res.as_str(), a, config_generation)), guard, |rows, _, issued| { self.check_group_cap(rows, &key.id, key.group.as_deref())?; rows.push(key.clone()); if let Some(c) = &cred { issued.push(c.clone()); } Ok(((), true)) })?; Ok((key, token, drawn.map(|(_, id, sec)| (id, sec)))) }
+        pub fn mint_audited_guarded(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>, guard: Option<st::HostCasGuard<'_>>, config_generation: Option<u64>) -> Result<MintOutcome, String> { let drawn = match issue { Some((kind, shape)) => { let mut public_id = shape.id_prefix.to_string(); public_id.push_str(&draw(&shape.id_alphabet, shape.id_len.saturating_sub(public_id.len()))?); Some((kind, public_id, draw(&shape.secret_alphabet, shape.secret_len)?)) } None => None }; let (key, token) = self.build_key(mint)?; let cred = drawn.as_ref().map(|(kind, public_id, secret)| Issued { key: key.id.clone(), kind: (*kind).to_owned(), public_id: public_id.clone(), secret: SecureVec::from(secret.as_bytes()) }); let res = format!("key:{}", key.id); self.mutate_guarded_ext(audit.map(|(l, a)| (l, "key.create", res.as_str(), a, config_generation)), guard, true, |rows, _, issued, _| { self.check_group_cap(rows, &key.id, key.group.as_deref())?; rows.push(key.clone()); if let Some(c) = &cred { issued.push(c.clone()); } Ok(((), true)) })?; Ok((key, token, drawn.map(|(_, id, sec)| (id, sec)))) }
     }
 
     /// [`Self::verify`], with what the token was verified at.
@@ -1867,7 +1723,7 @@ impl Keys {
         let new_id = format!("{KEY_ID_PREFIX}{}", hex_lower(&id));
         let mut held: Option<&'static str> = None;
         let issued = self
-            .mutate_guarded(None, group_guard, |rows, _, _| {
+            .mutate_guarded_ext(None, group_guard, true, |rows, _, _, _| {
                 held = None;
                 let mine = |key: &&mut Key| {
                     key.deleted_at.is_none()
@@ -2052,11 +1908,13 @@ impl Keys {
     /// Asynchronous [`Keys::claim_replay`]: awaits the backing Store round-trip without blocking Tokio workers
     /// or holding the `store` mutex across I/O, releasing the local claim if the future is dropped before completion.
     pub async fn claim_replay_async(&self, scope: &str, key: &[u8], ttl: u64) -> Option<bool> {
+        static REPLAY_TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
         let (store, digest, now, until, expired) = match self.prep_replay(scope, key, ttl) {
             Ok(v) => v,
             Err(r) => return r,
         };
         let mut claim = LocalClaim(&self.replays, scope, key, until, true);
+        let _turn = REPLAY_TURNS.acquire().await.ok()?;
         let won = st::host_claim_replay(&store, digest, now, until, expired)
             .await
             .ok();
@@ -2078,13 +1936,17 @@ impl Keys {
         Some(signer.as_deref()?.sign_engine_identity(stmt.as_bytes()))
     }
 
+    fn purge_tickets_for_key(&self, id: &str) {
+        locked(&self.tickets).retain(|_, ticket| ticket.key.as_deref() != Some(id));
+    }
+
     pub fn revoke_with(
         &self,
         id: &str,
         audit: Option<KeyAudit<'_>>,
     ) -> Result<Option<Key>, String> {
         let res = format!("key:{id}");
-        self.mutate_with(
+        let out = self.mutate_with(
             audit.map(|(l, a)| (l, "key.revoke", res.as_str(), a)),
             |rows, _, _| {
                 let Some(key) = rows.iter_mut().find(|key| key.id == id) else {
@@ -2095,7 +1957,11 @@ impl Keys {
                 key.revoked_at = key.revoked_at.or_else(|| Some(now_s()));
                 Ok((Some(key.clone()), true))
             },
-        )
+        )?;
+        if out.is_some() {
+            self.purge_tickets_for_key(id);
+        }
+        Ok(out)
     }
 
     fn change_key<E>(
@@ -2107,7 +1973,7 @@ impl Keys {
         mut change: impl FnMut(&mut Key) -> Result<(), E>,
     ) -> Result<Option<Result<Key, E>>, String> {
         let res = format!("key:{id}");
-        self.mutate_guarded(
+        let out = self.mutate_guarded(
             audit.map(|(l, a)| (l, action, res.as_str(), a, None)),
             guard,
             |rows, _, _| {
@@ -2129,7 +1995,13 @@ impl Keys {
                 }
                 Ok((Some(Ok(changed)), true))
             },
-        )
+        )?;
+        if let Some(Ok(ref changed)) = out {
+            if !changed.live(now_s()) {
+                self.purge_tickets_for_key(id);
+            }
+        }
+        Ok(out)
     }
 
     /// Applies `change` to the key `id` (not deleted). Returning `Err` aborts with no state change.
@@ -2181,9 +2053,12 @@ impl Keys {
         mut admit: impl FnMut(&Key) -> Result<(), E>,
     ) -> Result<Option<Result<Key, E>>, String> {
         let res = format!("key:{id}");
-        self.mutate_with(
-            audit.map(|(l, a)| (l, "key.delete", res.as_str(), a)),
-            |rows, _, issued| {
+        let has_store = locked(&self.store).is_some();
+        let out = self.mutate_guarded_ext(
+            audit.map(|(l, a)| (l, "key.delete", res.as_str(), a, None)),
+            None,
+            false,
+            |rows, _, issued, tombstone| {
                 let Some(k) = rows
                     .iter_mut()
                     .find(|k| k.id == id && k.deleted_at.is_none())
@@ -2195,10 +2070,19 @@ impl Keys {
                 }
                 k.deleted_at = Some(now_s());
                 k.enabled = false;
+                let tomb = k.clone();
+                if has_store {
+                    rows.retain(|r| r.id != id);
+                    *tombstone = Some(tomb.clone());
+                }
                 issued.retain(|i| i.key != id);
-                Ok((Some(Ok(k.clone())), true))
+                Ok((Some(Ok(tomb)), true))
             },
-        )
+        )?;
+        if matches!(out, Some(Ok(_))) {
+            self.purge_tickets_for_key(id);
+        }
+        Ok(out)
     }
 
     impl_one! {
@@ -2215,7 +2099,7 @@ impl Keys {
     ) -> Result<Option<Result<Rotated, E>>, String> {
         let fresh_gen = generation()?;
         let res = format!("key:{id}");
-        self.mutate_with(
+        let out = self.mutate_with(
             audit.map(|(l, a)| (l, "key.rotate", res.as_str(), a)),
             |rows, _, _| {
                 // Check key existence before signing key so unknown keys return 404.
@@ -2239,7 +2123,11 @@ impl Keys {
                 let token = signer.mint_for(&key.id, exp, &key.generation, aud);
                 Ok((Some(Ok((key.clone(), token, exp))), true))
             },
-        )
+        )?;
+        if matches!(out, Some(Ok(_))) {
+            self.purge_tickets_for_key(id);
+        }
+        Ok(out)
     }
 
     /// What an answer admitted on the key `id` stands on: the generation its credential was verified at (`held`), the
@@ -3310,6 +3198,44 @@ mod replay_and_adoption_tests {
             keys.take_ticket_for(&tok, |_| true).is_none(),
             "second redemption of once ticket must fail"
         );
+        // Key mutations (rotate, revoke, disable, delete) must purge active tickets for that key.
+        let keys = Keys::signed_by(crate::tokens::Signer::of_secret(&[9; 32]).ok());
+        let issue = |key_id: &str| {
+            keys.issue_ticket(TicketSpec {
+                subject: "alice".into(),
+                provider: None,
+                grants: crate::grants::Grants::default(),
+                group: None,
+                key: Some(key_id.to_owned()),
+                plane: "llm".into(),
+                resource: "path:/v1/chat".into(),
+                record: b"rec".to_vec(),
+                once: false,
+                ttl_s: 300,
+            })
+            .expect("mint ticket")
+            .0
+        };
+        let (k_rot, _) = keys.mint(Mint::default()).expect("key rotate");
+        let t_rot = issue(&k_rot.id);
+        keys.rotate(&k_rot.id).expect("rotate").expect("known key");
+        assert!(keys.take_ticket_for(&t_rot, |_| true).is_none());
+        let (k_rev, _) = keys.mint(Mint::default()).expect("key revoke");
+        let t_rev = issue(&k_rev.id);
+        keys.revoke(&k_rev.id).expect("revoke").expect("known key");
+        assert!(keys.take_ticket_for(&t_rev, |_| true).is_none());
+        let (k_dis, _) = keys.mint(Mint::default()).expect("key disable");
+        let t_dis = issue(&k_dis.id);
+        keys.change(&k_dis.id, |k| k.enabled = false)
+            .expect("disable")
+            .expect("known key");
+        assert!(keys.take_ticket_for(&t_dis, |_| true).is_none());
+        let (k_del, _) = keys.mint(Mint::default()).expect("key delete");
+        let t_del = issue(&k_del.id);
+        keys.delete_with(&k_del.id, None)
+            .expect("delete")
+            .expect("known key");
+        assert!(keys.take_ticket_for(&t_del, |_| true).is_none());
     }
 
     #[test]

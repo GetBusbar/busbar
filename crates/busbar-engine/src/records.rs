@@ -284,50 +284,47 @@ impl Records {
             for ((idx, key), val) in exact_pos.into_iter().zip(vals) { if let Some(v) = val { out[idx] = vec![(key.to_vec(), v.to_vec())]; } } Ok(out) }
     }
 
-    /// Executes a plane `COMMIT` batch, returning `(outcome, failed_op, refusal_status)`.
-    pub async fn commit(&self, raw: &[u8], caller: Option<&[u8; 32]>) -> (u32, u32, u32) {
-        use busbar_plugin_sdk::fail::refused::{R_DENIED, R_INVALID, R_UNSUPPORTED};
-        use busbar_plugin_sdk::records::commit::{APPLIED, CONFLICT};
-        let Some((records, stamp, name)) = &self.store else {
-            return (0, 0, R_UNSUPPORTED);
-        };
-        let Ok(ops) = crate::store::commit_ops(raw) else {
-            return (0, 0, R_INVALID);
-        };
-        let caller_bound = ops.iter().any(|op| {
-            matches!(
-                op,
-                RecOp::Absent { caller: true, .. }
-                    | RecOp::Present { caller: true, .. }
-                    | RecOp::Equals { caller: true, .. }
-                    | RecOp::Put { caller: true, .. }
-                    | RecOp::Del { caller: true, .. }
-            )
-        });
-        if caller_bound && caller.is_none() {
-            return (0, 0, R_DENIED);
-        }
-        let written = |op: &RecOp<'_>| match *op {
-            RecOp::Put {
-                key, caller: own, ..
-            }
-            | RecOp::Del { key, caller: own } => Some(plugin_key(caller.filter(|_| own), key)),
-            _ => None,
-        };
-        let keys: Vec<_> = ops.iter().filter_map(written).collect();
-        let Some(mut ring) = self.ring(false, &keys).await else {
-            return (0, 0, R_UNSUPPORTED);
-        };
-        match records.commit((stamp, name), caller, &ops).await {
-            Ok(RecOutcome::Applied) => {
-                if let Some(ring) = ring.as_mut() {
-                    self.untrack(ring, &keys).await;
+    impl_one! {
+        /// Executes a plane `COMMIT` batch, returning `(outcome, failed_op, refusal_status)`.
+        pub async fn commit(&self, raw: &[u8], caller: Option<&[u8; 32]>) -> (u32, u32, u32) {
+            use busbar_plugin_sdk::fail::refused::{R_DENIED, R_INVALID, R_UNSUPPORTED};
+            use busbar_plugin_sdk::records::commit::{APPLIED, CONFLICT};
+            let Ok(ops) = crate::store::commit_ops(raw) else { return (0, 0, R_INVALID); };
+            let caller_bound = ops.iter().any(|op| matches!(op, RecOp::Absent { caller: true, .. } | RecOp::Present { caller: true, .. } | RecOp::Equals { caller: true, .. } | RecOp::Put { caller: true, .. } | RecOp::Del { caller: true, .. }));
+            if caller_bound && caller.is_none() { return (0, 0, R_DENIED); }
+            let Some((records, stamp, name)) = &self.store else {
+                let who = Self::text(caller);
+                let now = Instant::now();
+                let mut held = self.rows();
+                let (rows, bytes, _) = &mut *held;
+                let at_of = |c: bool, k: &[u8]| scoped(if c { LK_CALLER } else { 0 }, who.as_deref(), k);
+                for (idx, op) in ops.iter().enumerate() {
+                    let ok = match *op {
+                        RecOp::Absent { key, caller: c } => at_of(c, key).is_some_and(|at| !rows.get(&at).is_some_and(|r| live(r, now))),
+                        RecOp::Present { key, caller: c } => at_of(c, key).is_some_and(|at| rows.get(&at).is_some_and(|r| live(r, now))),
+                        RecOp::Equals { key, value, caller: c } => at_of(c, key).is_some_and(|at| rows.get(&at).filter(|r| live(r, now)).is_some_and(|r| r.0.as_slice() == value)),
+                        RecOp::Put { .. } | RecOp::Del { .. } => true,
+                    };
+                    if !ok { return (CONFLICT, u32::try_from(idx).unwrap_or(u32::MAX), 0); }
                 }
-                (APPLIED, 0, 0)
+                for op in &ops {
+                    match *op {
+                        RecOp::Put { key, value, ttl_s, caller: c, .. } => { if sized(key, value).is_err() { return (0, 0, R_INVALID); } let Some(at) = at_of(c, key) else { return (0, 0, R_DENIED); }; let exp = (ttl_s > 0).then(|| now + Duration::from_secs(ttl_s).min(TTL_MAX)); let klen = at.len(); *bytes += klen + value.len(); if let Some((old, _)) = rows.insert(at, (value.to_vec(), exp)) { *bytes = bytes.saturating_sub(klen + old.len()); } }
+                        RecOp::Del { key, caller: c } => { if let Some(at) = at_of(c, key) { let klen = at.len(); if let Some((old, _)) = rows.remove(&at) { *bytes = bytes.saturating_sub(klen + old.len()); } } }
+                        _ => {}
+                    }
+                }
+                return (APPLIED, 0, 0);
+            };
+            let written = |op: &RecOp<'_>| match *op { RecOp::Put { key, caller: own, .. } | RecOp::Del { key, caller: own } => Some(plugin_key(caller.filter(|_| own), key)), _ => None };
+            let keys: Vec<_> = ops.iter().filter_map(written).collect();
+            let Some(mut ring) = self.ring(false, &keys).await else { return (0, 0, R_UNSUPPORTED); };
+            match records.commit((stamp, name), caller, &ops).await {
+                Ok(RecOutcome::Applied) => { if let Some(ring) = ring.as_mut() { self.untrack(ring, &keys).await; } (APPLIED, 0, 0) }
+                Ok(RecOutcome::Conflict(failed)) => (CONFLICT, failed, 0),
+                Err(RecordsDenied::Limit | RecordsDenied::Invalid) => (0, 0, R_INVALID),
+                Err(_) => (0, 0, R_DENIED),
             }
-            Ok(RecOutcome::Conflict(failed)) => (CONFLICT, failed, 0),
-            Err(RecordsDenied::Limit | RecordsDenied::Invalid) => (0, 0, R_INVALID),
-            Err(_) => (0, 0, R_UNSUPPORTED),
         }
     }
 }

@@ -311,7 +311,7 @@ fn boot_lines_match_1_5_5_shape() {
         // log-line changes).
         "<TS>  INFO busbar starting version=\"<V>\" crypto_backend=\"software\" crypto_module=\"<M>\" data_workers=<N>".to_string(),
         "<TS>  INFO config is mutable; admin-API changes are held by the in-memory Store: live changes last until restart, restart-only changes are refused (BUSBAR-8016) overlay=configured Store".to_string(),
-        "<TS>  INFO metadata protection: 18 hosts blocked (--print-metadata-blocklist to view)"
+        "<TS>  INFO metadata protection: 21 hosts blocked (--print-metadata-blocklist to view)"
             .to_string(),
         "<TS>  INFO plugins: disabled (plugins.enabled is false; tarballs in the directory are inert)"
             .to_string(),
@@ -435,7 +435,7 @@ fn allow_all_metadata_boot_line_is_the_warn() {
     assert_eq!(
         metadata_lines,
         vec![
-            "<TS>  INFO metadata protection: 18 hosts blocked (--print-metadata-blocklist to view)"
+            "<TS>  INFO metadata protection: 21 hosts blocked (--print-metadata-blocklist to view)"
                 .to_string()
         ],
         "a retired allow_all_metadata leaves metadata protection on; log:\n{log_text}"
@@ -546,7 +546,7 @@ fn heterogeneous_pool_warning_is_printed_once_in_the_1_5_5_slot() {
     assert_eq!(
         lines,
         vec![
-            "<TS>  INFO metadata protection: 18 hosts blocked (--print-metadata-blocklist to view)"
+            "<TS>  INFO metadata protection: 21 hosts blocked (--print-metadata-blocklist to view)"
                 .to_string(),
             "<TS>  WARN heterogeneous pool: cross-protocol failover translates via the IR and may not preserve all provider features pool=op protocols=anthropic+openai"
                 .to_string(),

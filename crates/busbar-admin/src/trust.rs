@@ -45,7 +45,7 @@ pub(crate) struct Held {
     pub(crate) at: u64,
     pub(crate) digest: [u8; 32],
     pub(crate) status: u16,
-    body: String,
+    body: busbar_plugin_sdk::secure::SecureString,
     etag: Option<String>,
     fields: Vec<(&'static str, String)>,
     config_generation: Option<u64>,
@@ -56,12 +56,12 @@ pub(crate) struct Held {
 
 impl Held {
     busbar_engine::impl_one! {
-        fn stub(received_at: u64, at: u64, digest: [u8; 32], status: u16, pending_op: Option<PendingOp>) -> Self { Self { received_at, at, digest, status, body: String::new(), etag: None, fields: Vec::new(), config_generation: None, response_visible: false, pending_op, repairing: false } }
+        fn stub(received_at: u64, at: u64, digest: [u8; 32], status: u16, pending_op: Option<PendingOp>) -> Self { Self { received_at, at, digest, status, body: busbar_plugin_sdk::secure::SecureString::new(), etag: None, fields: Vec::new(), config_generation: None, response_visible: false, pending_op, repairing: false } }
         pub(crate) fn pending(at: u64, digest: [u8; 32]) -> Self { Self::stub(at, at, digest, 0, None) }
         pub(crate) fn unresolved(received_at: u64, at: u64, digest: [u8; 32]) -> Self { Self::stub(received_at, at, digest, 1, None) }
-        fn from_answer(received_at: u64, at: u64, digest: [u8; 32], answer: &Answer, config_generation: Option<u64>, response_visible: bool, pending_op: Option<PendingOp>) -> Self { Self { received_at, at, digest, status: answer.status, body: answer.body.to_string(), etag: answer.etag.as_deref().map(str::to_owned), fields: answer.fields.clone(), config_generation, response_visible, pending_op, repairing: false } }
-        fn clear_cached_response(&mut self) { self.status = 0; self.body.clear(); self.etag = None; self.fields.clear(); self.response_visible = false; }
-        pub(crate) fn replay(&self) -> Answer { let mut answer = Answer::new(self.status, self.body.clone()); if let Some(ref et) = self.etag { answer = answer.tagged(et.clone()); } answer.fields.clone_from(&self.fields); answer.with(REPLAYED, "true") }
+        fn from_answer(received_at: u64, at: u64, digest: [u8; 32], answer: &Answer, config_generation: Option<u64>, response_visible: bool, pending_op: Option<PendingOp>) -> Self { Self { received_at, at, digest, status: answer.status, body: busbar_plugin_sdk::secure::SecureString::from(&*answer.body), etag: answer.etag.as_deref().map(str::to_owned), fields: answer.fields.clone(), config_generation, response_visible, pending_op, repairing: false } }
+        fn clear_cached_response(&mut self) { self.status = 0; self.body = busbar_plugin_sdk::secure::SecureString::new(); self.etag = None; self.fields.clear(); self.response_visible = false; }
+        pub(crate) fn replay(&self) -> Answer { let mut answer = Answer::new(self.status, self.body.as_str().to_owned()); if let Some(ref et) = self.etag { answer = answer.tagged(et.clone()); } answer.fields.clone_from(&self.fields); answer.with(REPLAYED, "true") }
     }
 }
 
@@ -724,7 +724,7 @@ fn list(servings: &[Serving], query: &str, in_header: Option<&str>) -> Answer {
             rows.push((sort, instance, row));
         }
     }
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    crate::cold_sort_by(&mut rows, |a, b| a.0.cmp(&b.0));
     rows.retain(|(sort, ..)| after.as_ref().is_none_or(|after| sort > after));
     let more = rows.len() > limit;
     rows.truncate(limit);

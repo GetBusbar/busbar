@@ -35,6 +35,7 @@ pub(crate) struct Caller<'a> {
     /// The verbs it is held to (`admin.verbs`), when it is.
     pub(crate) verbs: Option<&'a [String]>,
     pub(crate) ceiling: Option<&'a CeilingOf<'a>>,
+    pub(crate) ceiled: bool,
     /// The member sets a key may be granted under `allow_caller_credential`, when they are known.
     pub(crate) caller_sets: Option<&'a [String]>,
     pub(crate) if_match: Option<&'a str>,
@@ -48,6 +49,7 @@ impl<'a> Caller<'a> {
             scope,
             verbs,
             ceiling: None,
+            ceiled: false,
             caller_sets: None,
             if_match: None,
         }
@@ -65,6 +67,8 @@ impl<'a> Caller<'a> {
     busbar_engine::impl_one! {
         /// Refuses a write on `key` when its stored admin grant is broader than this caller's.
         fn admits(&self, key: &Key) -> Result<(), Answer> { let broader = key.admin.as_deref().is_some_and(|scope| !self.covers(scope, key.admin_verbs.as_deref())); if broader { return Err(Answer::refuse(403, "insufficient_scope", "this admin key holds broader permissions than the caller; only an unrestricted admin may change it")); } self.unmoved(key) }
+        /// Holds `key`'s grants and stored expiry within this caller's mint ceiling.
+        fn within_ceiling(&self, key: &Key) -> Result<(), Answer> { if let Some(max) = self.capped(&key.grants)? { let latest = now_s().saturating_add(max); if key.expires_at.is_none_or(|at| at > latest) { return Err(Answer::refuse(403, "insufficient_scope", format!("this expiry is past the mint ceiling the minter's roles hold ({max} s, auth.policy.mint_ceilings)"))); } } Ok(()) }
     }
 
     /// Holds the caller's `If-Match` to the row the store is about to change.
@@ -241,7 +245,7 @@ pub(crate) fn route_query(
 
 busbar_engine::impl_one! {
     /// The key routes for `caller`.
-    pub(crate) fn route_as(keys: &Keys, groups: &Groups, method: &str, route: &str, query: &str, body: &[u8], audit: Option<KeyAudit<'_>>, caller: &Caller<'_>, recorded: &mut GroupEvent) -> Option<Answer> { if route == "/keys" { return match method { "GET" | "HEAD" => Some(list_page(keys, query)), "POST" => Some(mint_issuing_audited(keys, groups, body, &[], caller, audit, recorded)), _ => None, }; } let rest = route.strip_prefix("/keys/")?; match (method, rest.split_once('/')) { ("GET" | "HEAD", None) => Some(keys.get(rest).map_or_else(|| key_not_found(rest), |key| Answer::new(200, view(keys, &key, None)).tagged(key_etag(&key)))), ("PATCH", None) => Some(patch(keys, groups, rest, body, audit, caller, recorded)), ("DELETE", None) => Some(match keys.delete_checked(rest, audit, |key| caller.unmoved(key)) { Ok(Some(Ok(_))) => Answer::new(204, ""), Ok(Some(Err(refused))) => refused, Ok(None) => key_not_found(rest), Err(why) => store_err("delete_key", &why), }), ("POST", Some((id, "rotate"))) => Some(match keys.rotate_checked(id, audit, |key| caller.admits(key)) { Ok(Some(Ok((key, token, exp)))) => { Answer::new(200, view(keys, &key, Some((token.as_str(), exp)))) } Ok(Some(Err(refused))) => refused, Ok(None) => key_not_found(id), Err(why) => store_err("rotate_key", &why), }), ("POST", Some((id, "revoke"))) => Some(match keys.revoke_with(id, audit) { Ok(Some(key)) => Answer::new(200, format!(r#"{{"revoked":{}}}"#, quote(&key.id))), Ok(None) => key_not_found(id), Err(why) => store_err("revoke_key", &why), }), _ => None, } }
+    pub(crate) fn route_as(keys: &Keys, groups: &Groups, method: &str, route: &str, query: &str, body: &[u8], audit: Option<KeyAudit<'_>>, caller: &Caller<'_>, recorded: &mut GroupEvent) -> Option<Answer> { if route == "/keys" { return match method { "GET" | "HEAD" => Some(list_page(keys, query)), "POST" => Some(mint_issuing_audited(keys, groups, body, &[], caller, audit, recorded)), _ => None, }; } let rest = route.strip_prefix("/keys/")?; match (method, rest.split_once('/')) { ("GET" | "HEAD", None) => Some(keys.get(rest).map_or_else(|| key_not_found(rest), |key| Answer::new(200, view(keys, &key, None)).tagged(key_etag(&key)))), ("PATCH", None) => Some(patch(keys, groups, rest, body, audit, caller, recorded)), ("DELETE", None) => Some(match keys.delete_checked(rest, audit, |key| caller.unmoved(key)) { Ok(Some(Ok(_))) => Answer::new(204, ""), Ok(Some(Err(refused))) => refused, Ok(None) => key_not_found(rest), Err(why) => store_err("delete_key", &why), }), ("POST", Some((id, "rotate"))) => Some(match keys.rotate_checked(id, audit, |key| { caller.admits(key)?; if key.admin.is_some() && caller.ceiled { return Err(Answer::refuse(403, "insufficient_scope", "a caller under a mint ceiling cannot rotate an admin key")); } caller.within_ceiling(key) }) { Ok(Some(Ok((key, token, exp)))) => { Answer::new(200, view(keys, &key, Some((token.as_str(), exp)))) } Ok(Some(Err(refused))) => refused, Ok(None) => key_not_found(id), Err(why) => store_err("rotate_key", &why), }), ("POST", Some((id, "revoke"))) => Some(match keys.revoke_with(id, audit) { Ok(Some(key)) => Answer::new(200, format!(r#"{{"revoked":{}}}"#, quote(&key.id))), Ok(None) => key_not_found(id), Err(why) => store_err("revoke_key", &why), }), _ => None, } }
 }
 
 #[cfg(test)]
@@ -327,6 +331,13 @@ pub(crate) fn mint_issuing_audited(
             "`admin.verbs` names `{unknown}`, which is no admin operation"
         ));
     }
+    if scope.is_some() && caller.ceiled {
+        return Answer::refuse(
+            403,
+            "insufficient_scope",
+            "a caller under a mint ceiling cannot mint an admin key",
+        );
+    }
     if scope
         .as_deref()
         .is_some_and(|scope| !caller.covers(scope, admin_verbs.as_deref()))
@@ -335,7 +346,7 @@ pub(crate) fn mint_issuing_audited(
         return Answer::refuse(403, "insufficient_scope", msg);
     }
     const KNOWN_FIELDS: &str =
-        "name admin group parent audience expires_at expires_in issue labels";
+        "name admin group parent audience expires_at expires_in issue labels enabled";
     let mut grants = Vec::new();
     for (field, list) in doc.as_mapping().into_iter().flatten() {
         let field = field.as_str().unwrap_or_default();
@@ -431,6 +442,11 @@ pub(crate) fn mint_issuing_audited(
     };
     let provision = pin.as_ref().is_some_and(|p| p.provisioned);
     let provisioned_gen = pin.as_ref().and_then(|p| p.committed_gen);
+    let enabled = match doc.get("enabled").filter(|v| !v.is_null()) {
+        Some(v) if v.as_bool().is_some() => v.as_bool(),
+        Some(_) => return field_err("enabled", "a boolean"),
+        None => None,
+    };
     let asked = Mint {
         name,
         admin: scope,
@@ -440,6 +456,7 @@ pub(crate) fn mint_issuing_audited(
         grants,
         labels,
         exp,
+        enabled,
     };
     let group_guard = pin.as_ref().and_then(crate::groups::GroupPin::gen_guard);
     let minted = keys.mint_audited_guarded(asked, issued, audit, group_guard, provisioned_gen);
@@ -599,6 +616,9 @@ fn patch(
                 Some((_, list)) => list.clone_from(json),
                 None => key.grants.push((field.clone(), json.clone())),
             }
+        }
+        if expires_at.is_none() && !grants.is_empty() {
+            caller.within_ceiling(key)?;
         }
         Ok(())
     });
@@ -867,7 +887,6 @@ mod tests {
             Groups::default(),
         );
         for body in [
-            r#"{"name":"k","enabled":false}"#,
             r#"{"name":"k","notes":"x"}"#,
             r#"{"name":"k","metadata":{}}"#,
         ] {
@@ -1234,3 +1253,7 @@ mod issue_tests {
         assert_ne!(tag_before, key_etag(&mutated), "labels must affect etag");
     }
 }
+
+#[cfg(test)]
+#[path = "keys_tests.rs"]
+mod keys_tests;

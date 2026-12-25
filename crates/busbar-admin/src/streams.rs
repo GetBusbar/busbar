@@ -99,6 +99,8 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, stands:
             && out.emit(t::E_HEAD, 0, &[head.as_bytes()]).is_ok()
     };
     if !opened { out.cut(); return; }
+    // Flush SSE response headers immediately so idle TLS streams do not wait 30s for the first keepalive.
+    if !matches!(carriers::within(Duration::from_secs(5), out.flush()).await, Some(Ok(()))) { out.cut(); return; }
     let (mut feed, mut idle) = (feed, 0u32);
     let mut judged = std::time::Instant::now();
     loop {

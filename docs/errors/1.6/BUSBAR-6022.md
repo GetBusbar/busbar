@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-6022
 
 ## What it means
 
-The busbar engine is running with a FIPS-validated crypto backend and loaded a plugin classified as `known_non_fips` (a store or native plugin built with non-FIPS client authentication or cryptography) or `unverified` (a third-party plugin, unsigned artifact, or first-party release without a matching FIPS gate attestation). By default (`plugins.trust.fips_strict: false`), the engine loads the plugin with this compliance callout in boot logs, `--validate`, `/api/v1/admin/info`, `/api/v1/admin/plugins`, and a `plugin.fips.non_compliant` audit record so operators can review the boundary.
+The busbar engine is running with a FIPS-validated crypto backend and loaded a plugin classified as `known_non_fips` (a store or native plugin built with non-FIPS client authentication or cryptography) or `unverified` (a third-party plugin, unsigned artifact, or first-party release without a matching FIPS gate attestation). Under `plugins.trust.fips_strict: false` (a FIPS build defaults to `true` and refuses it), the engine loads the plugin with this compliance callout in boot logs, `--validate`, `/api/v1/admin/info`, `/api/v1/admin/plugins`, and a `plugin.fips.non_compliant` audit record so operators can review the boundary.
 
 ## How to fix it
 

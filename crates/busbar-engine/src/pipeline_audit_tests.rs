@@ -158,3 +158,146 @@ fn allow_states_every_method_a_route_may_hold() {
         "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, CONNECT, TRACE"
     );
 }
+
+#[test]
+fn serve_admitted_fast_matches_slow_path_response_and_audit_line() {
+    use busbar_host::carriers::Exchange;
+    use busbar_plugin_sdk::codes::route::METHOD_GET;
+
+    #[derive(Debug)]
+    struct FastDoor;
+    impl crate::authn::SenderConstraint for FastDoor {
+        fn constraint<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: Records<'a>,
+        ) -> crate::authn::Reading<'a> {
+            Box::pin(std::future::ready(crate::authn::Constraint::Unbound))
+        }
+    }
+    impl Door for FastDoor {
+        fn claims(&self, _path: &str) -> bool {
+            false
+        }
+        fn unbound(&self, _head: Records<'_>) -> bool {
+            true
+        }
+    }
+
+    #[derive(Debug)]
+    struct SlowDoor;
+    impl crate::authn::SenderConstraint for SlowDoor {
+        fn constraint<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: Records<'a>,
+        ) -> crate::authn::Reading<'a> {
+            Box::pin(std::future::ready(crate::authn::Constraint::Unbound))
+        }
+    }
+    impl Door for SlowDoor {}
+
+    #[derive(Default)]
+    struct RawCapture {
+        emitted: Vec<(u32, u32, Vec<Vec<u8>>)>,
+    }
+    impl Respond for RawCapture {
+        fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+            self.emitted.push((
+                pieces,
+                arg,
+                parts.iter().map(|part| part.to_vec()).collect(),
+            ));
+            Ok(())
+        }
+        async fn flush(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cut(&mut self) {}
+    }
+
+    let make_serving = || {
+        let mut s = fix1_serving_tests::serving(crate::snapshot::Member::default());
+        s.snapshot.routes.push(Route {
+            id: 1,
+            methods: METHOD_GET,
+            caller: p::CALLER_PUBLIC,
+            pattern: "/v1/ping".into(),
+            ..Route::default()
+        });
+        s
+    };
+
+    let fast_node = Node::new(vec![make_serving()]);
+    fast_node.set_door(Arc::new(FastDoor));
+    let slow_node = Node::new(vec![make_serving()]);
+    slow_node.set_door(Arc::new(SlowDoor));
+
+    let mut head = Reply::new();
+    head.put_text(g::H_METHOD, "GET").expect("method");
+    head.put_text(g::H_PATH, "/v1/ping").expect("path");
+    let req = Request {
+        head: head.as_bytes().to_vec(),
+        ..Request::default()
+    };
+
+    assert!(
+        fast_node
+            .try_admit_fast(&req, &fast_node.worker_snap(), ("GET", "/v1/ping", false))
+            .is_some(),
+        "non-claiming unbound door must admit onto fast path"
+    );
+    assert!(
+        slow_node
+            .try_admit_fast(&req, &slow_node.worker_snap(), ("GET", "/v1/ping", false))
+            .is_none(),
+        "default claiming door must fall back to slow path"
+    );
+
+    let (mut fast_cap, mut slow_cap) = (RawCapture::default(), RawCapture::default());
+    busbar_host::carriers::complete(fast_node.serve(&req, &mut fast_cap)).expect("fast serve");
+    busbar_host::carriers::complete(slow_node.serve(&req, &mut slow_cap)).expect("slow serve");
+    assert_eq!(
+        fast_cap.emitted, slow_cap.emitted,
+        "fast and slow paths must emit byte-for-byte identical response frames"
+    );
+
+    let (_, fast_rows) = fast_node
+        .ledger()
+        .records_from_scanned("", 1, 10)
+        .expect("fast records");
+    let (_, slow_rows) = slow_node
+        .ledger()
+        .records_from_scanned("", 1, 10)
+        .expect("slow records");
+    assert_eq!(fast_rows.len(), 1);
+    assert_eq!(slow_rows.len(), 1);
+    let strip_volatile = |line: &str| -> String {
+        let mut out = line.to_owned();
+        for key in ["\"unit\":\"", "\"hash\":\""] {
+            if let Some(start) = out.find(key) {
+                let val_start = start + key.len();
+                if let Some(end) = out[val_start..].find('"') {
+                    out.replace_range(val_start..val_start + end, "X");
+                }
+            }
+        }
+        for key in ["\"arrived_at_ms\":", "\"total_us\":"] {
+            if let Some(start) = out.find(key) {
+                let val_start = start + key.len();
+                let end = out[val_start..]
+                    .find([',', '}'])
+                    .unwrap_or(out.len() - val_start);
+                out.replace_range(val_start..val_start + end, "0");
+            }
+        }
+        out
+    };
+    assert_eq!(
+        strip_volatile(&fast_rows[0].2),
+        strip_volatile(&slow_rows[0].2),
+        "fast and slow paths must emit identical audit records"
+    );
+}

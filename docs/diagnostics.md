@@ -2929,7 +2929,7 @@ A plugin fetch missed during reload. The fetch miss is a warning. A failed downl
 - **Since:** 1.6.0
 - **Slug:** `plugin-skipped-trust-policy`
 
-A plugin artifact is present in the plugins directory but was NOT loaded because the configured trust policy skipped it (unsigned, an untrusted publisher, or a failed signature/floor check), or because `plugins.trust.fips_strict: true` refused a non-FIPS or unattested artifact under a FIPS backend (reason codes `external_crypto` and `crypto_unattested`). By default (`fips_strict: false`), a FIPS build admits plugins permitted by `plugins.trust` and logs BUSBAR-6022 for any plugin not verified as FIPS-compliant; when `fips_strict: true` is enabled, unverified or known non-FIPS plugins are skipped here. Emitted once per skipped plugin at boot.
+A plugin artifact is present in the plugins directory but was NOT loaded because the configured trust policy skipped it (unsigned, an untrusted publisher, or a failed signature/floor check), or because `plugins.trust.fips_strict: true` refused a non-FIPS or unattested artifact under a FIPS backend (reason codes `external_crypto` and `crypto_unattested`). By default a FIPS build runs with `fips_strict: true`, and unverified or known non-FIPS plugins are skipped here; when `fips_strict: false` is set, it admits the plugins `plugins.trust` permits and logs BUSBAR-6022 for any not verified as FIPS-compliant. Emitted once per skipped plugin at boot.
 
 **What to do:** If the plugin should load under standard trust rules, sign it with a trusted publisher key or add that publisher to `plugins.trust` (the log names the plugin, file, and reason). Under `fips_strict: true` (`external_crypto` or `crypto_unattested`), install busbar's FIPS-attested release of the plugin or set `plugins.trust.fips_strict: false` to load with BUSBAR-6022 compliance callouts. If the skip is intended, remove the artifact from the directory to silence the notice.
 
@@ -3138,7 +3138,7 @@ A hook granted `prompt: rw` answered a rewrite that is not one JSON object, or w
 - **Since:** 1.6.0
 - **Slug:** `plugin-fips-noncompliant`
 
-The busbar engine is running with a FIPS-validated crypto backend and loaded a plugin classified as `known_non_fips` (a store or native plugin built with non-FIPS client authentication or cryptography) or `unverified` (a third-party plugin, unsigned artifact, or first-party release without a matching FIPS gate attestation). By default (`plugins.trust.fips_strict: false`), the engine loads the plugin with this compliance callout in boot logs, `--validate`, `/api/v1/admin/info`, `/api/v1/admin/plugins`, and a `plugin.fips.non_compliant` audit record so operators can review the boundary.
+The busbar engine is running with a FIPS-validated crypto backend and loaded a plugin classified as `known_non_fips` (a store or native plugin built with non-FIPS client authentication or cryptography) or `unverified` (a third-party plugin, unsigned artifact, or first-party release without a matching FIPS gate attestation). Under `plugins.trust.fips_strict: false` (a FIPS build defaults to `true` and refuses it), the engine loads the plugin with this compliance callout in boot logs, `--validate`, `/api/v1/admin/info`, `/api/v1/admin/plugins`, and a `plugin.fips.non_compliant` audit record so operators can review the boundary.
 
 **What to do:** If strict FIPS-only enforcement is required, set `plugins.trust.fips_strict: true` to refuse non-FIPS and unverified plugins, or replace the artifact with a FIPS-attested busbar release.
 

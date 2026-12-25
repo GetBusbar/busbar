@@ -832,3 +832,7 @@ fn admit_header_with(
         additions,
     })
 }
+
+#[cfg(test)]
+#[path = "tests/admit_tests.rs"]
+mod admit_tests;

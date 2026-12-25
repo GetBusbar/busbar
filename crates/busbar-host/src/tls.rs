@@ -442,16 +442,25 @@ impl Client {
             .map_or(0, |d| d.as_secs());
         for pem in &trust.anchors {
             let mut any = false;
+            let mut saw_expired = false;
             for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
                 let cert = cert.map_err(|e| format!("a trust anchor does not parse: {e}"))?;
-                validate_anchor_der(cert.as_ref(), now_secs)?;
+                if !validate_anchor_der(cert.as_ref(), now_secs)? {
+                    saw_expired = true;
+                    continue;
+                }
                 store
                     .add(cert)
                     .map_err(|e| format!("a trust anchor is not usable: {e}"))?;
                 any = true;
             }
             if !any {
-                return Err("a trust anchor holds no certificate".into());
+                return Err(if saw_expired {
+                    "a trust anchor certificate is expired"
+                } else {
+                    "a trust anchor holds no certificate"
+                }
+                .into());
             }
         }
         if trust.pin_only && trust.pins.is_empty() {
@@ -740,8 +749,8 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
     Ok(())
 }
 
-/// Validates that a DER trust anchor is a CA (`BasicConstraints cA=TRUE`) and not expired at `now_secs`.
-fn validate_anchor_der(cert: &[u8], now_secs: u64) -> Result<(), String> {
+/// Validates that a DER trust anchor is a CA (`BasicConstraints cA=TRUE`), returning `Ok(false)` if expired at `now_secs`.
+fn validate_anchor_der(cert: &[u8], now_secs: u64) -> Result<bool, String> {
     impl_one! { fn bad() -> String { "a trust anchor has malformed DER".to_owned() } }
     fn step<'a>(r: &mut &'a [u8]) -> Result<(u8, &'a [u8]), String> {
         let (t, e) = element(r).ok_or_else(bad)?;
@@ -760,11 +769,8 @@ fn validate_anchor_der(cert: &[u8], now_secs: u64) -> Result<(), String> {
     let mut vr = contents(step(&mut r)?.1).ok_or_else(bad)?;
     let _ = step(&mut vr)?;
     let (nt, na) = step(&mut vr)?;
-    if parse_x509_time(nt, contents(na).ok_or_else(bad)?)
-        .is_some_and(|e| now_secs > 0 && e < now_secs)
-    {
-        return Err("a trust anchor certificate is expired".into());
-    }
+    let expired = parse_x509_time(nt, contents(na).ok_or_else(bad)?)
+        .is_some_and(|e| now_secs > 0 && e < now_secs);
     for _ in 0..2 {
         let _ = step(&mut r)?;
     }
@@ -796,7 +802,7 @@ fn validate_anchor_der(cert: &[u8], now_secs: u64) -> Result<(), String> {
             }
         }
     }
-    is_ca.then_some(()).ok_or_else(|| {
+    is_ca.then_some(!expired).ok_or_else(|| {
         "a trust anchor certificate is not a CA (BasicConstraints cA=TRUE required)".into()
     })
 }

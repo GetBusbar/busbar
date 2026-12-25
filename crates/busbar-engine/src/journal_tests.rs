@@ -255,3 +255,33 @@ fn a_large_backlog_commits_above_four_segments_in_one_append() {
         2_048
     );
 }
+
+#[test]
+fn tail_reads_verified_suffix_and_frames_at_probes_evicted_spans() {
+    let (store, _held) = fixture::store("journal-tail-and-evicted-spans");
+    let journal = fixture::run(Journal::open(Arc::clone(&store), 11)).expect("open");
+    let batch: Vec<(Class, u64, [u8; 8])> = (0..1_024u64)
+        .map(|n| (Class::Transaction, n, n.to_be_bytes()))
+        .collect();
+    assert_eq!(fixture::run(journal.append(&batch, &[])), Ok(1_024));
+
+    // Simulate durable span eviction of the oldest segment (1..=256) and verify `frames_at` still reads it.
+    {
+        let mut selected = lock(&journal.selected);
+        assert!(selected.spans.len() >= 2);
+        selected.spans.drain(..1);
+    }
+    let old = fixture::run(journal.frames_at(250, 10)).expect("probes evicted span");
+    let old_seqs: Vec<u64> = old.iter().map(|f| f.node_seq).collect();
+    assert_eq!(old_seqs, (250..260).collect::<Vec<u64>>());
+
+    // `tail` on a reopened journal reads the verified suffix without loading from position 1.
+    let reopened = fixture::run(Journal::open(store, 11)).expect("reopen");
+    let (whole, suffix) = fixture::run(reopened.tail(300)).expect("tail");
+    assert!(!whole, "tail of 300 on 1024-frame journal is partial");
+    assert!(suffix.len() >= 300);
+    assert_eq!(suffix.last().map(|f| f.node_seq), Some(1_024));
+    let (whole_all, all) = fixture::run(reopened.tail(2_048)).expect("whole tail");
+    assert!(whole_all);
+    assert_eq!(all.len(), 1_024);
+}

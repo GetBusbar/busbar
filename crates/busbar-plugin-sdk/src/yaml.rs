@@ -762,15 +762,15 @@ impl From<serde_saphyr::SerializeError> for Error {
 /// a repeated mapping key is refused, and an application tag is kept as a [`Value::Tag`].
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
     if untyped_target::<T>() {
-        return from_str_untyped(text);
+        return from_value(parse_tree(text)?);
     }
     with_deserializer(text, |d| T::deserialize(d))
 }
 
 #[cold]
-fn from_str_untyped<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
-    let tree = with_deserializer(text, |d| Node.deserialize(d))?;
-    from_value(tree)
+#[inline(never)]
+fn parse_tree(text: &str) -> Result<Value, Error> {
+    with_deserializer(text, |d| Node.deserialize(d))
 }
 
 /// Whether `T` (under any references) is the untyped tree or its mapping: those reads go through
@@ -1124,7 +1124,7 @@ pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
 
 /// Read a YAML document whose top level must be a mapping, keeping its key order.
 pub fn mapping_from_str(text: &str) -> Result<Mapping, Error> {
-    match from_str::<Value>(text)? {
+    match parse_tree(text)? {
         Value::Map(mapping) => Ok(Mapping(mapping)),
         _ => Err(Error::unplaced("invalid type: expected a mapping")),
     }

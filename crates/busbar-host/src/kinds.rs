@@ -127,7 +127,10 @@ impl_proxy_debug!(tuple Secret, Hook, Export);
 impl Transport {
     impl_one! {
         /// Runs dry-run `CHECK` for transport `image`.
-        pub fn check(image: &Image, name: &str) -> Result<Vec<String>, Refusal> { image.check::<t::Marker>(name, b"{}", Accept::default()) }
+        pub fn check(image: &Image, name: &str) -> Result<Vec<String>, Refusal> { Self::check_with(image, name, b"{}") }
+        /// Runs dry-run `CHECK` for transport `image` with settled `limits` JSON filtered to its schema.
+        pub fn check_with(image: &Image, name: &str, settings: &[u8]) -> Result<Vec<String>, Refusal> { let filtered = Self::filter_settings(image, settings); image.check::<t::Marker>(name, &filtered, Accept::default()) }
+        fn filter_settings(image: &Image, settings: &[u8]) -> Vec<u8> { if settings.is_empty() || settings == b"{}" { return b"{}".to_vec(); } let Ok(items) = image.describe_cached() else { return b"{}".to_vec(); }; let Some(schema) = Records::new(items).flatten().find(|r| r.tag == busbar_plugin_sdk::records::tag::D_SCHEMA).and_then(|r| r.text().ok()) else { return b"{}".to_vec(); }; let Ok(text) = std::str::from_utf8(settings) else { return b"{}".to_vec(); }; let inner = text.trim().strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(""); let mut kept = Vec::new(); for part in inner.split(',') { let Some((k, v)) = part.split_once(':') else { continue; }; let k_trim = k.trim(); if k_trim.starts_with('"') && k_trim.ends_with('"') && schema.contains(k_trim) { kept.push(format!("{k_trim}:{}", v.trim())); } } if kept.is_empty() { b"{}".to_vec() } else { format!("{{{}}}", kept.join(",")).into_bytes() } }
         #[must_use]
         pub fn messages(&self) -> bool { self.messages }
         /// True when this transport declared `D_ANSWER_SLAB` (core 2.3 flat answers).
@@ -157,7 +160,13 @@ impl Transport {
 
     /// Opens `image` as the transport named `name`, with its default settings.
     pub fn open(image: &Image, name: &str) -> Result<Self, Refusal> {
-        let (instance, _) = image.open::<t::Marker>(name, b"{}", None, Accept::default())?;
+        Self::open_with(image, name, b"{}")
+    }
+
+    /// Opens `image` as the transport named `name`, passing settled `limits` JSON filtered to its schema.
+    pub fn open_with(image: &Image, name: &str, settings: &[u8]) -> Result<Self, Refusal> {
+        let filtered = Self::filter_settings(image, settings);
+        let (instance, _) = image.open::<t::Marker>(name, &filtered, None, Accept::default())?;
         let proxy = Proxy::bind(instance)
             .ok_or_else(|| refused(format!("plugin `{}` is not a transport", image.alias)))?;
         let mut buf = BufQueues::global().acquire(OUT_MAX);
@@ -294,7 +303,7 @@ pub enum Event<'a> {
         pairs: Records<'a>,
     },
     End(u64),
-    Reset(u64),
+    Reset(u64, bool),
     /// The stream a dial (`emit` of E_HEAD on stream 0) opened.
     Opened(u64),
     /// UPGRADE: hand this connection to the transport declaring `protocol` (101 committed).
@@ -529,11 +538,11 @@ fn deliver_slab_head<'o>(
 impl_one! {
     /// Reads one deferred answer in a single pass via `decode_unwalked_batch`: the bytes to write go to `out`, the stream events to `on`.
     fn absorb(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, head_buf: &mut Reply, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { absorb_inner(who, answer, call, wire, head_buf, out, false, on) }
-    fn absorb_inner(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, head_buf: &mut Reply, out: &mut Vec<u8>, coalesce: bool, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; let mut flow = Flow::default(); while let Some(item) = batch.next() { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, bytes, .. } => { if stream != 0 && !bytes.is_empty() { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); } TransportOut::WireEnd { stream, how, .. } => { flow.close |= how == t::END_SHUTDOWN; on(Event::Writable(stream)); } TransportOut::StreamFull(stream) => on(Event::Full(stream)), TransportOut::StreamWritable(stream) => on(Event::Writable(stream)), TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => { if coalesce && !end && matches!(batch.peek(), Some(TransportOut::StreamBody { stream: s, flags: 0, .. }) if *s == stream) { if let Some(TransportOut::StreamBody { bytes, .. }) = batch.next() { let whole_end = matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); if whole_end { let _ = batch.next(); } on(Event::Whole { stream, end: whole_end, head, body: bytes }); continue; } } on(Event::Head { stream, end, head }); } TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, head_buf, coalesce, Some(&mut batch), on)?, TransportOut::StreamBody { stream, flags, bytes } => { let next_end = flags == 0 && !bytes.is_empty() && matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); let _reset = ResetBodyEnd(NEXT_BODY_HAS_END.with(|c| c.replace(next_end))); on(Event::Body { stream, flags, bytes }); } TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } } Ok(flow) }
+    fn absorb_inner(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, head_buf: &mut Reply, out: &mut Vec<u8>, coalesce: bool, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; let mut flow = Flow::default(); while let Some(item) = batch.next() { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, bytes, .. } => { if stream != 0 && !bytes.is_empty() { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); } TransportOut::WireEnd { stream, how, .. } => { flow.close |= how == t::END_SHUTDOWN; on(Event::Writable(stream)); } TransportOut::StreamFull(stream) => on(Event::Full(stream)), TransportOut::StreamWritable(stream) => on(Event::Writable(stream)), TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => { if coalesce && !end && matches!(batch.peek(), Some(TransportOut::StreamBody { stream: s, flags: 0, .. }) if *s == stream) { if let Some(TransportOut::StreamBody { bytes, .. }) = batch.next() { let whole_end = matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); if whole_end { let _ = batch.next(); } on(Event::Whole { stream, end: whole_end, head, body: bytes }); continue; } } on(Event::Head { stream, end, head }); } TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, head_buf, coalesce, Some(&mut batch), on)?, TransportOut::StreamBody { stream, flags, bytes } => { let next_end = flags == 0 && !bytes.is_empty() && matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); let _reset = ResetBodyEnd(NEXT_BODY_HAS_END.with(|c| c.replace(next_end))); on(Event::Body { stream, flags, bytes }); } TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, not_processed, .. } => on(Event::Reset(stream, not_processed)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } } Ok(flow) }
 }
 
 impl_one! {
-    fn absorb_direct<W: FnOnce(&[std::io::IoSlice<'_>], bool) -> Result<usize, String>>(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, head_buf: &mut Reply, out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; let (mut flow, mut parts, mut nparts, mut direct, mut all_payload, mut direct_len, mut direct_stream_at) = (Flow::default(), [&[][..]; 8], 0usize, out.is_empty(), true, 0usize, None::<usize>); for item in batch { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, payload, bytes } if !bytes.is_empty() => if direct && nparts < parts.len() { if stream != 0 { direct_stream_at.get_or_insert(direct_len); } parts[nparts] = bytes; nparts += 1; direct_len += bytes.len(); all_payload &= payload; } else { if direct { if let Some(at) = direct_stream_at { flow.stream_at.get_or_insert(out.len() + at); } for p in &parts[..nparts] { append_wiped(out, p); } nparts = 0; direct = false; }; if stream != 0 { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); }, TransportOut::WirePart { .. } => {} TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN, TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => on(Event::Head { stream, end, head }), TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, head_buf, false, None, on)?, TransportOut::StreamBody { stream, flags, bytes } => on(Event::Body { stream, flags, bytes }), TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } }; if direct && nparts > 0 { let mut iov = [std::io::IoSlice::new(&[]); 8]; for (dst, &src) in iov[..nparts].iter_mut().zip(&parts[..nparts]) { *dst = std::io::IoSlice::new(src); } let written = write_slices(&iov[..nparts], all_payload)?; if let Some(k) = direct_stream_at { if written > k { flow.wrote_stream = true; } else { flow.stream_at = Some(k - written); } } let mut skip = written; for &p in &parts[..nparts] { if skip >= p.len() { skip -= p.len(); } else { append_wiped(out, &p[skip..]); skip = 0; } } } Ok(flow) }
+    fn absorb_direct<W: FnOnce(&[std::io::IoSlice<'_>], bool) -> Result<usize, String>>(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, head_buf: &mut Reply, out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; let (mut flow, mut parts, mut nparts, mut direct, mut all_payload, mut direct_len, mut direct_stream_at) = (Flow::default(), [&[][..]; 8], 0usize, out.is_empty(), true, 0usize, None::<usize>); for item in batch { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, payload, bytes } if !bytes.is_empty() => if direct && nparts < parts.len() { if stream != 0 { direct_stream_at.get_or_insert(direct_len); } parts[nparts] = bytes; nparts += 1; direct_len += bytes.len(); all_payload &= payload; } else { if direct { if let Some(at) = direct_stream_at { flow.stream_at.get_or_insert(out.len() + at); } for p in &parts[..nparts] { append_wiped(out, p); } nparts = 0; direct = false; }; if stream != 0 { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); }, TransportOut::WirePart { .. } => {} TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN, TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => on(Event::Head { stream, end, head }), TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, head_buf, false, None, on)?, TransportOut::StreamBody { stream, flags, bytes } => on(Event::Body { stream, flags, bytes }), TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, not_processed, .. } => on(Event::Reset(stream, not_processed)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } }; if direct && nparts > 0 { let mut iov = [std::io::IoSlice::new(&[]); 8]; for (dst, &src) in iov[..nparts].iter_mut().zip(&parts[..nparts]) { *dst = std::io::IoSlice::new(src); } let written = write_slices(&iov[..nparts], all_payload)?; if let Some(k) = direct_stream_at { if written > k { flow.wrote_stream = true; } else { flow.stream_at = Some(k - written); } } let mut skip = written; for &p in &parts[..nparts] { if skip >= p.len() { skip -= p.len(); } else { append_wiped(out, &p[skip..]); skip = 0; } } } Ok(flow) }
 }
 
 /// A request head's method and target (H_METHOD, H_PATH), read from its records.
@@ -670,9 +679,15 @@ impl Plane {
         #[must_use] pub fn answer_slab(&self) -> bool { self.answer_slab }
         /// True when this plane declared `FB_VERIFY_MANIFEST` in `D_FACTS`.
         #[must_use] pub fn verify_manifest(&self) -> bool { self.verify_manifest }
-        pub fn buffer() -> HostOut { BufQueues::global().acquire(OUT_MAX) }
+        /// Updates the process-wide plane output buffer cap when `limits.request_body_max_bytes` exceeds the default.
+        pub fn set_out_cap(max_body: Option<usize>) { let cap = max_body.map_or(PLANE_OUT_MAX, |b| b.saturating_add(OUT_MAX).max(PLANE_OUT_MAX)); PLANE_OUT_CAP.store(cap, std::sync::atomic::Ordering::Release); }
+        pub fn buffer() -> HostOut { BufQueues::global().acquire(PLANE_OUT_CAP.load(std::sync::atomic::Ordering::Acquire)) }
     }
 }
+
+const PLANE_OUT_MAX: usize = crate::carriers::BODY_MAX + OUT_MAX;
+static PLANE_OUT_CAP: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(PLANE_OUT_MAX);
 
 macro_rules! plane_fwd {
     ($($(#[$m:meta])* fn $f:ident<$o:lifetime>(&self $(, $a:ident: $t:ty)*) -> $r:ty;)*) => {
@@ -854,10 +869,15 @@ pub struct Auth {
     body_max: Option<u64>,
     facts: u64,
     frozen: Box<[Endpoint]>,
+    bound: Option<crate::needs::Bound>,
     responder: Option<u32>,
     carriers: Vec<String>,
     /// Epoch seconds of last `refresh` call (rate-limits `KEYS_STALE` refreshes).
     pub refreshed_at: std::sync::atomic::AtomicU64,
+    /// Epoch seconds when the next scheduled background refresh is due (`0` = not scheduled).
+    pub next_refresh_at: std::sync::atomic::AtomicU64,
+    /// In-flight single-flight `KEYS_STALE` refresh channel shared by concurrent waiters.
+    pub refresh_flight: std::sync::Mutex<Option<tokio::sync::watch::Receiver<Option<bool>>>>,
 }
 
 impl Auth {
@@ -920,8 +940,17 @@ impl Auth {
             .as_ref()
             .is_some_and(|(kind, _)| kinds.iter().any(|g| **g == **kind));
         let (instance, frozen) = image.open::<a::Marker>(name, settings, opening, accept)?;
+        let bound = opening.map(|o| o.bound(name, frozen.clone()).accepting(accept));
         let proxy = a::Proxy::bind(instance)
             .ok_or_else(|| refused(format!("plugin `{}` is not an auth plugin", image.alias)))?;
+        let next_refresh_at = if bound.is_some() && image.masks().0 & a::M_REFRESH != 0 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+                .saturating_add(3600)
+        } else {
+            0
+        };
         Ok(Arc::new(Self {
             proxy,
             issued,
@@ -930,9 +959,12 @@ impl Auth {
             body_max,
             facts: image.masks().1,
             frozen,
+            bound,
             responder,
             carriers: header.map(|c| c.field.to_string()).collect(),
             refreshed_at: std::sync::atomic::AtomicU64::new(0),
+            next_refresh_at: std::sync::atomic::AtomicU64::new(next_refresh_at),
+            refresh_flight: std::sync::Mutex::new(None),
         }))
     }
 
@@ -951,6 +983,8 @@ impl Auth {
         pub fn granted_kind(&self) -> Option<&str> { self.issued.as_ref().filter(|_| self.granted).map(|(kind, _)| &**kind) }
         /// Masks `value` (bound to secret handle `handle`) in everything the instance logs or fails with.
         pub fn masking(&self, handle: u32, value: &[u8]) { self.proxy.instance().scrub.register(handle, &[value]); }
+        /// `refresh` (cold, on KEYS_STALE) using this instance's bound NEED handler (or deny-all `Host` if none).
+        pub async fn refresh_bound(&self, deadline: std::time::Instant) -> Result<Option<u64>, u32> { match &self.bound { Some(b) => self.refresh(b, deadline).await, None => self.refresh(&crate::needs::Host, deadline).await } }
     }
 
     /// `verify` (sync, pure compute) of one request head: `headers` are the head's lines as received. An ISSUED_WANTED
@@ -1113,18 +1147,11 @@ impl Auth {
         Driver::new(needs, caller)
     }
 
-    /// The credential lines of one upstream request (`outbound`, an async chain through the SDK's `Driver`, every NEED
-    /// answered by `needs`, until `deadline`): the plugin's SET_HEADER lines and how long they hold (F_CACHE_S), or the
-    /// refusal's code (its FAIL code; R_DENIED when it names none). `min_valid_s` is core's refresh-ahead margin.
-    pub async fn outbound<N: Needs>(
-        &self,
-        needs: &N,
-        target: (&str, &str),
-        min_valid_s: u32,
-        deadline: std::time::Instant,
-    ) -> Result<acodec::OutboundAnswer, u32> {
-        self.outbound_for(needs, target, (&[], None), min_valid_s, false, deadline)
-            .await
+    impl_one! {
+        /// The credential lines of one upstream request (`outbound`).
+        pub async fn outbound<N: Needs>(&self, needs: &N, target: (&str, &str), min_valid_s: u32, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_for_scoped(needs, target, (&[], None), None, min_valid_s, false, deadline).await }
+        /// Like [`Self::outbound`], forwarding an optional plane-stated `UP_SCOPE`.
+        pub async fn outbound_scoped<N: Needs>(&self, needs: &N, target: (&str, &str), scope: Option<&str>, min_valid_s: u32, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_for_scoped(needs, target, (&[], None), scope, min_valid_s, false, deadline).await }
     }
 
     async fn outbound_raw<N: Needs>(
@@ -1132,7 +1159,7 @@ impl Auth {
         needs: &N,
         (method, url): (&str, &str),
         (lines, body_sha256, caller_grant): (&[Pair<'_>], Option<[u8; 32]>, Option<&[u8]>),
-        (min_valid_s, framed): (u32, bool),
+        (min_valid_s, framed, scope): (u32, bool, Option<&str>),
         deadline: std::time::Instant,
     ) -> Result<acodec::OutboundAnswer, u32> {
         let asked = acodec::UpstreamIn {
@@ -1141,7 +1168,7 @@ impl Auth {
             headers: acodec::Head::Pairs(lines),
             body_sha256,
             caller_cred: &[],
-            scope: None,
+            scope,
             caller_grant,
             min_valid_s,
             framed,
@@ -1176,8 +1203,21 @@ impl Auth {
         framed: bool,
         deadline: std::time::Instant,
     ) -> Result<acodec::OutboundAnswer, u32> {
-        let (head, opts) = ((lines, body_sha256, None), (min_valid_s, framed));
-        self.outbound_raw(needs, target, head, opts, deadline).await
+        self.outbound_for_scoped(
+            needs,
+            target,
+            (lines, body_sha256),
+            None,
+            min_valid_s,
+            framed,
+            deadline,
+        )
+        .await
+    }
+
+    impl_one! {
+        /// Like [`Self::outbound_for`], forwarding an optional plane-stated `UP_SCOPE`.
+        pub async fn outbound_for_scoped<N: Needs>(&self, needs: &N, target: (&str, &str), (lines, body_sha256): (&[Pair<'_>], Option<[u8; 32]>), scope: Option<&str>, min_valid_s: u32, framed: bool, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_raw(needs, target, (lines, body_sha256, None), (min_valid_s, framed, scope), deadline).await }
     }
 
     /// `frame` (auth `M_FRAME`): wrap one message of a held open-body stream under `chain`.
@@ -1214,9 +1254,13 @@ impl Auth {
         min_valid_s: u32,
         deadline: std::time::Instant,
     ) -> Result<acodec::OutboundAnswer, u32> {
-        let opts = (min_valid_s, false);
-        self.outbound_raw(needs, target, (&[], None, Some(grant)), opts, deadline)
+        self.outbound_grant_scoped(needs, target, grant, None, min_valid_s, deadline)
             .await
+    }
+
+    impl_one! {
+        /// Like [`Self::outbound_grant`], forwarding an optional plane-stated `UP_SCOPE`.
+        pub async fn outbound_grant_scoped<N: Needs>(&self, needs: &N, target: (&str, &str), grant: &[u8], scope: Option<&str>, min_valid_s: u32, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_raw(needs, target, (&[], None, Some(grant)), (min_valid_s, false, scope), deadline).await }
     }
 
     /// `login` (`LOGIN_BEGIN` / `LOGIN_COMPLETE`), returning the decoded `LoginRead` or the refusal code.
@@ -1485,19 +1529,21 @@ impl Hook {
 
     impl_one! {
         /// The verdict of an OK answer, after its `METRIC` records reach the instance's sink (a malformed one faults the call). At `POINT_NOTIFY` only the metrics are read.
-        fn decode_outcome(&self, point: u32, answer: &Answer<'_>) -> Result<HookOutcome, String> {
-            let inst = self.proxy.instance();
+        fn decode_outcome(&self, point: u32, answer: &Answer<'_>) -> Result<HookOutcome, String> { Self::decode_outcome_for(&self.proxy, self.metrics.as_deref(), point, answer) }
+        fn decode_outcome_for(proxy: &HookProxy, metrics: Option<&dyn MetricSink>, point: u32, answer: &Answer<'_>) -> Result<HookOutcome, String> {
+            let inst = proxy.instance();
             let scrub_text = |s: &str| scrub::fail_text(&inst.scrub, s).into_owned();
             if answer.status != Status::OK { let msg = answer.fail().map_or_else(|| format!("status {}", answer.status.0), |(_, t)| scrub_text(t)); return Err(format!("hook '{}' failed: {msg}", inst.name)); }
-            let record = || decode_metrics(answer, &mut |seen| if let Some(sink) = &self.metrics { sink.record(seen); }).map_err(|e| format!("hook '{}' malformed metric: {e:?}", inst.name));
+            let record = || decode_metrics(answer, &mut |seen| if let Some(sink) = metrics { sink.record(seen); }).map_err(|e| format!("hook '{}' malformed metric: {e:?}", inst.name));
             if point == h::POINT_NOTIFY { record()?; return Ok(HookOutcome { verb: h::VERB_ABSTAIN, ..HookOutcome::default() }); }
             let (v, _) = hcodec::decode_verdict(answer.records()).map_err(|e| format!("hook '{}' malformed verdict: {e:?}", inst.name))?;
             record()?;
             let reject_status = (v.verb == h::VERB_REJECT).then(|| v.reject_status.filter(|s| (400..=499).contains(s)).unwrap_or(403));
             Ok(HookOutcome { verb: v.verb, reject_status, order: v.order, restrict: v.restrict, message: v.message.map(scrub_text), rewrite: v.rewrite })
         }
+        async fn call_sync_blocking(&self, point: u32, view_bytes: &[u8]) -> Result<HookOutcome, String> { if view_bytes.len() <= 64 * 1024 { return self.call_sync(point, view_bytes); } let Ok(rt) = tokio::runtime::Handle::try_current() else { return self.call_sync(point, view_bytes); }; let (inst, metrics, view) = (Arc::clone(self.proxy.instance()), self.metrics.clone(), view_bytes.to_vec()); rt.spawn_blocking(move || { let proxy = HookProxy::bind(inst).ok_or_else(|| "hook proxy unavailable".to_owned())?; let mut buf = Plane::buffer(); let answer = proxy.on(&mut buf, point, &view).map_err(|e| format!("hook '{}' on() fault: {e:?}", proxy.instance().name))?; Self::decode_outcome_for(&proxy, metrics.as_deref(), point, &answer) }).await.map_err(|e| format!("hook blocking task failed: {e}"))? }
         /// Zero-spawn sync hot-path call (`M_ON`).
-        pub fn call_sync(&self, point: u32, view_bytes: &[u8]) -> Result<HookOutcome, String> { let mut buf = BufQueues::global().acquire(OUT_MAX); let answer = self.proxy.on(&mut buf, point, view_bytes).map_err(|e| format!("hook '{}' on() fault: {e:?}", self.proxy.instance().name))?; self.decode_outcome(point, &answer) }
+        pub fn call_sync(&self, point: u32, view_bytes: &[u8]) -> Result<HookOutcome, String> { let mut buf = Plane::buffer(); let answer = self.proxy.on(&mut buf, point, view_bytes).map_err(|e| format!("hook '{}' on() fault: {e:?}", self.proxy.instance().name))?; self.decode_outcome(point, &answer) }
         /// Calls `M_ON` synchronously when `!is_io`, or `M_ON_IO` asynchronously with `timeout`.
         pub async fn call(&self, point: u32, view_bytes: &[u8], timeout: std::time::Duration) -> Result<HookOutcome, String> { self.call_with_child(point, view_bytes, timeout, None).await }
     }
@@ -1511,11 +1557,11 @@ impl Hook {
         child: Option<Arc<dyn crate::needs::ChildDispatch>>,
     ) -> Result<HookOutcome, String> {
         if !self.meta.is_io {
-            return self.call_sync(point, view_bytes);
+            return self.call_sync_blocking(point, view_bytes).await;
         }
         let inst = self.proxy.instance();
         let caller = root_caller(inst, KindCode::Hook, std::time::Instant::now() + timeout);
-        let mut req = BufQueues::global().acquire(OUT_MAX);
+        let mut req = Plane::buffer();
         req.put_bytes(view_bytes)
             .map_err(|_| format!("hook '{}' view exceeds buffer limit", inst.name))?;
         let needs = crate::needs::WithChild {

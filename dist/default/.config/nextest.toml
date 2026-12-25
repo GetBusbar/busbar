@@ -88,9 +88,12 @@ slow-timeout = { period = "120s", terminate-after = 4 }
 
 # The llm table's parts (550 rows in 24 parts, every row several runs) run two at a time, ahead of the rest: in
 # pipeline 52811 four of them failed to connect to their own nodes at one instant (12:30:12.70) at six wide.
+# priority starts them ahead: nextest otherwise takes root_1 in name order, so they began about 57 s in and ran alone
+# for the last 71 to 86 s (jobs 654407, 657324).
 [[profile.default.overrides]]
 filter = 'binary_id(=busbar-default::root_1) & test(/^e2e_xdialect::e2e_xdialect_llm_part_/)'
 test-group = "xdialect-llm"
+priority = 50
 
 # Every XDIALECT test boots its own node and one far end per upstream dialect and runs its rows at once: all
 # 34 of them side by side took the macOS host past what it answers, and five parts at 12:00:50 failed to connect

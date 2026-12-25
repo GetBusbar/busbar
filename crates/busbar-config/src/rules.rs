@@ -236,6 +236,15 @@ fn acceptances(doc: &Value, out: &mut Vec<String>) {
                 out.push(why);
             }
         }
+        if path == "store"
+            || path.starts_with("secrets.")
+            || path.starts_with("identity-providers.")
+            || path.starts_with("export.")
+        {
+            if let Err(why) = crate::hooks::private_reach(path, block) {
+                out.push(why);
+            }
+        }
     };
     if let Some(store) = doc.get("store") {
         at("store", store, out);

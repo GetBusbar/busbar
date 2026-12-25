@@ -1053,10 +1053,10 @@ opt-level = "z" # cold: boot-time Ed25519 pinned-key validation only (QE-BOOT-KE
 [profile.release.package.serde_path_to_error]
 opt-level = "z" # cold: YAML config unknown-field path tracking at boot/reload only
 
-# Cold AG-UI event/schema types (zero hot data-plane request loops).
-[profile.release.package.agui-sdk]
-opt-level = "z" # cold: AG-UI event/schema serialization types off the hot path
-
 # Cold WebRTC SDP parser combinators (session negotiation only, zero RTP/SCTP media hot path).
 [profile.release.package.combine]
 opt-level = "z" # cold: str0m SDP parser combinators used only during session setup
+
+# Cold CLI entry, boot wiring, and shutdown orchestration (hot data-plane lives in busbar-engine/busbar-host).
+[profile.release.package.busbar]
+opt-level = "z" # cold: CLI/boot/reload wiring only (zero hot data-plane loops)

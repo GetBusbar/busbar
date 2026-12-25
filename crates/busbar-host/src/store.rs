@@ -37,6 +37,8 @@ pub enum Failure {
 const COMMIT_OUT: usize = 1 << 20;
 
 /// Opened store plugin instance.
+const CALLS_MAX: usize = 16;
+
 pub struct Store {
     proxy: s::Proxy,
     info: Info,
@@ -46,6 +48,7 @@ pub struct Store {
     settled_config: Option<Vec<u8>>,
     // `F_BLOCKING_FILE` stores execute on `spawn_blocking` to avoid stalling tokio workers.
     blocking: bool,
+    turns: tokio::sync::Semaphore,
 }
 
 impl std::fmt::Debug for Store {
@@ -158,6 +161,7 @@ impl Store {
             bound,
             settled_config,
             blocking: facts & s::F_BLOCKING_FILE != 0,
+            turns: tokio::sync::Semaphore::new(CALLS_MAX),
         }))
     }
 
@@ -200,6 +204,11 @@ impl Store {
         addresses: &[([u8; 16], &[u8])],
         time: Option<TimeGuard>,
     ) -> Result<ReadOut, Failure> {
+        let _turn = self
+            .turns
+            .acquire()
+            .await
+            .map_err(|_| Failure::Unknown("the store is closed".to_owned()))?;
         let dataset = self.info.dataset;
         let req = Self::request(self.max_out, |w| {
             codec::encode_read(w, dataset, time, addresses.iter().map(|(n, k)| (*n, *k)))
@@ -210,13 +219,18 @@ impl Store {
 
     impl_one! {
         /// Ordered range scan over a namespace.
-        pub async fn scan(&self, request: &ScanRequest<'_>) -> Result<ScanOut, Failure> { let req = Self::request(self.max_out, |w| codec::encode_scan(w, request))?; let owned = store_call!(self, scan, req); codec::decode_scan(&owned.answer(), request).map_err(|_| Failure::Corrupt) }
+        pub async fn scan(&self, request: &ScanRequest<'_>) -> Result<ScanOut, Failure> { let _turn = self.turns.acquire().await.map_err(|_| Failure::Unknown("the store is closed".to_owned()))?; let req = Self::request(self.max_out, |w| codec::encode_scan(w, request))?; let owned = store_call!(self, scan, req); codec::decode_scan(&owned.answer(), request).map_err(|_| Failure::Corrupt) }
         /// Atomic conditional commit of `predicates` and `mutations`.
-        pub async fn commit(&self, head: &CandidateHead, predicates: &[Condition<'_>], mutations: &[Mutation<'_>]) -> Result<Verdict, Failure> { let req = Self::request(self.commit_out, |w| codec::encode_candidate(w, head, std::iter::empty(), predicates.iter().copied(), mutations.iter().copied(), &[]))?; let owned = store_call!(self, commit, req); codec::decode_commit_verdict(&owned.answer()).map_err(|_| Failure::Corrupt) }
+        pub async fn commit(&self, head: &CandidateHead, predicates: &[Condition<'_>], mutations: &[Mutation<'_>]) -> Result<Verdict, Failure> { let _turn = self.turns.acquire().await.map_err(|_| Failure::Unknown("the store is closed".to_owned()))?; let req = Self::request(self.commit_out, |w| codec::encode_candidate(w, head, std::iter::empty(), predicates.iter().copied(), mutations.iter().copied(), &[]))?; let owned = store_call!(self, commit, req); codec::decode_commit_verdict(&owned.answer()).map_err(|_| Failure::Corrupt) }
     }
 
     /// Reads the store's authoritative UTC clock.
     pub async fn clock(&self) -> Result<Observed, Failure> {
+        let _turn = self
+            .turns
+            .acquire()
+            .await
+            .map_err(|_| Failure::Unknown("the store is closed".to_owned()))?;
         let dataset = self.info.dataset;
         let mut req = BufQueues::global().acquire(self.max_out);
         codec::encode_dataset(&mut req, &dataset)

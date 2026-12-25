@@ -363,6 +363,10 @@ opt-level = "z" # cold: boot-time Ed25519 pinned-key validation only (QE-BOOT-KE
 [profile.release.package.serde_path_to_error]
 opt-level = "z" # cold: YAML config unknown-field path tracking at boot/reload only
 
+# Cold CLI entry, boot wiring, and shutdown orchestration (hot data-plane lives in busbar-engine/busbar-host).
+[profile.release.package.busbar]
+opt-level = "z" # cold: CLI/boot/reload wiring only (zero hot data-plane loops)
+
 # Test builds run third-party code as the shipped build compiles it: optimised. Unoptimised, a SIMD
 # search (memchr under sseer and SseFrames) keeps each 32-byte vector it loads in a stack slot, so
 # a secret it searched stays in dead stack after every owner wiped its heap copy, which the Q24

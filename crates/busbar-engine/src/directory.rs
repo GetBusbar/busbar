@@ -22,6 +22,8 @@ use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer as _};
 use crate::store::{CoreStore, Op, Outcome, Scope, StoreError};
 
 const DIR_SCHEMA: &str = "busbar.dir.v1";
+const HOLDS_INSTANCE: &str = "busbar.holds.v1";
+const HOLDS_SCHEMA: &str = "busbar.holds.v1";
 const MAX_ATTEMPTS: usize = 4;
 const DEFAULT_MAX_SUBJECTS: u64 = 100_000;
 const DEFAULT_MAX_GROUPS: u64 = 10_000;
@@ -92,7 +94,12 @@ impl_one! {
     fn count_key(kind: u32) -> [u8; 2] { [b'C', u8::try_from(kind).unwrap_or(0)] }
     fn active_key() -> [u8; 1] { *b"A" }
     fn gone_key(id: &[u8]) -> Vec<u8> { [b"D".as_slice(), id].concat() }
+    fn holds_scope() -> Result<Scope, NeedErr> { Scope::host_private(HOLDS_INSTANCE).map_err(|_| NeedErr::Invalid) }
+    fn hold_key(instance: &str, id: &str) -> Vec<u8> { format!("{instance}\0{id}").into_bytes() }
+    fn push_hold<'a>(ops: &mut Vec<Op<'a>>, hs: Option<&'a Scope>, hk: Option<&'a [u8]>, active: bool) { if let (Some(scope), Some(key)) = (hs, hk) { ops.push(if active { Op::Delete { scope, schema: HOLDS_SCHEMA, key } } else { Op::Put { scope, schema: HOLDS_SCHEMA, key, value: b"1" } }); } }
     fn read_u64(raw: Option<&[u8]>) -> u64 { raw.and_then(|b| b.get(..8)).and_then(|b| <[u8; 8]>::try_from(b).ok()).map_or(0, u64::from_be_bytes) }
+    /// Hydrates persisted subject hold tombstones from `store` on boot.
+    pub fn hydrate_holds(store: &Arc<CoreStore>) -> Result<HashSet<Box<str>>, String> { crate::store::host_scan_fold_sync(store, HOLDS_INSTANCE, HOLDS_SCHEMA, HashSet::new(), |set, key, _| { if let Ok(entry) = std::str::from_utf8(key) { set.insert(entry.into()); } Ok(()) }) }
 }
 
 struct Entry {
@@ -329,6 +336,9 @@ impl EngineDirectory {
         let ckey = count_key(kind);
         let akey = active_key();
         let want_active = kind == dir::SUBJECT && state == dir::STATE_ACTIVE;
+        let hold_on_create = kind == dir::SUBJECT && state == dir::STATE_INACTIVE;
+        let hscope = hold_on_create.then(holds_scope).transpose()?;
+        let hkey = hold_on_create.then(|| hold_key(instance, &id));
         for _ in 0..MAX_ATTEMPTS {
             let mut rkeys: Vec<&[u8]> = Vec::with_capacity(2 + ikeys.len());
             rkeys.push(&ckey);
@@ -369,6 +379,7 @@ impl EngineDirectory {
                 ops.push(op_cond(scope, &akey, cur_active_raw.as_deref()));
                 ops.push(op_write(scope, &akey, Some(&next_active)));
             }
+            push_hold(&mut ops, hscope.as_ref(), hkey.as_deref(), false);
             if self.store.commit(&ops).await.map_err(map_store_err)? == Outcome::Applied {
                 if kind == dir::SUBJECT && state == dir::STATE_INACTIVE {
                     self.holds.hold(instance, &id);
@@ -406,6 +417,8 @@ impl EngineDirectory {
         let akey = active_key();
         let want_state = kind == dir::SUBJECT && (apply & dir::APPLY_STATE != 0);
         let want_guard = want_state && policy.guard_max_deprovisions != 0;
+        let hscope = (kind == dir::SUBJECT).then(holds_scope).transpose()?;
+        let hkey = (kind == dir::SUBJECT).then(|| hold_key(instance, id));
         for _ in 0..MAX_ATTEMPTS {
             let mut rkeys: Vec<&[u8]> = vec![&ekey];
             if want_state {
@@ -512,6 +525,14 @@ impl EngineDirectory {
                 ops.push(op_write(scope, &akey, Some(&next_active)));
             }
             push_guard(&mut ops, scope, guard.as_ref());
+            if next_state == dir::STATE_INACTIVE || next_state == dir::STATE_ACTIVE {
+                push_hold(
+                    &mut ops,
+                    hscope.as_ref(),
+                    hkey.as_deref(),
+                    next_state == dir::STATE_ACTIVE,
+                );
+            }
             let _turn = self.turn(kind).await;
             if self.store.commit(&ops).await.map_err(map_store_err)? == Outcome::Applied {
                 if kind == dir::SUBJECT {
@@ -541,6 +562,8 @@ impl EngineDirectory {
         let (akey, dkey) = (active_key(), gone_key(id.as_bytes()));
         let want_subject = kind == dir::SUBJECT;
         let want_guard = want_subject && policy.guard_max_deprovisions != 0;
+        let hscope = want_subject.then(holds_scope).transpose()?;
+        let hkey = want_subject.then(|| hold_key(instance, id));
         for _ in 0..MAX_ATTEMPTS {
             let mut rkeys: Vec<&[u8]> = vec![&ekey, &ckey];
             if want_subject {
@@ -610,6 +633,7 @@ impl EngineDirectory {
                 }
             }
             push_guard(&mut ops, scope, guard.as_ref());
+            push_hold(&mut ops, hscope.as_ref(), hkey.as_deref(), false);
             let _turn = self.turn(kind).await;
             if self.store.commit(&ops).await.map_err(map_store_err)? == Outcome::Applied {
                 if kind == dir::SUBJECT {

@@ -84,6 +84,9 @@ pub fn main(linked: &[Linked], build: Build, args: &[String]) -> ExitCode {
 }
 
 #[cfg(test)]
+mod fips_default_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

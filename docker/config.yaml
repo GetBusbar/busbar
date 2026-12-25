@@ -48,7 +48,8 @@ pools:
     claude:
       provider: anthropic
       upstream_model: claude-sonnet-4-6               # the provider's model ID (it defaults to the name, `claude`)
-  fast:
+  # The pool name the 1.5.5 image served: clients call it by this.
+  default:
     members:
       - model: claude
 

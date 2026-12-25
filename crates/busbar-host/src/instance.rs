@@ -32,6 +32,7 @@ use crate::image::{Image, HOST, OUT_MAX, PLUGIN_REFUSED, STORE_OUT_MAX};
 use crate::needs::{Bound, Host, Opening};
 
 const OPEN_DEADLINE: Duration = Duration::from_secs(30);
+const STORE_OPEN_DEADLINE: Duration = Duration::from_secs(4 * 3600);
 
 const EPOCH: u32 = 1;
 
@@ -418,6 +419,7 @@ impl Image {
         instance_id: u64,
         migration: Option<Arc<StoreMigrationAdmission>>,
     ) -> Result<Finished<K>, String> {
+        let store_open = K::CODE == KindCode::Store && !check;
         let caller = Caller {
             plugin: &self.name,
             kind: K::CODE,
@@ -425,7 +427,12 @@ impl Image {
             instance: instance_id,
             slot: slot_of(instance_id),
             chain: 0,
-            deadline: Instant::now() + OPEN_DEADLINE,
+            deadline: Instant::now()
+                + if store_open {
+                    STORE_OPEN_DEADLINE
+                } else {
+                    OPEN_DEADLINE
+                },
             stack: CallStack::default(),
             out_of_process: false,
             mono_ns: 0,
@@ -438,14 +445,20 @@ impl Image {
         let mut driver = Driver::new(needs, caller).for_open();
         if check {
             driver = driver.with_row(NeedRow::EMPTY);
-        } else if K::CODE == KindCode::Store {
+        } else if store_open {
+            driver = driver.with_max_steps(u32::MAX);
             if let Some(admission) = migration {
                 driver = driver.with_store_migration(admission);
             }
         }
+        let max_out = if store_open {
+            out_bound(K::CODE, self.describe_cached().unwrap_or(&[]))
+        } else {
+            OUT_MAX
+        };
         let asked = AtomicBool::new(false);
         let asked_at = &asked;
-        let run = driver.run::<K, _>(ENTRY_OPEN, OUT_MAX, req, move |req, lease| {
+        let run = driver.run::<K, _>(ENTRY_OPEN, max_out, req, move |req, lease| {
             if !check {
                 return admitted
                     .open::<K>(&HOST, req.bytes().to_vec(), 0, lease)

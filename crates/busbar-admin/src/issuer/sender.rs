@@ -33,6 +33,8 @@ const UNVERIFIABLE: &[u8] = br#"Bearer error="invalid_token", error_description=
 busbar_engine::impl_one! {
     /// Any `cnf.jkt` on the unverified payload marks a bearer token as DPoP-bound so malformed jkts still fail closed.
     fn bound(token: &str) -> bool { CompactJws::parse(token.trim()).is_ok_and(|jws| jws.payload.get("cnf").is_some_and(|cnf| cnf.get("jkt").is_some())) }
+    /// Whether `head` carries no DPoP presentation and no DPoP-bound Bearer token (`Ok(None)` from `read`).
+    pub(super) fn is_unbound(head: Records<'_>) -> bool { matches!(read(head), Ok(None)) }
 }
 
 /// Inspects `authorization`, `dpop`, and declared credential carriers: `Ok(None)` if unbound,
@@ -148,7 +150,12 @@ impl SenderConstraint for Issuer {
 #[derive(Debug)]
 struct Dormant;
 
-impl Door for Dormant {}
+impl Door for Dormant {
+    busbar_engine::impl_one! {
+        fn claims(&self, _path: &str) -> bool { false }
+        fn unbound(&self, head: Records<'_>) -> bool { is_unbound(head) }
+    }
+}
 
 impl SenderConstraint for Dormant {
     fn constraint<'a>(&'a self, _: &'a str, _: &'a str, head: Records<'a>) -> Reading<'a> {

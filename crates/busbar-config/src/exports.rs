@@ -28,6 +28,7 @@ pub struct ExportConfig {
     pub settings_json: String,
     pub accept: u8,
     pub streams: Vec<u32>,
+    pub fields: Option<Vec<String>>,
     pub destinations: Vec<ExportDest>,
     pub skip_reason: Option<String>,
 }
@@ -164,6 +165,7 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) {
                 }
             }
         }
+        judge_fields(name, def, refusals);
         if let Some(accepted) = def.get("uninstalled") {
             let at = format!("export.{name}.uninstalled");
             refusals.extend(reason_at(accepted, &at).err().map(refuse));
@@ -178,6 +180,10 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) {
     }
 }
 
+impl_one! {
+    fn judge_fields(name: &str, def: &Value, refusals: &mut Vec<String>) { let refuse = |d: String| Refusal::new(EXPORT_INVALID, d).to_string(); let Some(raw) = def.get("fields").filter(|v| !v.is_null()) else { return; }; let Some(items) = raw.as_sequence() else { refusals.push(refuse(format!("export.{name}.fields: must be a list of strings"))); return; }; let mut seen = Vec::new(); for item in items { match item.as_str().map(str::trim).filter(|s| !s.is_empty()) { None => refusals.push(refuse(format!("export.{name}.fields: entries must be non-empty strings"))), Some(f) if seen.contains(&f) => refusals.push(refuse(format!("export.{name}.fields: duplicate item `{f}`"))), Some(f) => seen.push(f) } } }
+}
+
 impl Settled {
     impl_one! {
         /// One line per instance skipped under its `uninstalled` acceptance: no plugin `installed` answers to its module.
@@ -185,38 +191,8 @@ impl Settled {
             let skipped = |e: ExportConfig| { let reason = e.skip_reason.filter(|_| !installed(&e.module))?; let (name, module) = (e.name, e.module); Some(format!("export.{name}: no installed export plugin answers to `{module}`, so the instance is skipped and exports nothing (export.{name}.uninstalled accepts it: {reason}). Install the export plugin that answers to `{module}` (its identity or a former name), then remove the acceptance")) };
             self.exports().into_iter().filter_map(skipped).collect()
         }
-    }
-
-    /// Configured `export.<name>` instances, in document order.
-    pub fn exports(&self) -> Vec<ExportConfig> {
-        self.named("export", |name, def| {
-            let module = def.str_of("module").map_or(name, str::trim).to_owned();
-            let skip_reason = def
-                .get("uninstalled")
-                .filter(|u| u.str_of("accept") == Some("skip"))
-                .and_then(|u| u.get("reason")?.as_str())
-                .map(|r| r.trim().to_owned());
-            let settings_json = settings_of(def);
-            let mut streams = Vec::new();
-            let ids = def.seq_of("streams").into_iter().flatten();
-            for id in ids.filter_map(|i| stream_id(i.as_str()?)) {
-                if !streams.contains(&id) {
-                    streams.push(id);
-                }
-            }
-            let dests = effective_dests(def.get("settings")).into_iter();
-            let destinations = dests.filter_map(parse_dest).collect();
-            let accept = self.accept(&["export", name]);
-            Some(ExportConfig {
-                name: name.to_owned(),
-                module,
-                settings_json,
-                accept,
-                streams,
-                destinations,
-                skip_reason,
-            })
-        })
+        /// Configured `export.<name>` instances, in document order.
+        pub fn exports(&self) -> Vec<ExportConfig> { self.named("export", |name, def| { let module = def.str_of("module").map_or(name, str::trim).to_owned(); let skip_reason = def.get("uninstalled").filter(|u| u.str_of("accept") == Some("skip")).and_then(|u| u.get("reason")?.as_str()).map(|r| r.trim().to_owned()); let settings_json = settings_of(def); let mut streams = Vec::new(); for id in def.seq_of("streams").into_iter().flatten().filter_map(|i| stream_id(i.as_str()?)) { if !streams.contains(&id) { streams.push(id); } } let fields = def.seq_of("fields").map(|items| items.iter().filter_map(|i| i.as_str().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())).collect()); let destinations = effective_dests(def.get("settings")).into_iter().filter_map(parse_dest).collect(); Some(ExportConfig { name: name.to_owned(), module, settings_json, accept: self.accept(&["export", name]), streams, fields, destinations, skip_reason }) }) }
     }
 
     /// Configured `audit.to` exporter instance name, when present.

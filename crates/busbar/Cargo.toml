@@ -29,6 +29,10 @@ busbar-crypto = { path = "../busbar-crypto", default-features = false }
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = { workspace = true }
 
+[dev-dependencies]
+# The `FipsBackend` test seam (fips_default_tests.rs).
+busbar-artifact-verifier = { path = "../busbar-artifact-verifier", features = ["test-support"] }
+
 [features]
 default = ["dtls"]
 dtls = ["busbar-engine/dtls", "busbar-crypto/dtls"]

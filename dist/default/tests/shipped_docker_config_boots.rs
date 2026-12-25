@@ -226,3 +226,26 @@ fn shipped_docker_config_omitted_admin_auth_authenticates_and_serves_builtin_met
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A container started with no mounted config runs the image's own file, so its pool name is an address clients
+/// already hold: 1.5.5's image served its one model as the pool `default`, and the image that replaces it must too.
+#[test]
+fn the_image_default_keeps_the_pool_name_the_1_5_5_image_served() {
+    let shipped_1_5_5 = include_str!("../../../ci/upgrade-corpus/1.5.5/docker_default/config.yaml");
+    let pools = |text: &str| -> Vec<String> {
+        text.lines()
+            .skip_while(|line| *line != "pools:")
+            .skip(1)
+            .take_while(|line| line.starts_with(' ') || line.is_empty())
+            .filter_map(|line| line.strip_prefix("  ")?.strip_suffix(':'))
+            .filter(|name| !name.starts_with([' ', '#']) && *name != "models")
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(pools(shipped_1_5_5), ["default"], "the 1.5.5 image's pools");
+    assert_eq!(
+        pools(SHIPPED),
+        pools(shipped_1_5_5),
+        "a client calling the 1.5.5 image's pool gets model_not_found from this one"
+    );
+}

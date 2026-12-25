@@ -27,6 +27,7 @@ use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 const BOOT_FATAL: u16 = 9007;
 const DEFAULT_TTL_SECS: u64 = 300;
+const MAX_CACHE_ENTRIES: usize = 1024;
 
 /// Rewritten config JSON, held secret slots, and bound trust-anchor handles for one plugin instance.
 pub type BoundConfig = (String, Vec<SecureVec>, HashMap<u32, tls::Trust>);
@@ -156,9 +157,9 @@ impl SecretCustody {
                 ));
             }
             Some(Key::File(path))
-                if !std::fs::read(&path)
+                if !busbar_config::read_secret_bytes(&path)
                     .map(SecureVec::from)
-                    .is_ok_and(|key| !key.as_slice().trim_ascii().is_empty()) =>
+                    .is_some_and(|key| !key.as_slice().trim_ascii().is_empty()) =>
             {
                 refusals.push(format!(
                     "auth.signing_key: cannot read signing key file '{}'",
@@ -214,11 +215,14 @@ impl SecretCustody {
                     spec.name, spec.module
                 )));
             };
+            let held = opening
+                .clone()
+                .reaching(settled.private_reach(&["secrets", &spec.name]));
             let opened = Arc::new(Secret::open(
                 img,
                 &spec.name,
                 spec.settings_json.as_bytes(),
-                opening,
+                &held,
                 Accept(spec.accept),
             )?);
             let ttl = Duration::from_secs(spec.cache_ttl_s.max(1));
@@ -301,12 +305,24 @@ impl SecretCustody {
                 .lease_s
                 .filter(|s| *s > 0)
                 .map_or(base_ttl, |s| Duration::from_secs(s).min(base_ttl));
-            if let Some(expires_at) = Instant::now().checked_add(ttl) {
+            let now = Instant::now();
+            if let Some(expires_at) = now.checked_add(ttl) {
                 let entry = CachedSecret {
                     value: resolved.value.clone(),
                     expires_at,
                 };
-                crate::lock_of(&self.cache).insert(cache_key, entry);
+                let mut guard = crate::lock_of(&self.cache);
+                guard.retain(|_, v| now < v.expires_at);
+                if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&cache_key) {
+                    if let Some(evict) = guard
+                        .iter()
+                        .min_by_key(|(_, v)| v.expires_at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        guard.remove(&evict);
+                    }
+                }
+                guard.insert(cache_key, entry);
             }
         }
         Ok(resolved.value)
@@ -417,7 +433,7 @@ impl SecretCustody {
             Key::Env(var) => std::env::var(var)
                 .ok()
                 .map(|s| SecureVec::from(s.into_bytes())),
-            Key::File(path) => std::fs::read(path).ok().map(SecureVec::from),
+            Key::File(path) => busbar_config::read_secret_bytes(path).map(SecureVec::from),
             Key::Text(s) => Some(SecureVec::from(s.as_bytes())),
             Key::Module { .. } | Key::None => None,
         }

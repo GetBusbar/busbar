@@ -101,6 +101,17 @@ pub struct Rewrites {
     pub ran: Vec<String>,
     /// `None` until a hook changed it.
     pub doc: Option<Vec<u8>>,
+    /// Tag restrictions accumulated from `restrict` gates, enforced across all fallback sets in the walk.
+    pub restrict_tags: Vec<Vec<String>>,
+}
+
+impl Rewrites {
+    /// Returns whether a member carrying `tags` satisfies every active `restrict` gate in this walk.
+    pub fn admits_tags(&self, tags: &[String]) -> bool {
+        self.restrict_tags
+            .iter()
+            .all(|req_any| tags.iter().any(|t| req_any.iter().any(|r| r == t)))
+    }
 }
 
 /// Owned projection fact emitted by a plane under `RQ_PROJECT`.
@@ -464,15 +475,38 @@ impl HookRuntime {
         pub(crate) fn unrewritable(&self, (attached, group): (&[&str], Option<&str>)) -> Result<(), HookReject> { let required = self.route_gates.iter().find(|b| in_scope(b, attached, group) && b.on_error == HookOnError::FailClosed && b.grant == HookGrant::Rw && (b.hook.meta().points & (1 << h::POINT_REWRITE) != 0)); required.map_or(Ok(()), |b| Err(reject(Some(&b.name), 503, "plane does not support required request rewrite"))) }
         #[must_use]
         pub fn max_output_overlap(&self, attached: &[&str]) -> usize { self.output_gates.iter().filter(|b| is_active(b, attached)).map(|h| h.output_overlap_bytes).max().unwrap_or(0) }
+        #[must_use]
+        pub fn output_tail_cap(&self, attached: &[&str]) -> usize { self.output_gates.iter().chain(&self.output_taps).filter(|b| is_active(b, attached)).map(|h| h.output_overlap_bytes).max().unwrap_or(0) }
     }
 
     /// Asks the walk's strategy hook and its attached `POINT_ROUTE` gates, in priority order: a refusal ends it, a
     /// restriction narrows `eligible` and an order ranks it. A gate that fails comes to what [`Self::fault`] says.
     pub async fn rank_route(
         &self,
+        scope: (Option<&str>, &[&str]),
+        rv: &RouteView<'_>,
+        eligible: &mut Vec<usize>,
+    ) -> Result<(), HookReject> {
+        self.rank_route_with(scope, rv, eligible, None).await
+    }
+
+    pub(crate) async fn rank_route_restricted(
+        &self,
+        scope: (Option<&str>, &[&str]),
+        rv: &RouteView<'_>,
+        eligible: &mut Vec<usize>,
+        restrict_out: &mut Vec<Vec<String>>,
+    ) -> Result<(), HookReject> {
+        self.rank_route_with(scope, rv, eligible, Some(restrict_out))
+            .await
+    }
+
+    async fn rank_route_with(
+        &self,
         (strategy, attached): (Option<&str>, &[&str]),
         rv: &RouteView<'_>,
         eligible: &mut Vec<usize>,
+        mut restrict_out: Option<&mut Vec<Vec<String>>>,
     ) -> Result<(), HookReject> {
         let orig = eligible.clone();
         let word = strategy.or_else(|| {
@@ -527,7 +561,14 @@ impl HookRuntime {
                     None => Err("its view could not be encoded".to_owned()),
                 };
                 match called {
-                    Ok(out) => apply_route_outcome(bound, &out, rv, &orig, eligible)?,
+                    Ok(out) => apply_route_outcome(
+                        bound,
+                        &out,
+                        rv,
+                        &orig,
+                        eligible,
+                        restrict_out.as_deref_mut(),
+                    )?,
                     Err(why) => {
                         next = self.fault(bound, &why)?;
                         if next.is_none() && bound.on_error == HookOnError::First {
@@ -608,14 +649,18 @@ impl_one! {
     }
     /// Applies the answer `out` of `bound` to the candidates `eligible` holds (`orig` as the gate was shown them). A restriction
     /// names tags, never members: one named like a tag it does not carry stays out.
-    fn apply_route_outcome(bound: &BoundHook, out: &busbar_host::kinds::HookOutcome, rv: &RouteView<'_>, orig: &[usize], eligible: &mut Vec<usize>) -> Result<(), HookReject> {
+    fn apply_route_outcome(bound: &BoundHook, out: &busbar_host::kinds::HookOutcome, rv: &RouteView<'_>, orig: &[usize], eligible: &mut Vec<usize>, restrict_out: Option<&mut Vec<Vec<String>>>) -> Result<(), HookReject> {
         match out.verb {
             h::VERB_PREFER | h::VERB_PRIORITIZE => apply_order(eligible, orig, &out.order),
             h::VERB_RESTRICT => {
                 let candidate = |at: &usize| { let shown = orig.iter().position(|o| o == at); rv.candidates.iter().find(|c| usize::try_from(c.rec.index).ok() == shown) };
                 let tagged = |at: &usize| candidate(at).is_some_and(|c| c.tags.iter().any(|tag| out.restrict.iter().any(|r| r.as_ref() == *tag)));
                 let kept: Vec<usize> = eligible.iter().copied().filter(tagged).collect();
-                if !kept.is_empty() || !bound.keep_on_empty { *eligible = kept; }
+                if kept.is_empty() && !bound.keep_on_empty { return Err(reject(Some(&bound.name), 503, "route restriction left no eligible member")); }
+                if !kept.is_empty() {
+                    if let Some(tags) = restrict_out { tags.push(out.restrict.iter().map(|r| r.to_string()).collect()); }
+                    *eligible = kept;
+                }
             }
             h::VERB_REJECT => return Err(verb_reject(bound, out)),
             _ => {}
@@ -639,9 +684,11 @@ impl HookRuntime {
             }
         }
         /// Runs inline `STAGE_SEND` gates (fail-closed; `GRANT_RO` refuses rewrites) and send taps; returns whether `body` changed.
-        pub async fn gate_send(&self, (attached, group): (&[&str], Option<&str>), (method, path, wire_format): (&str, &str, &str), body: &mut Vec<u8>, resend: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
+        pub async fn gate_send(&self, scope: (&[&str], Option<&str>), line: (&str, &str, &str), body: &mut Vec<u8>, resend: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> { self.gate_send_ct(scope, line, "", body, resend, meta).await }
+        /// Like [`Self::gate_send`], stating the request's actual `content_type` when present.
+        pub async fn gate_send_ct(&self, (attached, group): (&[&str], Option<&str>), (method, path, wire_format): (&str, &str, &str), content_type: &str, body: &mut Vec<u8>, resend: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
             let (mut rewritten, fields) = (false, meta_fields(meta));
-            let mime = content_mime(wire_format, "", meta.message_kind == Some(h::MESSAGE_BINARY));
+            let mime = content_mime(wire_format, content_type, meta.message_kind == Some(h::MESSAGE_BINARY));
             for first in self.send_gates.iter().filter(|b| in_scope(b, attached, group)) {
                 let mut next = Some(first);
                 while let Some(bound) = next.take() {
@@ -835,7 +882,7 @@ impl HookChildRunner {
                 let field = format!("allowed_{}", grant.plane);
                 let grants = crate::grants::Grants::stated([(field.as_str(), vec![grant.target_binding.clone()])]);
                 let cap = ChildCap { nanos: spend, over: std::cell::Cell::new(false) };
-                let meter = crate::exchange::Meter { ledger: &ledger, key: key.as_deref(), group: group.as_deref(), keys: None, held: None, operator: false, route_headers: false, minted_via: None, ticket_record: &[], node: None, principal: principal.as_ref(), line: None, head_timeout, cap: Some(&cap) };
+                let meter = crate::exchange::Meter { ledger: &ledger, key: key.as_deref(), group: group.as_deref(), keys: None, held: None, operator: false, route_headers: false, minted_via: None, ticket_record: &[], ticketed: false, node: None, principal: principal.as_ref(), line: None, head_timeout, cap: Some(&cap) };
                 let mut out = ChildCapture { status: 0, body: Vec::new(), limit: grant.max_output_bytes, over: false, gone: Arc::clone(&gone) };
                 let caller = (&grants, subject.as_deref(), &[][..]);
                 let mut run = Box::pin(crate::exchange::run(serving, route, &req, child_id, caller, meter, &mut out));

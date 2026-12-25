@@ -257,3 +257,51 @@ fn intake_bytes_follow_partial_drains_and_later_arrivals() {
     assert_eq!(ledger.intake_len.load(Ordering::Acquire), 0);
     assert_eq!(ledger.state().seq, total as u64 + 1);
 }
+
+#[test]
+fn p0_6_omitted_usage_class_does_not_block_budget_admission_or_live_session() {
+    let sheet = RateCard {
+        lanes: vec![(
+            "m".to_owned(),
+            vec![
+                ("input".to_owned(), 2_000_000),
+                ("output".to_owned(), 8_000_000),
+            ],
+        )],
+        fee_minor: 0,
+        session_fee_minor: 0,
+        invalid_fees: false,
+    };
+    let group = Group {
+        name: "g".into(),
+        parent: None,
+        limits: vec![Limit::new(Metric::Budget, 500, Some(Per::Day))],
+    };
+    let ledger = Ledger::new(vec![("llm".into(), sheet)], vec![group]);
+    let now = now_ms();
+    let unit = Unit {
+        arrived_ms: now,
+        instance: "llm".into(),
+        member: Some("m".into()),
+        group: Some("g".into()),
+        money: true,
+        status: 200,
+        classes: vec![
+            ("input".into(), 100 * MICROS as u64),
+            ("tool_use_prompt_tokens".into(), 50 * MICROS as u64),
+        ],
+        ..Unit::default()
+    };
+    assert!(
+        !ledger.budget_dried(Some("g"), &unit),
+        "omitted usage class must not prematurely dry a live session"
+    );
+    ledger.seal(unit);
+    ledger.flush_intake();
+    let admitted = ledger.admit(Some("g"), true);
+    assert!(
+        admitted.is_ok(),
+        "omitted usage class in settled spend must not block budget admission: {:?}",
+        admitted.err()
+    );
+}

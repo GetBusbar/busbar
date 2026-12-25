@@ -51,7 +51,8 @@ impl std::fmt::Debug for Key {
 }
 
 pub(crate) const SECRET_FILE_MAX: u64 = 16 * 1024 * 1024;
-pub(crate) fn read_secret_file(path: &Path) -> Option<String> {
+/// Safely reads a regular secret file up to [`SECRET_FILE_MAX`] bytes without blocking on FIFOs or unbounded devices.
+pub fn read_secret_bytes(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
@@ -76,7 +77,11 @@ pub(crate) fn read_secret_file(path: &Path) -> Option<String> {
     }
     let mut buf = Vec::new();
     f.take(SECRET_FILE_MAX + 1).read_to_end(&mut buf).ok()?;
-    (buf.len() as u64 <= SECRET_FILE_MAX).then(|| String::from_utf8(buf).ok())?
+    (buf.len() as u64 <= SECRET_FILE_MAX).then_some(buf)
+}
+
+pub(crate) fn read_secret_file(path: &Path) -> Option<String> {
+    String::from_utf8(read_secret_bytes(path)?).ok()
 }
 
 impl Key {
@@ -346,16 +351,11 @@ impl Settled {
         (!delay.is_zero()).then_some(delay)
     }
 
-    /// The transport acceptance (`insecure_transport.accept`) the block at `path` states, as the transport judge
-    /// reads it (1 plaintext, 2 unverified TLS); 0 when it states none.
-    pub fn accept(&self, path: &[&str]) -> u8 {
-        let doc = self.document();
-        let block = path.iter().try_fold(&*doc, |node, key| node.get(*key));
-        block
-            .and_then(|block| block.get("insecure_transport"))
-            .filter(|value| !value.is_null())
-            .and_then(|value| crate::rules::acceptance_at("", value).ok())
-            .unwrap_or(0)
+    impl_one! {
+        /// The transport acceptance (`insecure_transport.accept`) the block at `path` states, as the transport judge reads it (1 plaintext, 2 unverified TLS); 0 when it states none.
+        pub fn accept(&self, path: &[&str]) -> u8 { let doc = self.document(); path.iter().try_fold(&*doc, |node, key| node.get(*key)).and_then(|block| block.get("insecure_transport")).filter(|value| !value.is_null()).and_then(|value| crate::rules::acceptance_at("", value).ok()).unwrap_or(0) }
+        /// Operator `private_reach` consent entries on the block at `path`.
+        pub fn private_reach(&self, path: &[&str]) -> Vec<ReachOrigin> { let doc = self.document(); path.iter().try_fold(&*doc, |n, k| n.get(*k)).and_then(|b| crate::hooks::private_reach("", b).ok()).unwrap_or_default() }
     }
 
     /// The `store:` section: its module word (`memory` when the section or its `module` is absent) and its `settings`

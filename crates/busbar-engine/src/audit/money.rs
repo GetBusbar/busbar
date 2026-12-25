@@ -408,15 +408,22 @@ async fn scan(
     namespace: [u8; 16],
     prefix: &[u8],
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
-    let page = store
-        .scan_all_raw(namespace, prefix)
-        .await
-        .map_err(store_error)?;
-    Ok(page
-        .rows
-        .into_iter()
-        .map(|(key, value)| (key, value.as_slice().to_vec()))
-        .collect())
+    let (mut rows, mut after) = (Vec::new(), None::<Vec<u8>>);
+    loop {
+        let page = store
+            .scan_raw(namespace, prefix, after.as_deref())
+            .await
+            .map_err(store_error)?;
+        rows.extend(
+            page.rows
+                .into_iter()
+                .map(|(key, value)| (key, value.as_slice().to_vec())),
+        );
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return Ok(rows),
+        }
+    }
 }
 
 // Read-only legacy shared rows (`busbar.meter.v1`, `busbar.usage.v1`) folded as the base under per-node rows.
@@ -925,6 +932,7 @@ impl<'s> Writer<'s> {
         for (row, val) in missing.into_iter().zip(found) {
             if let Some(bytes) = val {
                 let total = decode_total(row.counter(), bytes.as_slice()).ok_or(())?;
+                self.indexed.insert(row.family());
                 self.own.insert(row, total);
             }
         }

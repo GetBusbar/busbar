@@ -71,6 +71,14 @@ pub struct Signer {
     cursor_keys: Vec<[u8; 32]>,
 }
 
+impl Drop for Signer {
+    fn drop(&mut self) {
+        for key in &mut self.cursor_keys {
+            wipe(key);
+        }
+    }
+}
+
 impl std::fmt::Debug for Signer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Signer(<redacted>)")
@@ -79,7 +87,7 @@ impl std::fmt::Debug for Signer {
 
 impl_one! {
     fn seed(label: &[u8], secret: &[u8; 32]) -> [u8; 32] { busbar_crypto::sha256_parts(&[label, secret.as_slice()]) }
-    fn wipe(bytes: &mut [u8]) { bytes.fill(0); let _ = std::hint::black_box(&bytes); }
+    fn wipe(bytes: &mut [u8]) { busbar_plugin_sdk::secure::wipe_bytes(bytes); }
 }
 
 impl Keyset {
@@ -175,10 +183,20 @@ impl Signer {
         pub fn of_secret(secret: &[u8; 32]) -> Result<Self, String> { Self::of_secrets(secret, &[]) }
     }
 
-    /// Resolves `auth.signing_key` and `auth.signing_keys_verify_only`, wiping temporary secret buffers before return.
-    pub fn from_keys(
+    impl_one! {
+        /// Resolves `auth.signing_key` and `auth.signing_keys_verify_only`, wiping temporary secret buffers before return.
+        pub fn from_keys(current: &busbar_config::Key, verify_only: &[busbar_config::Key]) -> Result<Self, String> { Self::from_keys_with(current, verify_only, None) }
+        /// Resolves the configured [`Signer`], or `Ok(None)` when `auth.signing_key` is unset.
+        pub fn configured(settled: &busbar_config::Settled) -> Result<Option<Self>, String> { Self::configured_with(settled, None) }
+        /// Like [`Self::configured`], resolving `{ module: ... }` secret references through `custody` when provided.
+        pub fn configured_with(settled: &busbar_config::Settled, custody: Option<&crate::secrets::SecretCustody>) -> Result<Option<Self>, String> { settled.signing_key().map(|key| Self::from_keys_with(&key, &settled.signing_keys_verify_only(), custody)).transpose() }
+    }
+
+    /// Like [`Self::from_keys`], resolving `{ module: ... }` secret references through `custody` when provided.
+    pub fn from_keys_with(
         current: &busbar_config::Key,
         verify_only: &[busbar_config::Key],
+        custody: Option<&crate::secrets::SecretCustody>,
     ) -> Result<Self, String> {
         let mut secrets = Vec::with_capacity(1 + verify_only.len());
         let mut read = Ok(());
@@ -188,7 +206,7 @@ impl Signer {
             } else {
                 format!("auth.signing_keys_verify_only[{}]", n - 1)
             };
-            match secret_of(key, &field) {
+            match secret_of_with(key, &field, custody) {
                 Ok(secret) => secrets.push(secret),
                 Err(why) => {
                     read = Err(why);
@@ -204,14 +222,6 @@ impl Signer {
             wipe(secret);
         }
         signer
-    }
-
-    /// Resolves the configured [`Signer`], or `Ok(None)` when `auth.signing_key` is unset.
-    pub fn configured(settled: &busbar_config::Settled) -> Result<Option<Self>, String> {
-        settled
-            .signing_key()
-            .map(|key| Self::from_keys(&key, &settled.signing_keys_verify_only()))
-            .transpose()
     }
 
     /// Mints a stored-key (`bbk_`) token for `sub` with expiry `exp` and generation `g`.
@@ -454,7 +464,30 @@ pub fn at_rest_signing_key(
 
 /// Resolves a 32-byte secret (raw or 64 hex chars) from `env` or `file`.
 pub fn secret_of(key: &busbar_config::Key, field: &str) -> Result<[u8; 32], String> {
+    secret_of_with(key, field, None)
+}
+
+/// Resolves a 32-byte secret (raw or 64 hex chars) from `env`, `file`, or `module` (via `custody`).
+pub fn secret_of_with(
+    key: &busbar_config::Key,
+    field: &str,
+    custody: Option<&crate::secrets::SecretCustody>,
+) -> Result<[u8; 32], String> {
     use busbar_config::Key;
+    if matches!(key, Key::Module { .. }) {
+        if let Some(custody) = custody {
+            let raw = custody
+                .resolve_key_sync(key)
+                .map_err(|why| format!("{field} did not resolve: {why}"))?
+                .filter(|bytes| !bytes.as_slice().trim_ascii().is_empty())
+                .ok_or_else(|| format!("{field} did not resolve: secret module returned empty"))?;
+            return parse_secret_bytes(raw.as_slice()).ok_or_else(|| {
+                format!(
+                    "{field} must resolve to a 32-byte ed25519 secret key (raw 32 bytes or 64 hex characters)"
+                )
+            });
+        }
+    }
     let read = match key {
         Key::Env(name) => std::env::var_os(name).map(std::ffi::OsString::into_encoded_bytes),
         Key::File(path) => std::fs::read(path).ok(),

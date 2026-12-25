@@ -93,7 +93,7 @@ impl Sealer {
 
     /// Seals `plain` under `meta` as `v1:aead:<kid>:<nonce>:<ciphertext+tag>`.
     pub fn seal_credential(&self, meta: [&str; 4], plain: &[u8]) -> Result<String, String> {
-        let mut buf = SecureVec::from(plain.to_vec());
+        let mut buf = SecureVec::from(plain);
         let (nonce, tag) = self
             .key
             .seal_random_nonce(&Self::credential_aad(meta), &mut buf)

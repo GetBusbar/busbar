@@ -331,3 +331,13 @@ fn only_a_stores_declared_max_out_raises_its_bound_and_only_so_far() {
     assert_eq!(out_bound(KindCode::Store, &[]), OUT_MAX);
     assert_eq!(of(KindCode::Plane, 16 << 20), OUT_MAX);
 }
+
+#[test]
+fn p0_1_plane_buffer_holds_rewritten_payload_over_256_kib() {
+    let mut buf = Plane::buffer();
+    let payload = vec![0xA5u8; OUT_MAX + 64 * 1024];
+    assert!(
+        buf.put_bytes(&payload).is_ok(),
+        "plane output buffer must hold rewritten requests and replies over 256 KiB"
+    );
+}

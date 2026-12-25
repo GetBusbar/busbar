@@ -334,9 +334,9 @@ fn process_body_budget_marks_exhaustion_distinct_from_413_and_releases_on_all_pa
     });
     a.take(Event::End(3));
     assert_eq!(budget.used(), 2200);
-    a.take(Event::Reset(2));
+    a.take(Event::Reset(2, false));
     assert_eq!(budget.used(), 1200, "Reset on open stream must release");
-    a.take(Event::Reset(3));
+    a.take(Event::Reset(3, false));
     assert_eq!(budget.used(), 0, "Reset on done stream must release");
 
     // Drain (done.clear()) and Drop of Inbox release without leak or underflow.
@@ -2559,9 +2559,9 @@ fn one_connection_past_what_a_source_may_hold_is_told_to_retry() {
     let refused = inbox.done.pop_back().expect("read to its end");
     assert!(refused.budget_exhausted && !refused.over, "503, never 413");
     // A reset of a request that waits, and of one still arriving, gives its room back.
-    inbox.take(Event::Reset(0));
+    inbox.take(Event::Reset(0, false));
     send(&mut inbox, 1_003);
-    inbox.take(Event::Reset(1_003));
+    inbox.take(Event::Reset(1_003, false));
     send(&mut inbox, 1_005);
     inbox.take(Event::End(1_005));
     let taken = inbox.done.pop_back().expect("read to its end");

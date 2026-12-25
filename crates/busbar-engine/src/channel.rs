@@ -348,7 +348,7 @@ impl HttpReadState {
                 self.ended = true;
                 let _ = self.ndjson.push(b"\n", delivered);
             }
-            Event::End(_) | Event::Reset(_) => self.ended = true,
+            Event::End(_) | Event::Reset(_, _) => self.ended = true,
             _ => {}
         }
     }
@@ -527,6 +527,29 @@ impl ChannelHub {
                         member,
                     )
                 } else {
+                    let leased: Vec<(Box<str>, SecureVec)>;
+                    let effective_minted = if minted.is_empty() {
+                        if let Some(lease) = &member.bearer_lease {
+                            match lease.resolve_async(&member.name).await {
+                                crate::snapshot::Lease::Value(val) => {
+                                    leased = vec![(
+                                        Box::<str>::from("authorization"),
+                                        SecureVec::from(val.0.as_bytes()),
+                                    )];
+                                    leased.as_slice()
+                                }
+                                crate::snapshot::Lease::Revoked => {
+                                    let why = "upstream credential unavailable".to_owned();
+                                    self.mark_dead(&chan_key, generation, &why);
+                                    return Err(why);
+                                }
+                            }
+                        } else {
+                            minted
+                        }
+                    } else {
+                        minted
+                    };
                     self.spawn_http(
                         (
                             Arc::clone(&plane),
@@ -534,7 +557,7 @@ impl ChannelHub {
                             Arc::clone(&signals),
                         ),
                         (chan_key.clone(), generation, ask.framing),
-                        (member, minted, &ask.head),
+                        (member, effective_minted, &ask.head),
                     )
                 };
                 match spawned {
@@ -788,11 +811,7 @@ impl ChannelHub {
             member.port,
             member.tls.clone(),
         );
-        let reach = if member.private_reach {
-            busbar_host::egress::Reach::Private
-        } else {
-            busbar_host::egress::Reach::Public
-        };
+        let reach = member.egress_reach();
         let mut stop_rx = self
             .entries
             .lock()
@@ -1729,7 +1748,7 @@ mod tests {
             assert!(state.ended);
             delivered
         };
-        assert_eq!(read(Event::Reset(1)), [b"{\"a\":1}".to_vec()]);
+        assert_eq!(read(Event::Reset(1, false)), [b"{\"a\":1}".to_vec()]);
         assert_eq!(
             read(Event::End(1)),
             [b"{\"a\":1}".to_vec(), b"{\"b\":2}".to_vec()]
