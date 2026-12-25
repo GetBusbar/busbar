@@ -215,15 +215,14 @@ impl SecretCustody {
                     spec.name, spec.module
                 )));
             };
-            let held = opening.map(|o| {
-                o.clone()
-                    .reaching(settled.private_reach(&["secrets", &spec.name]))
-            });
+            let held = opening
+                .clone()
+                .reaching(settled.private_reach(&["secrets", &spec.name]));
             let opened = Arc::new(Secret::open(
                 img,
                 &spec.name,
                 spec.settings_json.as_bytes(),
-                held.as_ref(),
+                &held,
                 Accept(spec.accept),
             )?);
             let ttl = Duration::from_secs(spec.cache_ttl_s.max(1));

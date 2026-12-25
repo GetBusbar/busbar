@@ -522,7 +522,7 @@ impl Chain {
         opening: Option<&busbar_host::needs::Opening>,
         custody: Option<&crate::secrets::SecretCustody>,
         accept: &dyn Fn(&str) -> u8,
-        reach: &dyn Fn(&str) -> Vec<busbar_host::egress::ReachOrigin>,
+        reach: &dyn Fn(&str) -> Vec<busbar_plugin_sdk::net::ReachOrigin>,
     ) -> Result<(Self, Vec<String>), Refusal> {
         let (mut links, mut said) = (Vec::with_capacity(members.len()), Vec::new());
         for (index, member) in members.iter().enumerate() {
