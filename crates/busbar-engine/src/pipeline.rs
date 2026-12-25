@@ -840,6 +840,10 @@ pub trait Door: crate::authn::SenderConstraint + Send + Sync + std::fmt::Debug {
     impl_one! {
         /// Its identity when it issues tokens for `audience` (the RFC 9728 document's authorization server).
         fn issues_for(&self, _audience: &str) -> Option<&str> { None }
+        /// Whether `path` may be answered by [`Door::answer`]; defaults to `true` (safe slow path for unknown doors).
+        fn claims(&self, _path: &str) -> bool { true }
+        /// Whether `head` is guaranteed to yield [`Constraint::Unbound`] synchronously; defaults to `false`.
+        fn unbound(&self, _head: Records<'_>) -> bool { false }
     }
 }
 
@@ -972,7 +976,7 @@ struct RoleBindings {
 #[derive(Default)]
 pub struct Node {
     /// The door answered before Authenticate (the issuer), when one is open.
-    door: Option<Arc<dyn Door>>,
+    door: std::sync::OnceLock<Arc<dyn Door>>,
     /// The node's store (`store:`), when one is configured and opened.
     store: Option<Arc<crate::store::CoreStore>>,
     stopping: AtomicBool,
@@ -1011,6 +1015,8 @@ pub struct Node {
     ledger: Arc<crate::audit::Ledger>,
     /// The operator's `node.id` (the stable identity the node registers as), when the config names one.
     node_id: Option<String>,
+    /// The resolved stable identity (from `node.id` or `BUSBAR_DATA_DIR`/minted), shared by journal and registry.
+    stable_id: std::sync::OnceLock<String>,
     holds: Option<Arc<crate::directory::HoldSet>>,
     /// Node-level caller-connection custody (`/auth/connect` and public consent callback routes).
     connections: ArcSwap<Option<Arc<crate::connections::Connections>>>,
@@ -1063,6 +1069,10 @@ impl Node {
         pub fn authenticating(mut self, chain: Chain) -> Self { self.chain = ArcSwap::from_pointee(chain); self.generation.fetch_add(1, Ordering::Release); self }
         /// The data chain every request is authenticated by from now on (an apply or reload).
         pub fn rechain(&self, chain: Chain) { self.chain.store(Arc::new(chain)); self.generation.fetch_add(1, Ordering::Release); }
+        /// Triggers due scheduled background refreshes on refreshable auth plugins in the active chains.
+        pub(crate) fn refresh_due_auth(&self) { self.chain.load().refresh_due(); for s in self.servings().iter() { for (_, c) in &s.route_chains { c.refresh_due(); } } }
+        /// Whether any active auth chain holds a plugin with scheduled background refresh enabled.
+        pub fn has_refreshable_auth(&self) -> bool { self.chain.load().has_refreshable() || self.servings().iter().any(|s| s.route_chains.iter().any(|(_, c)| c.has_refreshable())) }
         /// Replays persisted trust rulings and quarantines from the store before serving; fails closed if unreadable.
         pub fn admit_trust(&self) -> Result<(), busbar_host::errors::Refusal> { let servings = self.servings.load_full(); let staged = busbar_host::carriers::complete(self.stage_trust(&servings))?.map_err(|why| busbar_host::errors::Refusal::new(9007, why))?; self.commit_trust(&staged); Ok(()) }
         /// Replays `staged` trust rows into every active trust book after publication.
@@ -1078,7 +1088,9 @@ impl Node {
         pub(crate) fn upstream_timeout_duration(&self) -> std::time::Duration { let secs = self.upstream_timeout_secs.load(Ordering::Acquire); std::time::Duration::from_secs(if secs == 0 { 300 } else { secs }) }
         /// This node answering `door`'s paths before Authenticate.
         #[must_use]
-        pub fn opening(mut self, door: Option<Arc<dyn Door>>) -> Self { self.door = door; self }
+        pub fn opening(self, door: Option<Arc<dyn Door>>) -> Self { if let Some(d) = door { let _ = self.door.set(d); } self }
+        /// Installs the door answered before Authenticate once boot preconditions complete.
+        pub fn set_door(&self, door: Arc<dyn Door>) { let _ = self.door.set(door); }
         /// This node reading `minting` (an apply or reload replaces it).
         pub fn remint(&self, minting: busbar_config::Minting) { self.minting.store(Arc::new(minting)); }
         /// This node's key tokens signed by `signer`, when the configuration names one.
@@ -1125,6 +1137,10 @@ impl Node {
         pub(crate) fn keys_arc(&self) -> Arc<Keys> { Arc::clone(&self.keys) }
         /// The operator's `node.id`, when the config names one.
         pub fn node_id(&self) -> Option<&str> { self.node_id.as_deref() }
+        /// Records the resolved stable identity for this node (derived once at boot before journal attach).
+        pub fn set_stable_id(&self, id: String) { let _ = self.stable_id.set(id); }
+        /// The resolved stable identity when set, falling back to `node.id`.
+        pub fn stable_id(&self) -> Option<&str> { self.stable_id.get().map(String::as_str).or(self.node_id.as_deref()) }
         /// The money and audit ledger.
         pub fn ledger(&self) -> &crate::audit::Ledger { &self.ledger }
         pub(crate) fn ledger_arc(&self) -> Arc<crate::audit::Ledger> { Arc::clone(&self.ledger) }
@@ -1142,7 +1158,8 @@ impl Node {
         pub(crate) fn next_line_request_id(&self) -> u64 { self.next_request_id() }
         /// Whether `telemetry.response_headers.route_policy` is enabled on this node.
         pub(crate) fn route_headers_enabled(&self) -> bool { self.route_headers.load(Ordering::Acquire) }
-        pub(crate) fn holds_arc(&self) -> Option<Arc<crate::directory::HoldSet>> { self.holds.clone() }
+        pub fn holds_arc(&self) -> Option<Arc<crate::directory::HoldSet>> { self.holds.clone() }
+        pub fn is_subject_held(&self, provider: &str, subject: &str) -> bool { self.holds.as_deref().is_some_and(|holds| holds.holds(provider, subject)) }
         fn is_held(&self, principal: &Principal) -> bool { matches!((&self.holds, principal), (Some(holds), Principal::Identity { provider, subject, .. }) if holds.holds(provider, subject)) }
         fn key_entry_for(&self, principal: &Principal) -> Option<Arc<crate::authn::KeyEntry>> { match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id), _ => None } }
         /// RFC 8707: a core-signed key whose audience is not the route's, or a plugin-verified identity whose VF_AUDIENCE is not the audience its route states or whose VF_LIVE_UNTIL has passed, is refused.
@@ -1150,7 +1167,7 @@ impl Node {
         /// Whether catalog route `r` of `s` lists for a caller judged on route `asked` alone: it is that route, or both sit under the node's own chain and `r` states an audience the caller is bound to.
         fn joins((asked, own_chain): (&Route, bool), (principal, key): (&Principal, Option<&crate::authn::KeyEntry>), (s, r): (&Serving, &Route)) -> bool { std::ptr::eq(r, asked) || (own_chain && !s.route_chains.iter().any(|(id, _)| *id == r.id) && !Self::refused_on(principal, key, r.audience.as_deref())) }
         /// Redeems a ticket on `route`, while the key it was issued to still stands: one bound to a path there, or to a name of the kind the route walks, which then reaches that name alone and not all its issuer was granted.
-        fn redeem(&self, token: &str, (serving, route): (&Serving, &Route), path: &str) -> Option<crate::authn::Ticket> { let term = serving.snapshot.term.as_str(); let walks = |k: &str| k == "path" || k == term || serving.snapshot.kind(route.id) == Some(k); let stands = |t: &crate::authn::Ticket| t.key.as_deref().is_none_or(|key| self.keys.subject_stands(key)); let mut ticket = self.keys.take_ticket_for(token, |t| stands(t) && t.resource.split_once(':').is_some_and(|(k, _)| walks(k)) && ticket_permits(t, serving, path))?; if let Some((_, name)) = ticket.resource.split_once(':').filter(|r| r.0 != "path") { let mut fields = ticket.grants.fields(); fields.retain(|(f, _)| f.strip_prefix("allowed_") != Some(term)); fields.push((format!("allowed_{term}"), format!("[{}]", busbar_host::errors::quote(name)))); ticket.grants = Grants::of_key(&fields); } Some(ticket) }
+        fn redeem(&self, token: &str, (serving, route): (&Serving, &Route), path: &str) -> Option<crate::authn::Ticket> { let term = serving.snapshot.term.as_str(); let walks = |k: &str| k == "path" || k == term || serving.snapshot.kind(route.id) == Some(k); let stands = |t: &crate::authn::Ticket| t.key.as_deref().is_none_or(|key| self.keys.subject_stands(key)) && !t.provider.as_deref().is_some_and(|p| self.is_subject_held(p, &t.subject)); let mut ticket = self.keys.take_ticket_for(token, |t| stands(t) && t.resource.split_once(':').is_some_and(|(k, _)| walks(k)) && ticket_permits(t, serving, path))?; if let Some((_, name)) = ticket.resource.split_once(':').filter(|r| r.0 != "path") { let mut fields = ticket.grants.fields(); fields.retain(|(f, _)| f.strip_prefix("allowed_") != Some(term)); fields.push((format!("allowed_{term}"), format!("[{}]", busbar_host::errors::quote(name)))); ticket.grants = Grants::of_key(&fields); } Some(ticket) }
         /// A token the door verified (as a bearer, or proven under its sender constraint), as the caller it names: refused unless it is bound to exactly the matched route's audience.
         fn issued(verified: VerifiedToken, matched: Option<(&Serving, &Route)>, minted_via: &mut Option<(String, String)>) -> Result<Principal, ()> { if verified.audience.as_deref() != matched.and_then(|(_, r)| r.audience.as_deref()) { return Err(()); } *minted_via = Some((verified.issuer, verified.client_id)); let facts = Facts { audience: verified.audience, bound: verified.bound, ..Facts::default() }; Ok(Principal::Identity { provider: "issuer".to_owned(), subject: verified.subject, operator: false, roles: verified.scopes, replay: None, facts }) }
     }
@@ -1218,9 +1235,9 @@ impl Node {
             *count += 1;
             return true;
         }
-        if rates.len() >= 4096 {
+        if rates.len() >= 65_536 {
             rates.retain(|_, (start, _)| !ended(*start));
-            if rates.len() >= 4096 {
+            if rates.len() >= 65_536 {
                 return false;
             }
         }
@@ -1336,6 +1353,7 @@ impl Node {
             route_headers: false,
             minted_via: None,
             ticket_record: &[],
+            ticketed: false,
             node: None,
             principal: None,
             line: None,
@@ -1564,7 +1582,7 @@ impl Node {
                             token,
                             Some((serving, route)),
                             "/",
-                            self.door.as_deref(),
+                            self.door.get().map(|d| d.as_ref()),
                             &mut ticket_auth,
                             &mut minted_via,
                         )
@@ -1648,6 +1666,7 @@ impl Node {
             key,
             group,
             minted_via,
+            ticketed: ticket_auth.is_some(),
             ticket_record: ticket_auth.map_or_else(Vec::new, |t| t.record),
         })
     }
@@ -1871,11 +1890,11 @@ impl Node {
     }
 
     impl_one! {
-        async fn serve_admitted_fast(&self, request: &Request, out: &mut DynOut<'_>, snap: &WorkerSnap, (serving, route, principal, key_entry): FastAdmit<'_>) { let id = self.next_request_id(); let is_anon = matches!(principal, Principal::Anonymous); let grants = self.fast_grants(snap, &principal, key_entry.as_deref(), (serving, route), is_anon); let identity_key = identity_key(&principal); let caller = (&*grants, subject_str(&principal), &[][..]); let (key, group) = self.fast_meter_scope(snap, &principal, key_entry.as_deref(), identity_key.as_deref(), is_anon); let meter = crate::exchange::Meter { ledger: &self.ledger, key, group, keys: Some(&self.keys), held: match &principal { Principal::Key { held, .. } => Some((held, &[][..])), Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())), _ => None }, operator: false, route_headers: self.route_headers.load(Ordering::Acquire), minted_via: None, ticket_record: &[], node: Some(self), principal: Some(&principal), line: None, head_timeout: self.upstream_timeout_duration(), cap: None }; pin!(crate::exchange::run_dyn(serving, route, request, id, caller, meter, out.reborrow())).await; if out.has_pending() { flush(out).await; } }
+        async fn serve_admitted_fast(&self, request: &Request, out: &mut DynOut<'_>, snap: &WorkerSnap, (serving, route, principal, key_entry): FastAdmit<'_>) { let id = self.next_request_id(); let is_anon = matches!(principal, Principal::Anonymous); let grants = self.fast_grants(snap, &principal, key_entry.as_deref(), (serving, route), is_anon); let identity_key = identity_key(&principal); let caller = (&*grants, subject_str(&principal), &[][..]); let (key, group) = self.fast_meter_scope(snap, &principal, key_entry.as_deref(), identity_key.as_deref(), is_anon); let meter = crate::exchange::Meter { ledger: &self.ledger, key, group, keys: Some(&self.keys), held: match &principal { Principal::Key { held, .. } => Some((held, &[][..])), Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())), _ => None }, operator: false, route_headers: self.route_headers.load(Ordering::Acquire), minted_via: None, ticket_record: &[], ticketed: false, node: Some(self), principal: Some(&principal), line: None, head_timeout: self.upstream_timeout_duration(), cap: None }; pin!(crate::exchange::run_dyn(serving, route, request, id, caller, meter, out.reborrow())).await; if out.has_pending() { flush(out).await; } }
         fn fast_grants<'a>(&self, snap: &'a WorkerSnap, principal: &Principal, key_entry: Option<&'a crate::authn::KeyEntry>, (serving, route): (&Serving, &Route), is_anon: bool) -> Cow<'a, Grants> { if is_anon { return Cow::Borrowed(&snap.anon.grants); } match principal { Principal::Key { admin: None, .. } => key_entry.map_or_else(|| Cow::Owned(Grants::default()), |e| Cow::Borrowed(&e.grants)), Principal::Delegate { id, scopes, .. } => Cow::Owned(self.delegated(id, scopes, serving, route)), _ => self.grants(&snap.bindings.rows, principal) } }
         fn fast_meter_scope<'a>(&self, snap: &'a WorkerSnap, principal: &'a Principal, key_entry: Option<&'a crate::authn::KeyEntry>, identity_key: Option<&'a str>, is_anon: bool) -> (Option<&'a str>, Option<&'a str>) { if is_anon { return (None, snap.anon.group.as_deref()); } match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => (Some(id.as_str()), key_entry.and_then(|e| e.key.group.as_deref())), Principal::Identity { provider, roles, .. } => (Some(identity_key.unwrap_or(provider)), bound_group((&snap.bindings.rows, &snap.bindings.groups), provider, roles)), Principal::Anonymous => (None, None) } }
-        /// Synchronous fast-path admission for normal data-plane routes (no door, core endpoints, catalog, plugin auth, or errors).
-        fn try_admit_fast<'s>(&self, request: &Request, snap: &'s WorkerSnap, (method, path, has_trailer): (&str, &str, bool)) -> Option<FastAdmit<'s>> { let body_cap = self.max_body.load(Ordering::Acquire); if request.over || has_trailer || (body_cap > 0 && request.body.len() > body_cap) || self.door.is_some() || self.keys.is_dirty() { return None; }; if (method == "GET" && (path == crate::token_exchange::PATH || path == crate::connections::CONNECT_PATH || path == "/stats" || path == fct::WELL_KNOWN_PROTECTED_RESOURCE || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX) || self.connections.load().as_deref().is_some_and(|c| c.has_callback(path)))) || (method == "HEAD" && (path == "/stats" || path == fct::WELL_KNOWN_PROTECTED_RESOURCE || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX))) || (method == "DELETE" && path.starts_with(DELEGATE_PATH)) || (method == "POST" && (path == crate::token_exchange::PATH || path == crate::token_exchange::DELEGATE)) { return None; } let (serving, route) = snap.servings.matched(method, path)?; if route.flags & (p::ROUTE_CATALOG | p::ROUTE_LINE | p::ROUTE_UPGRADE | p::ROUTE_ADMIN | p::ROUTE_RECOVERY) != 0 { return None; } let route_chain = serving.route_chains.iter().find(|(id, _)| *id == route.id).map(|(_, c)| c.as_ref()); let principal = if route.caller == p::CALLER_PUBLIC { Principal::Anonymous } else { let chain = route_chain.unwrap_or(&snap.chain); match chain.try_authenticate_sync(Records::new(&request.head), &self.keys)? { Outcome::Verified(p) => p, Outcome::Unverified { presented: false }
+        /// Synchronous fast-path admission for normal data-plane routes (no door claim/constraint, core endpoints, catalog, plugin auth, or errors).
+        fn try_admit_fast<'s>(&self, request: &Request, snap: &'s WorkerSnap, (method, path, has_trailer): (&str, &str, bool)) -> Option<FastAdmit<'s>> { let body_cap = self.max_body.load(Ordering::Acquire); if request.over || has_trailer || (body_cap > 0 && request.body.len() > body_cap) || self.door.get().is_some_and(|d| d.claims(path)) || self.keys.is_dirty() { return None; }; if (method == "GET" && (path == crate::token_exchange::PATH || path == crate::connections::CONNECT_PATH || path == "/stats" || path == fct::WELL_KNOWN_PROTECTED_RESOURCE || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX) || self.connections.load().as_deref().is_some_and(|c| c.has_callback(path)))) || (method == "HEAD" && (path == "/stats" || path == fct::WELL_KNOWN_PROTECTED_RESOURCE || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX))) || (method == "DELETE" && path.starts_with(DELEGATE_PATH)) || (method == "POST" && (path == crate::token_exchange::PATH || path == crate::token_exchange::DELEGATE)) { return None; } let (serving, route) = snap.servings.matched(method, path)?; if route.flags & (p::ROUTE_CATALOG | p::ROUTE_LINE | p::ROUTE_UPGRADE | p::ROUTE_ADMIN | p::ROUTE_RECOVERY) != 0 { return None; } let route_chain = serving.route_chains.iter().find(|(id, _)| *id == route.id).map(|(_, c)| c.as_ref()); let principal = if route.caller == p::CALLER_PUBLIC { Principal::Anonymous } else { let chain = route_chain.unwrap_or(&snap.chain); let head = Records::new(&request.head); let chain_open = matches!(chain.0.as_slice(), [crate::authn::Link::Anonymous]); if self.door.get().is_some_and(|d| !(chain_open || d.unbound(head))) { return None; } match chain.try_authenticate_sync(head, &self.keys)? { Outcome::Verified(p) => p, Outcome::Unverified { presented: false }
     if route.caller == p::CALLER_ANYONE => Principal::Anonymous, _ => return None } }; if self.is_held(&principal) || matches!(principal, Principal::Identity { replay: Some(_), .. }) { return None; } let key_entry = self.key_entry_for(&principal); if Self::refused_on(&principal, key_entry.as_deref(), route.audience.as_deref()) { return None; } Some((serving, route, principal, key_entry)) }
     }
 
@@ -1891,7 +1910,7 @@ impl Node {
             let body_cap = self.max_body.load(Ordering::Acquire);
             let over = request.over || (body_cap > 0 && request.body.len() > body_cap);
             // The door's own paths (the issuer's) are public: they answer before Authenticate, under the body cap.
-            let door = self.door.as_deref();
+            let door = self.door.get().map(|d| d.as_ref());
             if let Some(answer) = door.and_then(|door| door.answer(method, target, request)) {
                 if over {
                     answer_core(out, 413, TOO_LARGE, &[]);
@@ -2297,6 +2316,7 @@ impl Node {
                     ticket_record: ticket_auth
                         .as_ref()
                         .map_or(&[][..], |t| t.record.as_slice()),
+                    ticketed: ticket_auth.is_some(),
                     node: Some(self),
                     principal: Some(&principal),
                     line: None,

@@ -24,7 +24,6 @@ const MANIFESTS: [&str; 2] = ["Cargo.toml", "dist/default/Cargo.toml"];
 
 /// Runtime/hot-path package names that MUST NEVER be set to `opt-level = "z"`.
 const HOT_DENY_EXACT: &[&str] = &[
-    "busbar",
     "busbar-core",
     "busbar-default",
     "busbar-host",
@@ -62,6 +61,7 @@ const HOT_DENY_EXACT: &[&str] = &[
     "sketches-ddsketch",
     "prost",
     "pbjson",
+    "agui-sdk",
     "sseer",
     "arc-swap",
     "hashbrown",

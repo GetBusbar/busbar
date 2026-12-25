@@ -120,7 +120,7 @@ fn unreadable(path: &std::path::Path, why: &str) -> String {
 }
 
 // Resolves stable identity from `BUSBAR_DATA_DIR` (refusing corrupt files or conflicting `node.id`).
-fn stable_identity(configured: Option<&str>) -> Result<String, String> {
+pub fn stable_identity(configured: Option<&str>) -> Result<String, String> {
     let minted =
         || busbar_crypto::random::<16>().map_err(|_| "no entropy for the node identity".to_owned());
     let Some(dir) = std::env::var_os("BUSBAR_DATA_DIR").filter(|dir| !dir.is_empty()) else {
@@ -425,9 +425,28 @@ impl Registry {
         };
         let (expiry, mut listed) = parse_fence(&mark).ok_or("its fence mark does not read")?;
         let journal = Journal::open(Arc::clone(&self.store), node.id).await?;
-        let frames = journal.frames().await?;
         let key_cx = deployment.public_key();
-        let outcome = walk(&frames, node.id, &self.host, key_cx);
+        let first = journal.frames_at(1, 8).await?;
+        let mut want = 4096u64;
+        let outcome = loop {
+            let (whole, tail) = journal.tail(want).await?;
+            let frames = if whole {
+                tail
+            } else {
+                let tail_start = tail.first().map_or(u64::MAX, |f| f.node_seq);
+                let mut combined: Vec<Frame> = first
+                    .iter()
+                    .filter(|f| f.node_seq < tail_start)
+                    .cloned()
+                    .collect();
+                combined.extend(tail);
+                combined
+            };
+            match walk(&frames, node.id, &self.host, key_cx) {
+                Walked::Break(_) if !whole && want < (1 << 20) => want *= 4,
+                done => break done,
+            }
+        };
         let now_ms = super::now_ms();
         let row = match outcome {
             Walked::Nothing { through } => seal_row(self.node, 0, &through.to_be_bytes()),

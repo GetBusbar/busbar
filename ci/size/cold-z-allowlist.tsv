@@ -14,6 +14,8 @@ ciborium
 ciborium-io
 ciborium-ll
 half
+# Cold CLI entry, boot wiring, and shutdown orchestration (hot data-plane lives in busbar-engine/busbar-host).
+busbar
 # Cold control-plane admin API and OAuth 2.1 issuer.
 busbar-admin
 oauth-as
@@ -46,7 +48,5 @@ unicode-normalization
 unicode-joining-type
 # Cold boot-time Ed25519 pinned-key decompression (AWS-LC does all live signing/verify).
 curve25519-dalek
-# Cold AG-UI event/schema types (no hot data-plane request loops).
-agui-sdk
 # Cold WebRTC SDP parser combinators (session setup/negotiation only, off media hot path).
 combine

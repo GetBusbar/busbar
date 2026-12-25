@@ -555,6 +555,9 @@ pub struct SlabBuilder<'a> {
     ext_count: u16,
     ext_bytes: &'a [u8],
     ext_secret: bool,
+    // `[text_len, bin_len, sec_len]` accumulated across pushed facts, usage, parts, and pairs.
+    list_lens: [usize; 3],
+    len_overflow: bool,
 }
 
 #[cfg(feature = "answer-slab")]
@@ -608,6 +611,8 @@ impl<'a> SlabBuilder<'a> {
             ext_count: 0,
             ext_bytes: &[],
             ext_secret: false,
+            list_lens: [0; 3],
+            len_overflow: false,
         }
     }
 
@@ -722,7 +727,18 @@ impl<'a> SlabBuilder<'a> {
     }
 
     #[inline]
+    fn add_len(&mut self, slot: usize, add: usize) {
+        match self.list_lens[slot].checked_add(add) {
+            Some(v) => self.list_lens[slot] = v,
+            None => self.len_overflow = true,
+        }
+    }
+
+    #[inline]
     fn push_fact(&mut self, e: FactEntry<'a>) -> &mut Self {
+        if let FactVal::Text(s) = e.val {
+            self.add_len(0, s.len());
+        }
         if let Some(s) = self.facts.get_mut(self.facts_len) {
             *s = e;
             self.facts_len += 1;
@@ -734,6 +750,7 @@ impl<'a> SlabBuilder<'a> {
 
     #[inline]
     fn push_usage(&mut self, e: UsageEntry<'a>) -> &mut Self {
+        self.add_len(0, e.name.len());
         if let Some(s) = self.usage.get_mut(self.usage_len) {
             *s = e;
             self.usage_len += 1;
@@ -745,6 +762,9 @@ impl<'a> SlabBuilder<'a> {
 
     #[inline]
     fn push_part(&mut self, e: PartEntry<'a>) -> &mut Self {
+        if e.has_span {
+            self.add_len(if e.secret { 2 } else { 1 }, e.bytes.len());
+        }
         if let Some(s) = self.parts.get_mut(self.parts_len) {
             *s = e;
             self.parts_len += 1;
@@ -756,6 +776,17 @@ impl<'a> SlabBuilder<'a> {
 
     #[inline]
     fn push_pair(&mut self, e: PairEntry<'a>) -> &mut Self {
+        if !e.name.is_empty() {
+            self.add_len(0, e.name.len());
+        }
+        let slot = if e.flags & pair_flags::PUBLIC == 0 {
+            2
+        } else if e.flags & pair_flags::UTF8 != 0 {
+            0
+        } else {
+            1
+        };
+        self.add_len(slot, e.value.len());
         if let Some(s) = self.pairs.get_mut(self.pairs_len) {
             *s = e;
             self.pairs_len += 1;
@@ -1047,8 +1078,10 @@ impl<'a> SlabBuilder<'a> {
         let parts_iter = || self.parts[..self.parts_len].iter().chain(&self.parts_spill);
         let pairs_iter = || self.pairs[..self.pairs_len].iter().chain(&self.pairs_spill);
 
-        // Pass 1: single pass over each list to measure text, public binary, and secret extents.
-        let (mut text_len, path_span) = if self.flags & flags::HAS_PATH != 0 {
+        if self.len_overflow {
+            return Err(Full);
+        }
+        let (path_len, path_span) = if self.flags & flags::HAS_PATH != 0 {
             let n = self.path.len();
             (
                 n,
@@ -1060,49 +1093,22 @@ impl<'a> SlabBuilder<'a> {
         } else {
             (0, Span::EMPTY)
         };
-        for f in facts_iter() {
-            if let FactVal::Text(s) = f.val {
-                text_len = text_len.checked_add(s.len()).ok_or(Full)?;
-            }
-        }
-        for u in usage_iter() {
-            text_len = text_len.checked_add(u.name.len()).ok_or(Full)?;
-        }
-
+        let text_len = path_len.checked_add(self.list_lens[0]).ok_or(Full)?;
         let has_body = self.flags & (flags::BODY | flags::UP_BODY | flags::T_BODY) != 0;
-        let mut bin_len = if has_body && !self.body_secret {
+        let bin_len = if has_body && !self.body_secret {
             self.body.len()
         } else {
             0
-        };
-        let mut sec_len = if has_body && self.body_secret {
+        }
+        .checked_add(self.list_lens[1])
+        .ok_or(Full)?;
+        let sec_len = if has_body && self.body_secret {
             self.body.len()
         } else {
             0
-        };
-        for p in parts_iter() {
-            if p.has_span {
-                if p.secret {
-                    sec_len = sec_len.checked_add(p.bytes.len()).ok_or(Full)?;
-                } else {
-                    bin_len = bin_len.checked_add(p.bytes.len()).ok_or(Full)?;
-                }
-            }
         }
-        for p in pairs_iter() {
-            if !p.name.is_empty() {
-                text_len = text_len.checked_add(p.name.len()).ok_or(Full)?;
-            }
-            if p.flags & pair_flags::PUBLIC != 0 {
-                if p.flags & pair_flags::UTF8 != 0 {
-                    text_len = text_len.checked_add(p.value.len()).ok_or(Full)?;
-                } else {
-                    bin_len = bin_len.checked_add(p.value.len()).ok_or(Full)?;
-                }
-            } else {
-                sec_len = sec_len.checked_add(p.value.len()).ok_or(Full)?;
-            }
-        }
+        .checked_add(self.list_lens[2])
+        .ok_or(Full)?;
 
         let secret_at = text_len.checked_add(bin_len).ok_or(Full)?;
         let arena_len = secret_at.checked_add(sec_len).ok_or(Full)?;

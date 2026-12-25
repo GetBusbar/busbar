@@ -65,7 +65,7 @@ code, which stays unverified.
 | 10 | The release manifest lists the plugin's name and version | `not-in-release` |
 | 11 | It lists them for this binary's target (`PLUGIN_TARGET`, its Rust target triple) | `wrong-target` |
 | 12 | The listed sha256 equals the sha256 of the plugin's canonical manifest bytes | `hash-mismatch` |
-| 13 | **FIPS build under `plugins.trust.fips_strict: true`** (`busbar_crypto::EXTERNAL_PLUGINS == false`): the matched target entry's `custom.attest` names this binary's crypto backend (`busbar_crypto::BACKEND`) and both the `crypto-graph` and `fips-verify` gates, and the plugin is not `known_non_fips` | `crypto_unattested` / `external_crypto` (BUSBAR-6002, rejected `plugin.trust` audit record). Under the default `fips_strict: false`, unattested, third-party, and `known_non_fips` plugins still load if `plugins.trust` permits them, classified in `/api/v1/admin/plugins` and called out via BUSBAR-6022, `/api/v1/admin/info`, and `plugin.fips.non_compliant`. |
+| 13 | **FIPS build under `plugins.trust.fips_strict: true`** (`busbar_crypto::EXTERNAL_PLUGINS == false`): the matched target entry's `custom.attest` names this binary's crypto backend (`busbar_crypto::BACKEND`) and both the `crypto-graph` and `fips-verify` gates, and the plugin is not `known_non_fips` | `crypto_unattested` / `external_crypto` (BUSBAR-6002, rejected `plugin.trust` audit record). When the key is absent it reads as `true` on a FIPS build. Under `fips_strict: false`, unattested, third-party, and `known_non_fips` plugins still load if `plugins.trust` permits them, classified in `/api/v1/admin/plugins` and called out via BUSBAR-6022, `/api/v1/admin/info`, and `plugin.fips.non_compliant`. |
 
 **The gate claim (check 13, #260).** A release seal says who released an artefact; on a FIPS
 build that establishes whether a plugin is `fips_verified`. The release signers threshold-sign, in
@@ -73,19 +73,20 @@ each target entry, what was checked for it: the crypto backend it was built and 
 the commit at which each of the two gates ran for it (`crypto-graph`: the facade backend is the only
 crypto in the graph; `fips-verify`: every shipped object links the validated module alone and boots in
 FIPS mode). On a FIPS build, only plugins whose claim names the running backend and both gates (and
-that use host cryptography) are classified `fips_verified`; other trust-permitted plugins load by
-default (`plugins.trust.fips_strict: false`) with loud `known_non_fips` / `unverified` callouts
-(`BUSBAR-6022`, `/api/v1/admin/info`, `/api/v1/admin/plugins`, and `plugin.fips.non_compliant`), and
-are refused (`crypto_unattested` / `external_crypto`) only when the operator sets
-`plugins.trust.fips_strict: true`. A build whose backend admits external plugins never reads the claim
+that use host cryptography) are classified `fips_verified`. A FIPS build reads an absent `plugins.trust.fips_strict` as `true`,
+so by default it refuses every other plugin (`crypto_unattested` /
+`external_crypto`). When the operator sets `plugins.trust.fips_strict: false`, those `plugins.trust`
+permits load with loud `known_non_fips` / `unverified` callouts
+(`BUSBAR-6022`, `/api/v1/admin/info`, `/api/v1/admin/plugins`, and `plugin.fips.non_compliant`).
+A build whose backend admits external plugins never reads the claim
 for admission (it still refuses a malformed one, `release-seal-malformed`). The plugin's own manifest
 and stamp are never trusted for gate claims: the attestation is the release signer's, made after the
 gates ran.
 
 **Seals without the claim.** A release sealed before the claim existed, or by a pipeline that did
 not run both gates, carries no `attest`. Such a seal still loads on standard builds and on FIPS
-builds under default `fips_strict: false` (classified `unverified` with `BUSBAR-6022` and
-`plugin.fips.non_compliant` callouts), and is refused `crypto_unattested` when `fips_strict: true`
+builds under `fips_strict: false` (classified `unverified` with `BUSBAR-6022` and
+`plugin.fips.non_compliant` callouts), and is refused `crypto_unattested` under `fips_strict: true` (the FIPS default)
 until the plugin is re-released with `--attest` and signed again. Nothing is rebuilt; the tarball, its
 canonical manifest and its hash are unchanged.
 

@@ -291,19 +291,25 @@ busbar_engine::impl_one! {
 }
 
 /// The at-rest key derived from the secret `key` names.
-fn sealer_of(key: &Key, field: &str) -> Result<Sealer, String> {
-    let mut seed = busbar_engine::tokens::secret_of(key, field)?;
+fn sealer_of(
+    key: &Key,
+    field: &str,
+    custody: Option<&busbar_engine::secrets::SecretCustody>,
+) -> Result<Sealer, String> {
+    let mut seed = busbar_engine::tokens::secret_of_with(key, field, custody)?;
     let sealer = Sealer::of_material(&seed);
-    seed.fill(0);
+    busbar_plugin_sdk::secure::wipe_bytes(&mut seed);
     sealer.map_err(|e| format!("issuer: the at-rest key: {e}"))
 }
 
 busbar_engine::impl_one! {
     /// Builds the issuer for `settled` over `node`; returns `Ok(None)` when dormant. `debug`: whether the process logs
     /// at debug level.
-    pub fn build(settled: &Settled, node: &Node, debug: bool) -> Result<Option<Arc<Issuer>>, String> { let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null); let block = written(&doc); let cfg = settings(block)?;
+    pub fn build(settled: &Settled, node: &Node, debug: bool) -> Result<Option<Arc<Issuer>>, String> { build_with(settled, node, debug, None) }
+    /// Like [`build`], resolving `{ module: ... }` `auth.signing_key` references through `custody` when provided.
+    pub fn build_with(settled: &Settled, node: &Node, debug: bool, custody: Option<&busbar_engine::secrets::SecretCustody>) -> Result<Option<Arc<Issuer>>, String> { let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null); let block = written(&doc); let cfg = settings(block)?;
     // A configuration that cannot be served refuses boot when the block is written; else it is said and dormant.
-    let refused = |why: String| -> Result<Option<Arc<Issuer>>, String> { if block.is_some() { Err(why) } else { say("WARN", &format!("serving nothing: {why}")); Ok(None) } }; let identity = match identity(&doc, &cfg, settled) { Ok(identity) => identity, Err(why) => return refused(why.join("; ")), }; let Some(public_url) = identity.issuer else { say("INFO", "serving nothing: public_url is not set, so it has no identity"); return Ok(None); }; let kept = match node.store() { Some(store) if names_store(&doc) => Arc::clone(store), _ => { return refused("BUSBAR-3120: no core store is open to keep issuer clients, codes and tokens".to_owned()); } }; let servings = node.servings(); let resources = resources(&servings); if resources.is_empty() { say("INFO", &format!("serving nothing: {NO_RESOURCE}")); return Ok(None); } let Some(signing) = settled.signing_key() else { return refused(NO_CUSTODY.to_owned()); }; let open = || -> Result<Issuer, String> { let current = sealer_of(&signing, "auth.signing_key")?; let earlier = settled.signing_keys_verify_only(); let earlier = earlier.iter().enumerate().map(|(n, key)| { let field = format!("auth.signing_keys_verify_only[{n}]"); sealer_of(key, &field) }); let ring = shared::Ring::new(current, earlier.collect::<Result<_, _>>()?); let der = match &identity.key { Some(der) => der.to_vec(), None => { let kept_key = keep::signing_key(&kept, &ring)?; say("WARN", "no issuer.signing_key configured; signing with the key generated once for the deployment and kept in the core store sealed under core's at-rest key. Set `issuer.signing_key` (a secret reference) to hold it in your own secret store."); kept_key } }; let key = Es256Key::from_pkcs8_der(&cfg.key_id, &der)?; let origin = identity.admin_origin.clone(); let store = Arc::clone(&kept); Issuer::over(&public_url, &cfg, key, resources, origin, store, ring) }; let mut issuer = match open() { Ok(issuer) => issuer, Err(why) => { *crate::lock_of(&UNOPENED) = Some(public_url); return refused(why); } }; issuer.egress = servings.first().map(|serving| { let outbound = Arc::new(settled.outbound.clone()); (Arc::clone(&serving.transport), outbound) }); issuer.debug = debug; Ok(Some(Arc::new(issuer))) }
+    let refused = |why: String| -> Result<Option<Arc<Issuer>>, String> { if block.is_some() { Err(why) } else { say("WARN", &format!("serving nothing: {why}")); Ok(None) } }; let identity = match identity(&doc, &cfg, settled) { Ok(identity) => identity, Err(why) => return refused(why.join("; ")), }; let Some(public_url) = identity.issuer else { say("INFO", "serving nothing: public_url is not set, so it has no identity"); return Ok(None); }; let kept = match node.store() { Some(store) if names_store(&doc) => Arc::clone(store), _ => { return refused("BUSBAR-3120: no core store is open to keep issuer clients, codes and tokens".to_owned()); } }; let servings = node.servings(); let resources = resources(&servings); if resources.is_empty() { say("INFO", &format!("serving nothing: {NO_RESOURCE}")); return Ok(None); } let Some(signing) = settled.signing_key() else { return refused(NO_CUSTODY.to_owned()); }; let open = || -> Result<Issuer, String> { let current = sealer_of(&signing, "auth.signing_key", custody)?; let earlier = settled.signing_keys_verify_only(); let earlier = earlier.iter().enumerate().map(|(n, key)| { let field = format!("auth.signing_keys_verify_only[{n}]"); sealer_of(key, &field, custody) }); let ring = shared::Ring::new(current, earlier.collect::<Result<_, _>>()?); let der = match &identity.key { Some(der) => der.to_vec(), None => { let kept_key = keep::signing_key(&kept, &ring)?; say("WARN", "no issuer.signing_key configured; signing with the key generated once for the deployment and kept in the core store sealed under core's at-rest key. Set `issuer.signing_key` (a secret reference) to hold it in your own secret store."); kept_key } }; let key = Es256Key::from_pkcs8_der(&cfg.key_id, &der)?; let origin = identity.admin_origin.clone(); let store = Arc::clone(&kept); Issuer::over(&public_url, &cfg, key, resources, origin, store, ring) }; let mut issuer = match open() { Ok(issuer) => issuer, Err(why) => { *crate::lock_of(&UNOPENED) = Some(public_url); return refused(why); } }; issuer.egress = servings.first().map(|serving| { let outbound = Arc::new(settled.outbound.clone()); (Arc::clone(&serving.transport), outbound) }); issuer.debug = debug; Ok(Some(Arc::new(issuer))) }
 }
 
 impl Issuer {
@@ -605,7 +611,11 @@ impl Door for Issuer {
         Some(Box::pin(self.through(method, target, request, None)))
     }
 
-    busbar_engine::impl_one! { fn issues_for(&self, audience: &str) -> Option<&str> { self.server.config().protected_resources.as_deref()?.iter().any(|r| r == audience).then_some(self.origin.as_str()) } }
+    busbar_engine::impl_one! {
+        fn issues_for(&self, audience: &str) -> Option<&str> { self.server.config().protected_resources.as_deref()?.iter().any(|r| r == audience).then_some(self.origin.as_str()) }
+        fn claims(&self, path: &str) -> bool { PATHS.contains(&path) && !(path == "/par" && self.metadata.is_some()) }
+        fn unbound(&self, head: Records<'_>) -> bool { sender::is_unbound(head) }
+    }
 
     fn verify<'a>(
         &'a self,

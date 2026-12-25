@@ -142,6 +142,9 @@ pub fn ip_is_cloud_metadata(addr: &IpAddr) -> bool {
     const METADATA_V6: &[Ipv6Addr] = &[
         Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254),
         Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x23),
+        Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x254),
+        Ipv6Addr::new(0xfd00, 0x00c1, 0, 0, 0, 0, 0xa9fe, 0xa9fe),
+        Ipv6Addr::new(0xfd00, 0x0042, 0, 0, 0, 0, 0, 0x42),
     ];
     fn is_metadata_v4(v4: &Ipv4Addr) -> bool {
         v4.is_link_local() || NON_LINK_LOCAL_V4.contains(v4)

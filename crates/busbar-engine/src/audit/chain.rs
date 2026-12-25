@@ -33,7 +33,7 @@ const ED25519: &str = "ed25519";
 const LINES_MAX: usize = 1_024;
 const RING: u64 = 1024;
 const SCAN_POSITIONS: u64 = 64;
-const CUT_BATCH: u64 = 2_048;
+const CUT_BATCH: u64 = 256;
 const RETAIN_TAIL: u64 = 512;
 pub(super) const HELD_MOST: (usize, usize) = (65_536, 64 * 1024 * 1024);
 const RENEW_EVERY: Duration = Duration::from_millis(super::restart::LEASE_TTL_MS / 3);
@@ -51,7 +51,11 @@ pub(super) struct Line {
 }
 
 impl Line {
-    impl_one! { fn rendered_text(&self) -> Arc<str> { self.text.as_ref().map_or_else(|| line_from_body(&self.body, self.at).and_then(|l| l.text).unwrap_or_else(|| Arc::from("")), Arc::clone) } }
+    impl_one! { fn rendered_text(&self) -> Arc<str> { render_line(self.at, self.text.as_ref().map(Arc::clone), &self.body) } }
+}
+
+impl_one! {
+    fn render_line(at: u64, text: Option<Arc<str>>, body: &[u8]) -> Arc<str> { text.unwrap_or_else(|| line_from_body(body, at).and_then(|l| l.text).unwrap_or_else(|| Arc::from(""))) }
 }
 
 #[derive(Clone, Debug)]
@@ -104,7 +108,7 @@ pub(super) struct Chain {
     // Pending positions committed together with their successor so staged runs are never split.
     joined: BTreeSet<u64>,
     limits: (usize, usize),
-    durable: bool,
+    pub(super) durable: bool,
     dropping: bool,
     dropped: u64,
     batches: u64,
@@ -119,6 +123,7 @@ pub(super) struct Chain {
     scratch: Writer,
     frame: Writer,
     text_buf: String,
+    hash_buf: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -330,45 +335,48 @@ impl Chain {
     impl_one! {
         fn line(&self, seq: u64) -> Option<&Line> { let first = self.lines.front()?.seq; let at = usize::try_from(seq.checked_sub(first)?).ok()?; self.lines.get(at) }
         // Encodes `audit.link_line.v1` and hashes the fingerprint in one pass with reused buffers and precomputed constant blocks, matching `publish`.
-        pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) -> Option<(u64, [u8; 32])> {
+        pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) -> Option<(u64, [u8; 32])> { self.link_unit_mode(sealed, node, linked_ms, true) }
+        pub(super) fn try_link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) -> Option<(u64, [u8; 32])> { self.link_unit_mode(sealed, node, linked_ms, false) }
+        fn link_unit_mode(&mut self, sealed: &Sealed, node: u64, linked_ms: u64, drop_on_full: bool) -> Option<(u64, [u8; 32])> {
             const SCRATCH_ZERO3: [u8; 24] = [0; 24]; const SCRATCH_ZERO2: [u8; 16] = [0; 16]; const SCRATCH_EMPTY_ZERO10: [u8; 84] = [0; 84];
             const SCRATCH_ZERO16: [u8; 20] = { let mut a = [0u8; 20]; a[3] = 16; a };
             const HASH_ZERO_EMPTY2: [u8; 32] = { let mut a = [0u8; 32]; a[7] = 8; a };
             const HASH_COUNT_ZERO: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 5, b'C', b'o', b'u', b'n', b't', 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0];
             const HASH_MID_ZEROS: [u8; 136] = { let mut a = [0u8; 136]; (a[55], a[71], a[87], a[103], a[119]) = (8, 8, 8, 8, 8); a };
             const HASH_ZERO32: [u8; 40] = { let mut a = [b'0'; 40]; let mut i = 0; while i < 7 { a[i] = 0; i += 1; } a[7] = 32; a };
-            fn frame(h: &mut busbar_crypto::Sha256, bytes: &[u8]) { h.update(&length(bytes)); h.update(bytes); }
-            fn put_text(w: &mut Writer, h: &mut busbar_crypto::Sha256, s: &str) { w.text(s); frame(h, s.as_bytes()); }
-            fn put_num(w: &mut Writer, h: &mut busbar_crypto::Sha256, n: u64) { w.num(n); frame(h, &n.to_be_bytes()); }
+            fn frame(h: &mut Vec<u8>, bytes: &[u8]) { h.extend_from_slice(&length(bytes)); h.extend_from_slice(bytes); }
+            fn put_text(w: &mut Writer, h: &mut Vec<u8>, s: &str) { w.text(s); frame(h, s.as_bytes()); }
+            fn put_num(w: &mut Writer, h: &mut Vec<u8>, n: u64) { w.num(n); frame(h, &n.to_be_bytes()); }
             let (unit, (outcome, step, finish)) = (&sealed.unit, ended(sealed.unit.end));
             let ((tag, val), op_class, wall) = (unit.key.as_deref().map_or(("arrival", ""), |k| ("principal", k)), if unit.instance == ADMIN { "admin" } else { "data" }, unit.arrived_ms / 1000);
             let step_lower = match step { Some("Approve") => "approve", Some("Route") => "route", Some("Admit") => "admit", _ => "" };
-            self.scratch.clear(); let mut hasher = busbar_crypto::Sha256::new();
-            let (w, h) = (&mut self.scratch, &mut hasher);
+            self.scratch.clear(); self.hash_buf.clear();
+            let (w, h) = (&mut self.scratch, &mut self.hash_buf);
             for s in [tag, val] { put_text(w, h, s); } for n in [unit.request_id, 0] { put_num(w, h, n); } put_text(w, h, op_class);
             self.text_buf.clear(); let has_dest = if let Some(member) = &unit.member { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); self.text_buf.push_str(member); true } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); true } else { false };
-            w.opt_text(has_dest.then_some(self.text_buf.as_str())); frame(h, self.text_buf.as_bytes()); w.extend(&SCRATCH_ZERO3); h.update(&HASH_ZERO_EMPTY2);
+            w.opt_text(has_dest.then_some(self.text_buf.as_str())); frame(h, self.text_buf.as_bytes()); w.extend(&SCRATCH_ZERO3); h.extend_from_slice(&HASH_ZERO_EMPTY2);
             for n in [wall, 0, node] { put_num(w, h, n); } for s in ["request", outcome] { put_text(w, h, s); } w.opt_text(step); frame(h, step_lower.as_bytes()); put_text(w, h, finish); put_num(w, h, 0); put_text(w, h, "0");
             for n in [0, u64::try_from(unit.classes.len()).unwrap_or(u64::MAX)] { put_num(w, h, n); }
-            for (class, micros) in &unit.classes { put_text(w, h, class); self.text_buf.clear(); write_decimal(&mut self.text_buf, u128::from(*micros), MICROS); put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO2); h.update(&HASH_COUNT_ZERO); }
-            for n in [0, u64::from(sealed.fee_count), 0] { put_num(w, h, n); } w.extend(&SCRATCH_EMPTY_ZERO10); h.update(&HASH_MID_ZEROS); put_num(w, h, unit.arrived_ms);
+            for (class, micros) in &unit.classes { put_text(w, h, class); self.text_buf.clear(); write_decimal(&mut self.text_buf, u128::from(*micros), MICROS); put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO2); h.extend_from_slice(&HASH_COUNT_ZERO); }
+            for n in [0, u64::from(sealed.fee_count), 0] { put_num(w, h, n); } w.extend(&SCRATCH_EMPTY_ZERO10); h.extend_from_slice(&HASH_MID_ZEROS); put_num(w, h, unit.arrived_ms);
             self.text_buf.clear(); self.text_buf.push_str(unit.group.as_deref().unwrap_or_default()); self.text_buf.push('\u{1f}'); self.text_buf.push_str(unit.named.as_deref().unwrap_or_default()); self.text_buf.push('\u{1f}'); self.text_buf.push_str(unit.provider.as_deref().unwrap_or_default());
-            put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO16); h.update(&HASH_ZERO32);
+            put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO16); h.extend_from_slice(&HASH_ZERO32);
             for n in [u64::from(unit.status), 0, unit.total_us, 0, u64::from(unit.attempts)] { put_num(w, h, n); }
             w.extend(&SCRATCH_ZERO2); let (state, reason) = delivery(unit); for s in [state, reason.unwrap_or_default()] { put_text(w, h, s); } put_num(w, h, unit.body_bytes);
             let (seq, prev) = (self.seq + 1, self.head); for raw in [&linked_ms.to_be_bytes()[..], &seq.to_be_bytes()[..], &prev[..]] { frame(h, raw); }
-            let hash = hasher.finish();
+            let hash = busbar_crypto::sha256(h); if h.capacity() > 8192 { h.shrink_to(2048); }
             let mut line = Line { seq, at: 0, prev_hash: prev, hash, wall, text: None, body: Arc::from([]) };
             self.frame.clear(); self.frame.text(body::LINK_TAG).text(LINK_V1).num(seq).bytes(&prev).bytes(&line.hash).num(linked_ms); self.frame.extend(self.scratch.as_slice());
             let body: Arc<[u8]> = Arc::from(self.frame.as_slice()); line.body = Arc::clone(&body);
             let head = PendingHead::Known(super::heads::Head { node, seq: line.seq, hash: line.hash, wall: line.wall }, unit.instance != ADMIN && unit.end == End::Completed && (200..300).contains(&unit.status));
-            line.at = self.journal(body, linked_ms, head); if line.at == 0 { return None; } let linked = (line.seq, line.hash); self.push(line); Some(linked)
+            line.at = self.journal_checked(body, linked_ms, head, drop_on_full); if line.at == 0 { return None; } let linked = (line.seq, line.hash); self.push(line); Some(linked)
         }
     }
 
     impl_one! {
         // Bounded by `HELD_MOST` so a prolonged store outage cannot OOM the process.
-        fn journal(&mut self, body: Arc<[u8]>, at_ms: u64, head: PendingHead) -> u64 { let add = body.len() + HEADER; while !self.durable && !self.pending.is_empty() && self.full(1, add) { self.unqueue(); } if self.durable && self.full(1, add) { self.dropped = self.dropped.saturating_add(1); crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1); if !std::mem::replace(&mut self.dropping, true) { warn("audit: the uncommitted journal is full; audit lines are dropped until it commits"); } return 0; } self.dropping = false; self.pending_bytes += add; self.pending.push_back((Class::Transaction, at_ms / 1000, body)); self.pending_heads.push_back(head); self.row() }
+        fn journal(&mut self, body: Arc<[u8]>, at_ms: u64, head: PendingHead) -> u64 { self.journal_checked(body, at_ms, head, true) }
+        fn journal_checked(&mut self, body: Arc<[u8]>, at_ms: u64, head: PendingHead, drop_on_full: bool) -> u64 { let add = body.len() + HEADER; while !self.durable && !self.pending.is_empty() && self.full(1, add) { self.unqueue(); } if self.durable && self.full(1, add) { if drop_on_full { self.dropped = self.dropped.saturating_add(1); crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1); if !std::mem::replace(&mut self.dropping, true) { warn("audit: the uncommitted journal is full; audit lines are dropped until it commits"); } } return 0; } self.dropping = false; self.pending_bytes += add; self.pending.push_back((Class::Transaction, at_ms / 1000, body)); self.pending_heads.push_back(head); self.row() }
         fn held(&self) -> usize { self.taken.0 + self.pending.len() }
         fn full(&self, frames: usize, bytes: usize) -> bool { self.held() + frames > HELD_MOST.0 || self.taken.1.saturating_add(self.pending_bytes).saturating_add(bytes) > HELD_MOST.1 }
         fn unqueue(&mut self) -> bool { if let Some((_, _, body)) = self.pending.pop_front() { self.pending_bytes = self.pending_bytes.saturating_sub(body.len() + HEADER); matches!(self.pending_heads.pop_front(), Some(PendingHead::Known(_, true))) } else { false } }
@@ -494,7 +502,9 @@ struct Plan {
 
 struct Page {
     plan: Plan,
-    cover: Vec<Arc<str>>,
+    cover: Vec<(u64, Arc<str>)>,
+    cover_need: Option<(u64, u64, u64, bool)>,
+    journal_base: u64,
     stamps: Vec<Stamp>,
     anchor: Option<Stamp>,
     anchor_at: Option<u64>,
@@ -502,7 +512,7 @@ struct Page {
 }
 
 impl_one! {
-    pub(super) fn prune_live_use(live_use: &mut super::UseIndex, keep_a: &[u64], keep_b: &[u64], now: u64) { live_use.retain(|bucket, wins| { let period = bucket.split_once('@').map_or("", |(_, r)| r.split('#').next().unwrap_or("")); let span = match period { "minute" => 60, "hour" => 3600, "day" => 86_400, _ => 31 * 86_400 }; wins.retain(|w, _| *w == 0 || keep_a.contains(w) || keep_b.contains(w) || w.saturating_add(span) > now); !wins.is_empty() }); }
+    pub(super) fn prune_live_use(live_use: &mut super::UseIndex, keep_a: &[u64], keep_b: &[u64], now: u64) { live_use.retain(|bucket, wins| { let period = bucket.rsplit_once('@').map_or("", |(_, r)| r.split('#').next().unwrap_or("")); let span = match period { "minute" => 60, "hour" => 3600, "day" => 86_400, _ => 31 * 86_400 }; wins.retain(|w, _| *w == 0 || keep_a.contains(w) || keep_b.contains(w) || w.saturating_add(span) > now); !wins.is_empty() }); }
     async fn plane_drain_task(node: Arc<Node>) { let ledger = node.ledger(); while !ledger.finishing.load(Ordering::Acquire) { let notified = ledger.plane_notify.notified(); tokio::pin!(notified); notified.as_mut().enable(); if !ledger.has_plane_rows() { tokio::select! { () = notified => {} () = carriers::sleep(Duration::from_millis(25)) => {} } continue; } let (ok, count) = ledger.drain_plane_step().await; if !ok || count == 0 { carriers::sleep(Duration::from_millis(5)).await; } } }
 }
 
@@ -520,16 +530,15 @@ impl_one! {
 impl Ledger {
     impl_one! {
         /// Binds deployment/notary keys and starts the background notary and money tasks.
-        pub fn notarize(node: &Arc<Node>, every_ms: u64, at_rest_key: Option<busbar_plugin_sdk::secure::SecureVec>) -> Result<Running, Refusal> { let every_ms = every_ms.clamp(1, 1000); let (bound, answer) = std::sync::mpsc::channel(); let (opened, opening) = std::sync::mpsc::channel(); let (drained, finished) = std::sync::mpsc::channel(); if !node.ledger().cursor_key_configured() { if let Some(k) = at_rest_key.as_deref() { let dk = busbar_crypto::sha256_parts(&[b"busbar.audit.cursor.v2\0", k]); node.ledger().set_cursor_keys(Some(&[dk])); } } *lock(&node.ledger().drained) = Some(finished); let (node, mnode, m_drained) = (Arc::clone(node), Arc::clone(node), drained.clone()); let notary_run = carriers::background("busbar-notary", move || { let pnode = Arc::clone(&node); let plane_drain = plane_drain_task(pnode); let task = async move { let bind = bind(&node, every_ms, at_rest_key.as_deref()).await; let ok = bind.is_ok(); let _ = bound.send(bind); if !ok { return; } node.ledger().notary_live.store(true, Ordering::Release); node.ledger().seal_predecessors().await; let (every, mut renewed, mut last_stamp, mut settled) = (Duration::from_millis(every_ms), std::time::Instant::now(), std::time::Instant::now(), false); while !node.ledger().finishing.load(Ordering::Acquire) { let mut tick = false; tokio::select! { () = carriers::sleep(every) => { tick = true; } () = node.ledger().intake_notify.notified() => {} } let ledger = node.ledger(); if !settled || !ledger.notary_idle() { ledger.flush_intake_async().await; if ledger.has_plane_rows() { tokio::task::yield_now().await; } let stamped = if tick || !settled || last_stamp.elapsed() >= every { last_stamp = std::time::Instant::now(); ledger.seal_queued_page("live") } else { true }; let flushed = ledger.flush_sealing().await; let cut_done = ledger.cut().await; settled = stamped && flushed && cut_done; }
-                if renewed.elapsed() >= RENEW_EVERY { renewed = std::time::Instant::now(); ledger.registry_step(false).await; } tokio::task::yield_now().await; } node.ledger().plane_notify.notify_waiters(); let mut last_progress = std::time::Instant::now(); let max_deadline = last_progress + Duration::from_secs(60); while !node.ledger().plane_rows_drained() && last_progress.elapsed() < Duration::from_secs(8) && std::time::Instant::now() < max_deadline { let (ok, count) = node.ledger().drain_intake_step().await; if count > 0 { last_progress = std::time::Instant::now(); }
-                if !ok || count == 0 { carriers::sleep(Duration::from_millis(50)).await; } } let mut notary_res = Ok(()); if !node.ledger().plane_rows_drained() { let msg = "shutdown ended with unpersisted plane audit rows".to_owned(); warn(&msg); notary_res = Err(msg); } let _ = node.ledger().flush().await; let stamped = node.ledger().stamp_final() || { let _ = node.ledger().flush().await; node.ledger().stamp_final() }; if stamped && node.ledger().flush().await { node.ledger().registry_step(true).await; } else if notary_res.is_ok() { notary_res = Err("shutdown ended with unpersisted audit chain frames".to_owned()); } node.ledger().notary_live.store(false, Ordering::Release); let _ = drained.send(notary_res); }; vec![Box::pin(task) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>, Box::pin(plane_drain)] })?; let money_run = match carriers::background("busbar-money", move || { vec![Box::pin(money_task(mnode, every_ms, opened, m_drained)) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>] }) { Ok(run) => run, Err(err) => { notary_run.stop(); return Err(err); } }; let running = notary_run.merge(money_run); let ended = |what: &str| Refusal::new(BOOT_FATAL, format!("{what}: its thread ended before it was ready")); let bound = answer.recv().unwrap_or_else(|_| Err(ended("the audit notary"))); let money = opening.recv().unwrap_or_else(|_| Err(ended("the money writer"))); match bound.and(money) { Ok(()) => Ok(running), Err(refusal) => { running.stop(); Err(refusal) } } }
+        pub fn notarize(node: &Arc<Node>, every_ms: u64, at_rest_key: Option<busbar_plugin_sdk::secure::SecureVec>) -> Result<Running, Refusal> { let every_ms = every_ms.clamp(1, 1000); let (bound, answer) = std::sync::mpsc::channel(); let (opened, opening) = std::sync::mpsc::channel(); let (drained, finished) = std::sync::mpsc::channel(); if !node.ledger().cursor_key_configured() { if let Some(k) = at_rest_key.as_deref() { let dk = busbar_crypto::sha256_parts(&[b"busbar.audit.cursor.v2\0", k]); node.ledger().set_cursor_keys(Some(&[dk])); } } *lock(&node.ledger().drained) = Some(finished); let (node, mnode, m_drained) = (Arc::clone(node), Arc::clone(node), drained.clone()); let notary_run = carriers::background("busbar-notary", move || { let pnode = Arc::clone(&node); let plane_drain = plane_drain_task(pnode); let snode = Arc::clone(&node); let (seal_tx, seal_rx) = tokio::sync::oneshot::channel::<()>(); let seal_task = async move { if seal_rx.await.is_ok() { snode.ledger().seal_predecessors().await; } }; let task = async move { let bind = bind(&node, every_ms, at_rest_key.as_deref()).await; let ok = bind.is_ok(); let _ = bound.send(bind); if !ok { return; } node.ledger().notary_live.store(true, Ordering::Release); let _ = seal_tx.send(()); let (every, mut renewed, mut last_stamp, mut settled, mut released_after_first) = (Duration::from_millis(every_ms), std::time::Instant::now(), std::time::Instant::now(), false, false); while !node.ledger().finishing.load(Ordering::Acquire) { let mut tick = false; tokio::select! { () = carriers::sleep(every) => { tick = true; } () = node.ledger().intake_notify.notified() => { node.ledger().intake_woken.store(false, Ordering::Release); } } let ledger = node.ledger(); if !settled || !ledger.notary_idle() { ledger.flush_intake_async().await; if ledger.has_plane_rows() { tokio::task::yield_now().await; } let stamped = if tick || !settled || last_stamp.elapsed() >= every { last_stamp = std::time::Instant::now(); ledger.seal_queued_page("live") } else { true }; let flushed = ledger.flush_sealing().await; let cut_done = ledger.cut().await; settled = stamped && flushed && cut_done; if !released_after_first && settled && ledger.state().seq > 0 { released_after_first = true; let _ = carriers::release_boot_pages(); } }
+                if renewed.elapsed() >= RENEW_EVERY { renewed = std::time::Instant::now(); ledger.registry_step(false).await; } tokio::task::yield_now().await; } let mut notary_res = node.ledger().drain_before_final_stamp().await; let stamped = node.ledger().stamp_final() || { let _ = node.ledger().flush().await; node.ledger().stamp_final() }; if stamped && node.ledger().flush().await && node.ledger().shutdown_drained() { node.ledger().registry_step(true).await; } else if notary_res.is_ok() { notary_res = Err("shutdown ended with unpersisted audit chain frames".to_owned()); } node.ledger().notary_live.store(false, Ordering::Release); let _ = drained.send(notary_res); }; vec![Box::pin(task) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>, Box::pin(plane_drain), Box::pin(seal_task)] })?; let money_run = match carriers::background("busbar-money", move || { let cnode = Arc::clone(&mnode); let (cold_tx, cold_rx) = tokio::sync::oneshot::channel::<()>(); let cold_task = cold_read_task(cnode, cold_rx); vec![Box::pin(money_task(mnode, every_ms, opened, m_drained, cold_tx)) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>, Box::pin(cold_task)] }) { Ok(run) => run, Err(err) => { notary_run.stop(); return Err(err); } }; let running = notary_run.merge(money_run); let ended = |what: &str| Refusal::new(BOOT_FATAL, format!("{what}: its thread ended before it was ready")); let bound = answer.recv().unwrap_or_else(|_| Err(ended("the audit notary"))); let money = opening.recv().unwrap_or_else(|_| Err(ended("the money writer"))); match bound.and(money) { Ok(()) => Ok(running), Err(refusal) => { running.stop(); Err(refusal) } } }
     }
 
     impl_one! {
         // Admission stops an eighth before the bound, so what is already admitted still has its lines kept.
         pub(super) fn note_room(&self, chain: &Chain) { self.chain_rows.store(if chain.durable { chain.held() } else { 0 }, Ordering::Release); self.chain_bytes.store(if chain.durable { chain.taken.1.saturating_add(chain.pending_bytes) } else { 0 }, Ordering::Release); self.journal_full.store(chain.durable && chain.full(HELD_MOST.0 / 8, HELD_MOST.1 / 8), Ordering::Release); }
         // Commits the backlog while units that end meanwhile are still sealed, so a slow store stalls no metering.
-        async fn flush_sealing(&self) -> bool { let flush = self.flush(); tokio::pin!(flush); loop { tokio::select! { biased; flushed = &mut flush => return flushed, () = self.intake_notify.notified() => { self.flush_intake_blocks(1); if self.intake_len.load(Ordering::Acquire) != 0 { self.intake_notify.notify_one(); } tokio::task::yield_now().await; } } } }
+        async fn flush_sealing(&self) -> bool { let flush = self.flush(); tokio::pin!(flush); loop { tokio::select! { biased; flushed = &mut flush => return flushed, () = self.intake_notify.notified() => { self.intake_woken.store(false, Ordering::Release); self.flush_intake_blocks(1); if self.intake_len.load(Ordering::Acquire) != 0 { self.notify_intake(); } tokio::task::yield_now().await; } } } }
         pub(super) fn stamp(&self) { let _ = self.seal_page("live"); }
         // Signs the one-shot `final` page after data-plane drain; no further stamps are signed after it.
         fn stamp_final(&self) -> bool { self.seal_page("final") }
@@ -537,6 +546,8 @@ impl Ledger {
 
     impl_one! {
         fn notary_idle(&self) -> bool { if self.intake_len.load(Ordering::Acquire) != 0 || self.refused.load(Ordering::Acquire) != 0 || self.intake_draining.load(Ordering::Acquire) || self.plane_audit.2.load(Ordering::Acquire) != 0 { return false; } let chain = &self.state().chain; (chain.sealed || chain.seq <= chain.stamped) && chain.held() == 0 }
+        pub(super) fn shutdown_drained(&self) -> bool { if self.intake_len.load(Ordering::Acquire) != 0 || self.intake_draining.load(Ordering::Acquire) || self.refused.load(Ordering::Acquire) != 0 || !self.plane_rows_drained() { return false; } let chain = &self.state().chain; (self.wal.get().is_none() && !chain.durable) || chain.held() == 0 }
+        pub(super) async fn drain_before_final_stamp(&self) -> Result<(), String> { self.plane_notify.notify_waiters(); let mut last_progress = std::time::Instant::now(); let max_deadline = last_progress + Duration::from_secs(60); while !self.shutdown_drained() && last_progress.elapsed() < Duration::from_secs(8) && std::time::Instant::now() < max_deadline { let before = (self.intake_len.load(Ordering::Acquire), self.refused.load(Ordering::Acquire), self.state().chain.held()); let (plane_ok, plane_count) = self.drain_intake_step().await; let flushed = self.flush().await; self.flush_intake(); let after = (self.intake_len.load(Ordering::Acquire), self.refused.load(Ordering::Acquire), self.state().chain.held()); let progressed = plane_count > 0 || after != before; if progressed { last_progress = std::time::Instant::now(); }; if !self.shutdown_drained() && (!plane_ok || !flushed || !progressed) { carriers::sleep(Duration::from_millis(50)).await; } } if !self.plane_rows_drained() { let msg = "shutdown ended with unpersisted plane audit rows".to_owned(); warn(&msg); return Err(msg); }; if !self.shutdown_drained() { let msg = "shutdown ended with unpersisted audit intake, refusals, or journal frames".to_owned(); warn(&msg); return Err(msg); } Ok(()) }
     }
 
     impl_one! {
@@ -698,9 +709,17 @@ impl Ledger {
     }
 
     // Refreshes sibling nodes' metering/budget totals, shared rate-card history, and unexpired local budget windows.
-    async fn cold_read(&self, store: &crate::store::CoreStore) -> Result<(), String> {
+    async fn cold_read(
+        &self,
+        store: &crate::store::CoreStore,
+        include_total: bool,
+    ) -> Result<(), String> {
         let now = now_ms() / 1000;
-        let windows = self.budget_windows(now);
+        let mut windows = self.budget_windows(now);
+        let read_total = include_total || self.has_total_limit();
+        if !read_total {
+            windows.retain(|&w| w != 0);
+        }
         let (past, budgets) =
             super::money::hydrate(store, (now - now % 86_400, &windows), self.node).await?;
         let cur_prices = Arc::clone(&super::read(&self.prices));
@@ -727,6 +746,13 @@ impl Ledger {
         let now2 = now_ms() / 1000;
         let current = self.budget_windows(now2);
         let mut state = self.state();
+        if !read_total {
+            for (b, w) in &mut state.budgets {
+                if let Some(c) = w.remove(&0) {
+                    indexed.entry(b.clone()).or_default().insert(0, c);
+                }
+            }
+        }
         (state.past, state.budgets) = (past, indexed);
         prune_live_use(&mut state.live_use, &windows, &current, now2);
         state.last_use_prune = now2;
@@ -828,7 +854,7 @@ impl Ledger {
 
     impl_one! {
         /// Shutdown, after the data plane drained: waits for the notary, money writer, and audit journal worker to finish cleanly.
-        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); self.intake_notify.notify_waiters(); self.plane_notify.notify_waiters(); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { if why.starts_with("money writer") { first_err = Some(why); } else { first_err.get_or_insert(why); } } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); first_err = Some(msg); break; } } } } let jres = self.journal.drain_pending(deadline); if let Err(why) = jres { first_err.get_or_insert(why); } match first_err { Some(err) => Err(err), None if !self.plane_rows_drained() => Err("plane audit rows remained unpersisted at shutdown".to_owned()), None => Ok(()) } }
+        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); self.intake_notify.notify_waiters(); self.plane_notify.notify_waiters(); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { if why.starts_with("money writer") { first_err = Some(why); } else { first_err.get_or_insert(why); } } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); first_err = Some(msg); break; } } } } let jres = self.journal.drain_pending(deadline); if let Err(why) = jres { first_err.get_or_insert(why); } match first_err { Some(err) => Err(err), None if !self.shutdown_drained() => Err("shutdown ended with unpersisted audit intake, refusals, plane rows, or journal frames".to_owned()), None => Ok(()) } }
     }
 
     fn seal_page(&self, kind: &'static str) -> bool {
@@ -886,7 +912,7 @@ impl Ledger {
         if chain.stamps.len() >= chain.retained() {
             chain.stamps.pop_front();
         }
-        if chain.spans.len() >= LINES_MAX {
+        if !chain.durable && chain.spans.len() >= LINES_MAX {
             chain.spans.pop_front();
         }
         chain.spans.push_back((stamp.at, stamp.from, stamp.to));
@@ -926,6 +952,7 @@ impl Ledger {
         let committed = self.wal.get().map_or(0, |wal| wal.sequence());
         let intake = self.intake_len.load(Ordering::Acquire);
         let plane = self.plane_audit.2.load(Ordering::Acquire);
+        let rowless_dropped = self.rowless_dropped.load(Ordering::Relaxed);
         let (
             durable,
             staged,
@@ -946,7 +973,9 @@ impl Ledger {
                 c.batches,
                 c.committed_requests,
                 c.commit_errors,
-                c.dropped.saturating_add(overflow as u64),
+                c.dropped
+                    .saturating_add(overflow as u64)
+                    .saturating_add(rowless_dropped),
             )
         };
         format!(
@@ -1014,45 +1043,8 @@ impl Ledger {
         Ok(self.range_json(from, to, &page))
     }
 
-    async fn evidence(&self, page: &mut Page) {
-        let missing = std::mem::take(&mut page.missing);
-        if let (Some(journal), false) = (self.wal.get(), missing.is_empty()) {
-            for at in missing {
-                let read = journal
-                    .frames_at(at, 1)
-                    .await
-                    .ok()
-                    .and_then(|mut frames| frames.pop());
-                let stamp = read
-                    .and_then(|frame| StampBody::decode(&frame.body))
-                    .filter(|body| body.node == self.node);
-                match stamp {
-                    Some(body) => page.stamps.push(Stamp {
-                        at,
-                        from: body.from,
-                        to: body.to,
-                        fingerprint: body.fingerprint,
-                        kind: if body.kind == "final" {
-                            "final"
-                        } else {
-                            "live"
-                        },
-                        stamped_ms: body.stamped_ms,
-                        text: Some(Arc::from(body.json(at))),
-                        signature: body.signature,
-                    }),
-                    None => page.plan.incomplete = true,
-                }
-            }
-        } else if !missing.is_empty() {
-            page.plan.incomplete = true;
-        }
-        page.stamps.sort_by_key(|stamp| stamp.at);
-        page.anchor = page
-            .stamps
-            .iter()
-            .find(|stamp| Some(stamp.at) == page.anchor_at)
-            .cloned();
+    impl_one! {
+        async fn evidence(&self, page: &mut Page) { let missing = std::mem::take(&mut page.missing); if let (Some(journal), false) = (self.wal.get(), missing.is_empty()) { for at in missing { let read = journal.frames_at(at, 1).await.ok().and_then(|mut frames| frames.pop()); let stamp = read.and_then(|frame| StampBody::decode(&frame.body)).filter(|body| body.node == self.node); match stamp { Some(body) => page.stamps.push(Stamp { at, from: body.from, to: body.to, fingerprint: body.fingerprint, kind: if body.kind == "final" { "final" } else { "live" }, stamped_ms: body.stamped_ms, text: Some(Arc::from(body.json(at))), signature: body.signature }), None => page.plan.incomplete = true } } } else if !missing.is_empty() { page.plan.incomplete = true; }; if let Some((missing_from, cover_to, stamp_at, is_future)) = page.cover_need.take() { if let Some(journal) = self.wal.get() { let mut have: BTreeSet<u64> = page.cover.iter().map(|(seq, _)| *seq).collect(); let wanted_count = usize::try_from(cover_to.saturating_sub(missing_from).saturating_add(1)).unwrap_or(usize::MAX); let mut have_missing = (missing_from..=cover_to).filter(|s| have.contains(s)).count(); let floor = page.journal_base.saturating_add(1); let mut end_excl = stamp_at; while have_missing < wanted_count && end_excl > floor { let start = end_excl.saturating_sub(SCAN_POSITIONS).max(floor); let count = end_excl - start; match journal.frames_at(start, count).await { Ok(frames) => { let mut saw_below = false; for frame in frames.iter().filter(|f| f.class == Class::Transaction) { let Some(line) = line_from_body(&frame.body, frame.node_seq) else { continue; }; if line.seq < missing_from { saw_below = true; } else if line.seq <= cover_to && have.insert(line.seq) { page.cover.push((line.seq, line.rendered_text())); have_missing += 1; } } if saw_below { break; } } Err(why) => { warn(&format!("the audit range could not read cover lines from journal: {why}")); page.plan.incomplete = true; break; } } end_excl = start; } } page.cover.sort_by_key(|(seq, _)| *seq); let last = page.plan.records.last().map_or(0, |(seq, _)| *seq); let expected_len = usize::try_from(cover_to.saturating_sub(last)).ok(); let contiguous = expected_len == Some(page.cover.len()) && page.cover.iter().enumerate().all(|(i, (seq, _))| *seq == last.saturating_add(i as u64 + 1)); if !contiguous { page.plan.incomplete = true; if let Some(at) = page.anchor_at.take() { if is_future { page.stamps.retain(|s| s.at != at); } } } } page.stamps.sort_by_key(|stamp| stamp.at); page.anchor = page.anchor_at.and_then(|at| page.stamps.iter().find(|stamp| stamp.at == at).cloned()); if page.anchor_at.is_some() && page.anchor.is_none() { page.plan.incomplete = true; } }
     }
 
     fn plan(&self, from: u64, to: u64, cursor: Option<&str>) -> Option<Plan> {
@@ -1128,11 +1120,21 @@ impl Ledger {
         } else {
             plan.snapshot_to
         };
+        let mut raw_records = Vec::new();
         for seq in plan.next_audit..=page_end {
             match chain.line(seq) {
-                Some(line) => plan.records.push((seq, line.rendered_text())),
+                Some(line) => raw_records.push((
+                    seq,
+                    line.at,
+                    line.text.as_ref().map(Arc::clone),
+                    Arc::clone(&line.body),
+                )),
                 None => plan.incomplete = true,
             }
+        }
+        drop(state);
+        for (seq, at, text, body) in raw_records {
+            plan.records.push((seq, render_line(at, text, &body)));
         }
         if plan.scan {
             plan.scanned = (page_end + 1).saturating_sub(plan.next_audit);
@@ -1173,7 +1175,7 @@ impl Ledger {
         plan.records.sort_by_key(|(seq, _)| *seq);
         plan.scanned = count;
         plan.next_journal = end;
-        plan.exhausted = end > plan.journal_end;
+        plan.exhausted = end > plan.journal_end || plan.page_end >= plan.snapshot_to;
         plan.page_end = plan
             .records
             .last()
@@ -1196,7 +1198,8 @@ impl Ledger {
         if plan.exhausted && next_audit <= plan.to {
             plan.gaps.push((next_audit, plan.to));
         }
-        let (mut wanted, mut anchor_at, mut cover) = (Vec::new(), None, Vec::new());
+        let (mut wanted, mut anchor_at, mut cover_raw, mut cover_need) =
+            (Vec::new(), None, Vec::new(), None);
         if let (Some(&(first, _)), Some(&(last, _))) = (plan.records.first(), plan.records.last()) {
             let covering = chain.spans.get(chain.stamp_at(last)).copied();
             for &(at, from, _) in chain.spans.iter().skip(chain.stamp_at(first)) {
@@ -1205,16 +1208,36 @@ impl Ledger {
                 }
                 wanted.push(at);
             }
-            if let Some((at, _, _)) = covering.filter(|(_, from, _)| *from > last) {
-                wanted.push(at);
-            }
-            anchor_at = covering.map(|(at, _, _)| at);
-            let walked_to = covering.map_or(last, |(_, _, to)| to.min(last.saturating_add(RING)));
-            for seq in last.saturating_add(1)..=walked_to {
-                let Some(line) = chain.line(seq) else {
-                    break;
-                };
-                cover.push(line.rendered_text());
+            if let Some((at, from, to)) = covering {
+                let is_future = from > last;
+                if to > last.saturating_add(RING) {
+                    plan.incomplete = true;
+                } else {
+                    if is_future {
+                        wanted.push(at);
+                    }
+                    anchor_at = Some(at);
+                    if to > last {
+                        let mut missing_from = None;
+                        for seq in last.saturating_add(1)..=to {
+                            if let Some(line) = chain.line(seq) {
+                                cover_raw.push((
+                                    seq,
+                                    line.at,
+                                    line.text.as_ref().map(Arc::clone),
+                                    Arc::clone(&line.body),
+                                ));
+                            } else if missing_from.is_none() {
+                                missing_from = Some(seq);
+                            }
+                        }
+                        if let Some(mfrom) = missing_from {
+                            cover_need = Some((mfrom, to, at, is_future));
+                        }
+                    }
+                }
+            } else if self.notary.get().is_some() && last <= chain.stamped {
+                plan.incomplete = true;
             }
         }
         // The stamps held are copied; the rest are read back from the journal by their positions ([`Ledger::evidence`]).
@@ -1225,10 +1248,18 @@ impl Ledger {
                 Err(_) => missing.push(at),
             }
         }
+        let journal_base = chain.journal_base;
+        drop(state);
+        let cover = cover_raw
+            .into_iter()
+            .map(|(seq, at, text, body)| (seq, render_line(at, text, &body)))
+            .collect();
         plan.next_audit = next_audit;
         Some(Page {
             plan,
             cover,
+            cover_need,
+            journal_base,
             stamps,
             anchor: None,
             anchor_at,
@@ -1264,7 +1295,7 @@ impl Ledger {
             .map(|stamp| stamp.rendered_text(self.node, keys))
             .collect();
         let stamps = join(stamp_texts.iter().map(|t| &**t));
-        let cover = join(page.cover.iter().map(|text| &**text));
+        let cover = join(page.cover.iter().map(|(_, text)| &**text));
         let certs = keys
             .filter(|_| !page.stamps.is_empty())
             .map_or_else(String::new, |keys| keys.cert.text.to_string());
@@ -1898,11 +1929,40 @@ fn reverify(line: &Line, seq: u64, prev: Option<(u64, [u8; 32])>) -> Result<(), 
 }
 
 // Hydrates committed money, claims this node's watermark, flushes ticks, and drains remaining money at shutdown.
+async fn cold_read_task(node: Arc<Node>, ready: tokio::sync::oneshot::Receiver<()>) {
+    if ready.await.is_err() {
+        return;
+    }
+    let Some(store) = node.store().cloned() else {
+        return;
+    };
+    if store.store().info().durability == busbar_host::store::Durability::Ephemeral {
+        return;
+    }
+    let ledger = node.ledger();
+    let mut last_total = std::time::Instant::now();
+    while !ledger.finishing.load(Ordering::Acquire) {
+        carriers::sleep(Duration::from_millis(250)).await;
+        if ledger.finishing.load(Ordering::Acquire) {
+            break;
+        }
+        let include_total = last_total.elapsed() >= Duration::from_secs(60);
+        match ledger.cold_read(&store, include_total).await {
+            Ok(()) if include_total => last_total = std::time::Instant::now(),
+            Ok(()) => {}
+            Err(why) => warn(&format!(
+                "the money cold read failed; the last read stands: {why}"
+            )),
+        }
+    }
+}
+
 async fn money_task(
     node: Arc<Node>,
     every_ms: u64,
     opened: std::sync::mpsc::Sender<Result<(), Refusal>>,
     drained: std::sync::mpsc::Sender<Result<(), String>>,
+    cold_ready: tokio::sync::oneshot::Sender<()>,
 ) {
     let ledger = node.ledger();
     let Some(store) = node.store().cloned() else {
@@ -1915,7 +1975,7 @@ async fn money_task(
         let _ = opened.send(Err(refuse(why)));
         return;
     }
-    let writer = match ledger.cold_read(&store).await {
+    let writer = match ledger.cold_read(&store, true).await {
         Ok(()) => super::money::Writer::open(&store, ledger.node).await,
         Err(why) => Err(why),
     };
@@ -1953,9 +2013,8 @@ async fn money_task(
         .latch
         .open(super::money::mono_ms(), super::money::stall_limit(every_ms));
     let _ = opened.send(Ok(()));
+    let _ = cold_ready.send(());
     let every = Duration::from_millis(every_ms.max(50));
-    let ephemeral = store.store().info().durability == busbar_host::store::Durability::Ephemeral;
-    let mut last_cold = std::time::Instant::now();
     let mut swept: Option<std::time::Instant> = None;
     let mut prune_at = std::time::Instant::now();
     while !ledger.finishing.load(Ordering::Acquire) {
@@ -1965,15 +2024,6 @@ async fn money_task(
         }
         let _ = ledger.record_rates(&store).await;
         ledger.money_tick(&mut writer).await;
-        // On a durable shared store, refresh sibling nodes' committed money periodically (skip on single-process Ephemeral).
-        if !ephemeral && last_cold.elapsed() >= Duration::from_millis(250) {
-            last_cold = std::time::Instant::now();
-            if let Err(why) = ledger.cold_read(&store).await {
-                warn(&format!(
-                    "the money cold read failed; the last read stands: {why}"
-                ));
-            }
-        }
         // Hourly retention sweep of legacy shared usage windows past the horizon.
         if swept.is_none_or(|at| at.elapsed() >= Duration::from_secs(3600)) {
             swept = Some(std::time::Instant::now());
@@ -2067,7 +2117,7 @@ async fn bind(node: &Node, every_ms: u64, at_rest_key: Option<&[u8]>) -> Result<
     if let Some(store) = node.store() {
         // Register on host first so a forked stable identity held by a live incarnation refuses boot.
         registry = Some(
-            super::restart::Registry::register(store, ledger.node, &host, node.node_id())
+            super::restart::Registry::register(store, ledger.node, &host, node.stable_id())
                 .await
                 .map_err(refuse)?,
         );

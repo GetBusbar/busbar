@@ -268,7 +268,7 @@ impl Admin {
         Answer::new(200, body).tagged(self.etag_of(gen))
     }
 
-        pub(crate) fn hooks(&self, query: &str) -> Answer { const PREFIX: &str = "k1.hooks.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let live_doc = yaml::from_str::<Value>(&self.live().source.0).unwrap_or(Value::Null); let store = crate::rlock(&self.hooks_store); let mut items: Vec<(&String, &Value)> = store.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).map(|(n, c)| (n, c)).collect(); items.sort_by(|a, b| a.0.cmp(b.0)); items.truncate(limit.saturating_add(1)); crate::finish_keyset_page(items, limit, PREFIX, |(n, _)| (*n).clone(), |(n, c)| crate::control::hook_item_json_in(n, c, &live_doc)) }
+        pub(crate) fn hooks(&self, query: &str) -> Answer { const PREFIX: &str = "k1.hooks.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let live_doc = yaml::from_str::<Value>(&self.live().source.0).unwrap_or(Value::Null); let store = crate::rlock(&self.hooks_store); let mut items: Vec<(&String, &Value)> = store.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).map(|(n, c)| (n, c)).collect(); crate::cold_sort_by(&mut items, |a, b| a.0.cmp(b.0)); items.truncate(limit.saturating_add(1)); crate::finish_keyset_page(items, limit, PREFIX, |(n, _)| (*n).clone(), |(n, c)| crate::control::hook_item_json_in(n, c, &live_doc)) }
     }
 }
 

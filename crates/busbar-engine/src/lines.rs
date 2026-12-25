@@ -43,6 +43,7 @@ pub(crate) struct LineAdmission {
     pub(crate) group: Option<String>,
     pub(crate) minted_via: Option<(String, String)>,
     pub(crate) ticket_record: Vec<u8>,
+    pub(crate) ticketed: bool,
 }
 
 /// The environment variable a line session's credential is read from.
@@ -266,6 +267,7 @@ impl LineSession {
                 .as_ref()
                 .map(|(i, c)| (i.as_str(), c.as_str())),
             ticket_record: self.admission.ticket_record.as_slice(),
+            ticketed: self.admission.ticketed,
             node: Some(&self.node),
             principal: Some(&self.admission.principal),
             line: Some(&ctx),
@@ -324,9 +326,10 @@ fn pick_line_serving(servings: &[Serving]) -> Result<Option<(usize, Route)>, Str
 }
 
 impl_one! {
-    fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), String> { std::thread::Builder::new().name(name.into()).spawn(run).map(drop).map_err(|e| format!("cannot start the {name} thread: {e}")) }
-    /// Waits `grace` for `units` to end, then drops the rest with every sender they hold.
-    async fn drain(units: &mut JoinSet<()>, grace: Duration) { let ended = async { while units.join_next().await.is_some() {} }; if tokio::time::timeout(grace, ended).await.is_err() { units.shutdown().await; } }
+    fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<std::thread::JoinHandle<()>, String> { std::thread::Builder::new().name(name.into()).spawn(run).map_err(|e| format!("cannot start the {name} thread: {e}")) }
+    /// Waits `grace` for `units` to end, then drops the rest with every sender they hold. Returns `true` only when every unit completed without timeout or panic.
+    async fn drain(units: &mut JoinSet<()>, grace: Duration) -> bool { let mut clean = true; let ended = async { while let Some(res) = units.join_next().await { if res.is_err() { clean = false; } } }; if tokio::time::timeout(grace, ended).await.is_err() { units.shutdown().await; return false; } clean }
+    async fn await_writer_drain(done_rx: oneshot::Receiver<Result<(), String>>, handle: std::thread::JoinHandle<()>, grace: Duration) -> Result<(), String> { match tokio::time::timeout(grace, done_rx).await { Ok(Ok(Ok(()))) => { let _ = handle.join(); Ok(()) } Ok(Ok(Err(err))) => { let _ = handle.join(); Err(err) } Ok(Err(_)) => Err("the stdout writer stopped unexpectedly".to_owned()), Err(_) => Err("timed out waiting for stdout to drain".to_owned()) } }
 }
 
 /// Runs a `--stdio` line session on `node` until stdin EOF, an I/O failure, or a stop signal.
@@ -386,7 +389,7 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
 
     let carrier = NEXT_CARRIER.fetch_add(1, Ordering::Relaxed);
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTPUT_QUEUE);
-    let (failed_tx, mut failed_rx) = oneshot::channel::<String>();
+    let (writer_done_tx, mut writer_done_rx) = oneshot::channel::<Result<(), String>>();
     let (stop_tx, stop_rx) = watch::channel(false);
 
     let emit_tx = out_tx.clone();
@@ -394,30 +397,34 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         c == carrier && one_line(bytes) && emit_tx.try_send(bytes.to_vec()).is_ok()
     });
 
-    let writing = thread("busbar-stdio-out", move || {
+    let out_handle = match thread("busbar-stdio-out", move || {
         let mut writer = std::io::stdout().lock();
         while let Some(mut line) = out_rx.blocking_recv() {
             if !line.ends_with(b"\n") {
                 line.push(b'\n');
             }
             if let Err(e) = writer.write_all(&line).and_then(|()| writer.flush()) {
-                let _ = failed_tx.send(e.to_string());
+                let _ = writer_done_tx.send(Err(e.to_string()));
                 return;
             }
         }
-    });
-    if let Err(why) = writing {
-        return fail(why);
-    }
+        let _ = writer_done_tx.send(Ok(()));
+    }) {
+        Ok(handle) => handle,
+        Err(why) => return fail(why),
+    };
 
     let (in_tx, mut in_rx) = mpsc::channel::<Result<Vec<u8>, String>>(INPUT_QUEUE);
     let (eof_tx, mut eof_rx) = watch::channel(false);
+    let accepted = Arc::new(AtomicU64::new(0));
+    let accepted_in = Arc::clone(&accepted);
     let reading = thread("busbar-stdio-in", move || {
         let stdin = std::io::stdin();
         let mut reader = std::io::BufReader::new(stdin.lock());
         loop {
             match next_line_sync(&mut reader, max_line) {
                 Ok(Some(line)) => {
+                    accepted_in.fetch_add(1, Ordering::AcqRel);
                     if in_tx.blocking_send(Ok(line)).is_err() {
                         break;
                     }
@@ -434,6 +441,8 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         }
     });
     if let Err(why) = reading {
+        drop(out_tx);
+        let _ = await_writer_drain(writer_done_rx, out_handle, DRAIN_GRACE).await;
         return fail(why);
     }
 
@@ -454,14 +463,24 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
     let mut units = JoinSet::new();
     let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT));
     let (mut input_err, mut output_err) = (None, None);
-    let stopped = |_: oneshot::error::RecvError| "the stdout writer stopped".to_owned();
+    let mut dispatched = 0u64;
+    let completed = Arc::new(AtomicU64::new(0));
+    let mut unit_panicked = false;
+    let writer_err = |res: Result<Result<(), String>, oneshot::error::RecvError>| match res {
+        Ok(Err(err)) => err,
+        Ok(Ok(())) | Err(_) => "the stdout writer stopped".to_owned(),
+    };
 
     loop {
-        while units.try_join_next().is_some() {}
+        while let Some(res) = units.try_join_next() {
+            if res.is_err() {
+                unit_panicked = true;
+            }
+        }
         let line = tokio::select! {
             _ = &mut sig => break,
-            err = &mut failed_rx => {
-                output_err = Some(err.unwrap_or_else(stopped));
+            res = &mut writer_done_rx => {
+                output_err = Some(writer_err(res));
                 break;
             }
             msg = in_rx.recv() => match msg {
@@ -485,7 +504,7 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
                 loop {
                     tokio::select! {
                         _ = &mut sig => break None,
-                        err = &mut failed_rx => { output_err = Some(err.unwrap_or_else(stopped)); break None; }
+                        res = &mut writer_done_rx => { output_err = Some(writer_err(res)); break None; }
                         _ = eof_rx.wait_for(|&closed| closed), if !eof_signaled => {
                             eof_signaled = true;
                             let _ = stop_tx.send(true);
@@ -498,9 +517,12 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
             }
         };
         let Some(permit) = permit else { break };
+        dispatched += 1;
         let s = Arc::clone(&session);
+        let done = Arc::clone(&completed);
         units.spawn_local(async move {
             s.answer(line, permit).await;
+            done.fetch_add(1, Ordering::AcqRel);
         });
     }
 
@@ -509,19 +531,24 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         Some(_) => Duration::ZERO,
         None => DRAIN_GRACE,
     };
-    drain(&mut units, grace).await;
+    let drained_all = drain(&mut units, grace).await && !unit_panicked;
     session.close().await;
     drop(session);
     drop(out_tx);
-    // The writer ends once its queue is empty; one blocked on a stdout nobody reads is left behind.
     if output_err.is_none() {
-        if let Ok(Ok(error)) = tokio::time::timeout(DRAIN_GRACE, failed_rx).await {
-            output_err = Some(error);
+        if let Err(err) = await_writer_drain(writer_done_rx, out_handle, DRAIN_GRACE).await {
+            output_err = Some(err);
         }
     }
+    let accepted_n = accepted.load(Ordering::Acquire);
+    let completed_n = completed.load(Ordering::Acquire);
+    let incomplete = !drained_all || dispatched < accepted_n || completed_n < dispatched;
     match (input_err, output_err) {
         (Some(error), _) => fail(format!("line input failed: {error}")),
         (None, Some(error)) => fail(format!("line output failed: {error}")),
+        (None, None) if incomplete => fail(format!(
+            "line session ended with incomplete processing (accepted={accepted_n}, dispatched={dispatched}, completed={completed_n})"
+        )),
         (None, None) => 0,
     }
 }
@@ -555,9 +582,14 @@ mod tests {
                 let _held = tx;
                 std::future::pending::<()>().await;
             });
-            drain(&mut units, Duration::from_millis(10)).await;
+            let clean = drain(&mut units, Duration::from_millis(10)).await;
+            assert!(!clean, "timed-out drain must report incomplete");
             assert!(units.is_empty());
             assert_eq!(rx.recv().await, None);
         });
     }
 }
+
+#[cfg(test)]
+#[path = "lines_tests.rs"]
+mod lines_tests;

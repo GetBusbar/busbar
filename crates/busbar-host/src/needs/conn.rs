@@ -45,6 +45,17 @@ pub(crate) enum ConnStream {
 
 impl ConnStream {
     fn is_healthy(&mut self) -> bool {
+        let gone =
+            |p: std::task::Poll<std::io::Result<()>>| matches!(p, std::task::Poll::Ready(Err(_)));
+        let cx = &mut std::task::Context::from_waker(std::task::Waker::noop());
+        if match self {
+            Self::Plain(t) => gone(t.poll_write_ready(cx)),
+            Self::Tls(t) => gone(t.get_ref().0.poll_write_ready(cx)),
+            #[cfg(unix)]
+            Self::Unix(u) => gone(u.poll_write_ready(cx)),
+        } {
+            return false;
+        }
         let mut peek = [0u8; 1];
         let res = match self {
             Self::Plain(tcp) => tcp.try_read(&mut peek),
@@ -63,15 +74,15 @@ impl ConnStream {
 
     async fn write_chunk(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         match self {
-            Self::Plain(tcp) => tcp.write(bytes).await,
+            Self::Plain(tcp) => tcp.write_all(bytes).await?,
             Self::Tls(tls) => {
-                let n = tls.write(bytes).await?;
+                tls.write_all(bytes).await?;
                 tls.flush().await?;
-                Ok(n)
             }
             #[cfg(unix)]
-            Self::Unix(unix) => unix.write(bytes).await,
+            Self::Unix(unix) => unix.write_all(bytes).await?,
         }
+        Ok(bytes.len())
     }
 
     async fn read_chunk(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
@@ -94,6 +105,7 @@ pub(crate) enum TlsPhase {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CacheKey {
     instance: u64,
+    runtime: tokio::runtime::Id,
     dest: Box<str>,
     sni: Box<str>,
     alpn: Box<str>,
@@ -302,6 +314,9 @@ impl ConnCache {
             return;
         }
         let mut idle = crate::lock_of(&self.idle);
+        if !idle.contains_key(&held.key) {
+            Self::prune_idle(&mut idle);
+        }
         if idle.values().map(Vec::len).sum::<usize>() >= MAX_IDLE_TOTAL {
             Self::prune_idle(&mut idle);
             if idle.values().map(Vec::len).sum::<usize>() >= MAX_IDLE_TOTAL {
@@ -321,7 +336,7 @@ impl ConnCache {
     }
 
     impl_one! {
-        pub(crate) async fn open(&self, cx: &Caller<'_>, n: OpenNeed<'_>, policy: &OpenPolicy<'_>, res: &mut NeedOut<'_>,) -> Result<(), NeedErr> { if cx.chain == 0 { return Err(NeedErr::Denied); } let budget = step_budget(cx, CONNECT_TIMEOUT)?; if let Some(unix) = unix_rules(n.dest, n.tls, n.egress, policy.unix_paths) { let path = unix?; return self.open_unix(cx, path, n.egress, budget, res).await; }; if n.egress > egress::LOOPBACK_ALLOWED { return Err(NeedErr::Denied); } let (host, port_text) = split_host_port(n.dest).ok_or(NeedErr::Invalid)?; let refuse = |reason: &str| { audit_refused(host, reason); NeedErr::Denied }; let bits = tls_bits(n.tls); if n.egress == egress::OPEN_WEB && bits == need_flag::TLS_NONE { return Err(refuse("plaintext")); }; if matches!(transport_verdict(policy.accept, bits, n.dest), Verdict::Refuse) { return Err(refuse("plaintext")); } let parsed = port_text.and_then(|p| p.parse::<u16>().ok()); let port: u16 = parsed.filter(|p| *p > 0).ok_or(NeedErr::Invalid)?; if host.is_empty() { return Err(NeedErr::Invalid); } let flags = bits | (n.egress << need_flag::EGRESS_SHIFT); let endpoint = Endpoint::of(op::OPEN, flags, n.dest).ok_or(NeedErr::Invalid)?; let reach = open_reach(policy, n.egress, &endpoint).map_err(|_| refuse("undeclared"))?; let (sni, alpn, trust_h, cert_h) = tls_parts(n.tls); let effective_sni = if sni.is_empty() { host } else { sni }; if !matches!(n.tls, TlsMode::None) && !sni.is_empty() { let sni_norm = sni.trim_end_matches('.'); let host_norm = host.trim_end_matches('.'); if !sni_norm.eq_ignore_ascii_case(host_norm) { return Err(NeedErr::Denied); } } let mat = if matches!(n.tls, TlsMode::None) { TlsMaterials::default() } else { resolve_tls_materials(policy, host, trust_h, cert_h)? }; let probe_phase = match n.tls { TlsMode::None => TlsPhase::None, TlsMode::Required { .. } | TlsMode::Mutual { .. } => TlsPhase::Direct, TlsMode::Inband { .. } => TlsPhase::Upgraded, }; let key = CacheKey { instance: cx.instance, dest: endpoint.dest, sni: if matches!(n.tls, TlsMode::None) { Box::from("") } else { Box::from(effective_sni.to_ascii_lowercase()) }, alpn: Box::from(alpn), class: n.egress, tls: probe_phase, trust_digest: mat.trust_digest, cert_digest: mat.cert_digest, blocked: blocked_generation(), }; if let Some(reused) = self.pop_idle(&key) { let fl = open_flag::REUSED | (u64::from(matches!(n.tls, TlsMode::Inband { .. })) * open_flag::TLS_DONE); let held = HeldConn { stream: reused.stream, key, socket_id: reused.id, alpn: reused.alpn, clear_left: None, }; return self.finish_open(cx, held, fl, res); } let addrs = tokio::time::timeout(budget, judged(host, port, reach)).await.map_err(|_| NeedErr::Timeout)?.map_err(|why| why.need())?; let until = Instant::now() + step_budget(cx, CONNECT_TIMEOUT)?; let tcp = connect(&addrs, until).await.map_err(|why| why.need())?; let clear_left = matches!(n.tls, TlsMode::Inband { .. }).then_some(CLEAR_MAX); let (stream, out_alpn, out_flags) = match n.tls { TlsMode::None | TlsMode::Inband { .. } => (ConnStream::Plain(tcp), Box::from(""), 0), TlsMode::Required { .. } | TlsMode::Mutual { .. } => { let client = tls::Client::with_opts(&ClientOpts { trust: &mat.trust, alpn, client_cert: mat.cert, }).map_err(|_| NeedErr::Tls)?; let left = step_budget(cx, CONNECT_TIMEOUT)?; let up = tokio::time::timeout(left, tls::upgrade(&client, effective_sni, tcp)).await.map_err(|_| NeedErr::Timeout)?.map_err(|_| NeedErr::Tls)?; let stream = ConnStream::Tls(Box::new(up.stream)); (stream, up.alpn, resumed_flag(up.resumed)) } }; let socket_id = self.next_socket.fetch_add(1, Ordering::Relaxed) + 1; let held = HeldConn { stream, key, socket_id, alpn: out_alpn, clear_left, }; self.finish_open(cx, held, out_flags, res) }
+        pub(crate) async fn open(&self, cx: &Caller<'_>, n: OpenNeed<'_>, policy: &OpenPolicy<'_>, res: &mut NeedOut<'_>,) -> Result<(), NeedErr> { if cx.chain == 0 { return Err(NeedErr::Denied); } let budget = step_budget(cx, CONNECT_TIMEOUT)?; if let Some(unix) = unix_rules(n.dest, n.tls, n.egress, policy.unix_paths) { let path = unix?; return self.open_unix(cx, path, n.egress, budget, res).await; }; if n.egress > egress::LOOPBACK_ALLOWED { return Err(NeedErr::Denied); } let (host, port_text) = split_host_port(n.dest).ok_or(NeedErr::Invalid)?; let refuse = |reason: &str| { audit_refused(host, reason); NeedErr::Denied }; let bits = tls_bits(n.tls); if n.egress == egress::OPEN_WEB && bits == need_flag::TLS_NONE { return Err(refuse("plaintext")); }; if matches!(transport_verdict(policy.accept, bits, n.dest), Verdict::Refuse) { return Err(refuse("plaintext")); } let parsed = port_text.and_then(|p| p.parse::<u16>().ok()); let port: u16 = parsed.filter(|p| *p > 0).ok_or(NeedErr::Invalid)?; if host.is_empty() { return Err(NeedErr::Invalid); } let flags = bits | (n.egress << need_flag::EGRESS_SHIFT); let endpoint = Endpoint::of(op::OPEN, flags, n.dest).ok_or(NeedErr::Invalid)?; let reach = open_reach(policy, n.egress, &endpoint).map_err(|_| refuse("undeclared"))?; let (sni, alpn, trust_h, cert_h) = tls_parts(n.tls); let effective_sni = if sni.is_empty() { host } else { sni }; if !matches!(n.tls, TlsMode::None) && !sni.is_empty() { let sni_norm = sni.trim_end_matches('.'); let host_norm = host.trim_end_matches('.'); if !sni_norm.eq_ignore_ascii_case(host_norm) { return Err(NeedErr::Denied); } } let mat = if matches!(n.tls, TlsMode::None) { TlsMaterials::default() } else { resolve_tls_materials(policy, host, trust_h, cert_h)? }; let probe_phase = match n.tls { TlsMode::None => TlsPhase::None, TlsMode::Required { .. } | TlsMode::Mutual { .. } => TlsPhase::Direct, TlsMode::Inband { .. } => TlsPhase::Upgraded, }; let key = CacheKey { instance: cx.instance, runtime: tokio::runtime::Handle::current().id(), dest: endpoint.dest, sni: if matches!(n.tls, TlsMode::None) { Box::from("") } else { Box::from(effective_sni.to_ascii_lowercase()) }, alpn: Box::from(alpn), class: n.egress, tls: probe_phase, trust_digest: mat.trust_digest, cert_digest: mat.cert_digest, blocked: blocked_generation(), }; if let Some(reused) = self.pop_idle(&key) { let fl = open_flag::REUSED | (u64::from(matches!(n.tls, TlsMode::Inband { .. })) * open_flag::TLS_DONE); let held = HeldConn { stream: reused.stream, key, socket_id: reused.id, alpn: reused.alpn, clear_left: None, }; return self.finish_open(cx, held, fl, res); } let addrs = tokio::time::timeout(budget, judged(host, port, reach)).await.map_err(|_| NeedErr::Timeout)?.map_err(|why| why.need())?; let until = Instant::now() + step_budget(cx, CONNECT_TIMEOUT)?; let tcp = connect(&addrs, until).await.map_err(|why| why.need())?; let clear_left = matches!(n.tls, TlsMode::Inband { .. }).then_some(CLEAR_MAX); let (stream, out_alpn, out_flags) = match n.tls { TlsMode::None | TlsMode::Inband { .. } => (ConnStream::Plain(tcp), Box::from(""), 0), TlsMode::Required { .. } | TlsMode::Mutual { .. } => { let client = tls::Client::with_opts(&ClientOpts { trust: &mat.trust, alpn, client_cert: mat.cert, }).map_err(|_| NeedErr::Tls)?; let left = step_budget(cx, CONNECT_TIMEOUT)?; let up = tokio::time::timeout(left, tls::upgrade(&client, effective_sni, tcp)).await.map_err(|_| NeedErr::Timeout)?.map_err(|_| NeedErr::Tls)?; let stream = ConnStream::Tls(Box::new(up.stream)); (stream, up.alpn, resumed_flag(up.resumed)) } }; let socket_id = self.next_socket.fetch_add(1, Ordering::Relaxed) + 1; let held = HeldConn { stream, key, socket_id, alpn: out_alpn, clear_left, }; self.finish_open(cx, held, out_flags, res) }
     }
 
     fn finish_open(
@@ -355,6 +370,7 @@ impl ConnCache {
         {
             let key = CacheKey {
                 instance: cx.instance,
+                runtime: tokio::runtime::Handle::current().id(),
                 dest: Box::from(format!("unix:{path}")),
                 sni: Box::from(""),
                 alpn: Box::from(""),
@@ -748,3 +764,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "conn_tests.rs"]
+mod conn_tests;

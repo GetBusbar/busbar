@@ -7,13 +7,12 @@
 //! `auth.signing_keys_verify_only` is opened and sealed again under the current one. Concurrent
 //! mints race via CAS so one key wins and losing nodes load the winner's key.
 
-use std::future::Future;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
 
 use busbar_engine::atrest::AEAD;
 use busbar_engine::store::{CoreStore, Op, Outcome, Scope};
 use busbar_plugin_sdk::codec;
+use busbar_plugin_sdk::secure::SecureVec;
 
 use super::shared::Ring;
 use super::sign::Es256Key;
@@ -25,14 +24,6 @@ const KEY_ID: &[u8] = b"signing";
 const SEALED_ID: &[u8] = b"sealed";
 /// Associated data fields `(id, key_id, kind, public_id)` for signing-key AEAD sealing.
 const META: [&str; 4] = ["oauth-as", "signing", "issuer-signing-key", ""];
-
-/// Polls `future` once synchronously; boot has no async runtime yet, so a pending store fails closed.
-fn now<T>(future: impl Future<Output = T>) -> Option<T> {
-    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(value) => Some(value),
-        Poll::Pending => None,
-    }
-}
 
 fn unavailable(what: &str) -> String {
     format!("oauth_as store: {what}")
@@ -67,36 +58,17 @@ fn opened(row: &[u8], ring: &Ring) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(der.to_vec()))
 }
 
-fn commit_key(
-    store: &CoreStore,
-    scope: &Scope,
-    guard: Op<'_>,
-    sealed: &[u8],
-) -> Result<Outcome, String> {
-    let put = |key, value| Op::Put {
-        scope,
-        schema: KEY_SCHEMA,
-        key,
-        value,
-    };
-    let ops = [guard, put(KEY_ID, sealed), put(SEALED_ID, b"1")];
-    now(Box::pin(store.commit(&ops)))
-        .ok_or_else(|| unavailable("the store did not answer at once"))?
-        .map_err(|e| unavailable(&format!("{e:?}")))
+busbar_engine::impl_one! {
+    fn read_key(store: &Arc<CoreStore>, scope: &Scope) -> Result<Vec<Option<SecureVec>>, String> { let scope = scope.clone(); busbar_engine::store::run_sync(store, move |s| async move { let both = [(&scope, KEY_SCHEMA, KEY_ID), (&scope, KEY_SCHEMA, SEALED_ID)]; s.read(&both).await.map_err(|e| unavailable(&format!("{e:?}"))) }) }
+    fn commit_key(store: &Arc<CoreStore>, scope: &Scope, expected: Option<&[u8]>, sealed: &[u8]) -> Result<Outcome, String> { let (scope, expected, sealed) = (scope.clone(), expected.map(<[u8]>::to_vec), sealed.to_vec()); busbar_engine::store::run_sync(store, move |s| async move { let guard = match expected.as_deref() { Some(value) => Op::Exact { scope: &scope, schema: KEY_SCHEMA, key: KEY_ID, value }, None => Op::Absent { scope: &scope, schema: KEY_SCHEMA, key: KEY_ID } }; let put = |key, value| Op::Put { scope: &scope, schema: KEY_SCHEMA, key, value }; let ops = [guard, put(KEY_ID, &sealed), put(SEALED_ID, b"1")]; s.commit(&ops).await.map_err(|e| unavailable(&format!("{e:?}"))) }) }
 }
 
 /// Loads the deployment's PKCS#8 DER signing key, generating and persisting one if absent.
-pub(super) fn signing_key(store: &CoreStore, ring: &Ring) -> Result<Vec<u8>, String> {
+pub(super) fn signing_key(store: &Arc<CoreStore>, ring: &Ring) -> Result<Vec<u8>, String> {
     let scope = Scope::host_private(INSTANCE).map_err(|e| unavailable(&format!("{e:?}")))?;
     let read = || -> Result<Option<Vec<u8>>, String> {
         // One read, so a node migrating beside this one is seen either wholly before or wholly after.
-        let both = [
-            (&scope, KEY_SCHEMA, KEY_ID),
-            (&scope, KEY_SCHEMA, SEALED_ID),
-        ];
-        let rows = now(Box::pin(store.read(&both)))
-            .ok_or_else(|| unavailable("the store did not answer at once"))?
-            .map_err(|e| unavailable(&format!("{e:?}")))?;
+        let rows = read_key(store, &scope)?;
         let [Some(row), marker] = rows.as_slice() else {
             return Ok(None);
         };
@@ -118,13 +90,7 @@ pub(super) fn signing_key(store: &CoreStore, ring: &Ring) -> Result<Vec<u8>, Str
             } else {
                 ring.seal(META, row)?.into_bytes()
             };
-            let guard = Op::Exact {
-                scope: &scope,
-                schema: KEY_SCHEMA,
-                key: KEY_ID,
-                value: row,
-            };
-            commit_key(store, &scope, guard, &value)?;
+            commit_key(store, &scope, Some(row.as_slice()), &value)?;
         }
         Ok(kept)
     };
@@ -136,12 +102,7 @@ pub(super) fn signing_key(store: &CoreStore, ring: &Ring) -> Result<Vec<u8>, Str
     let sealed = ring.seal(META, &plain);
     plain.fill(0);
     let sealed = sealed?;
-    let guard = Op::Absent {
-        scope: &scope,
-        schema: KEY_SCHEMA,
-        key: KEY_ID,
-    };
-    match commit_key(store, &scope, guard, sealed.as_bytes())? {
+    match commit_key(store, &scope, None, sealed.as_bytes())? {
         Outcome::Applied => Ok(der),
         Outcome::Conflict => {
             read()?.ok_or_else(|| "the store did not keep the signing key".to_owned())

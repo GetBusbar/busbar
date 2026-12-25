@@ -103,7 +103,11 @@ fn ignore_not_found(res: std::io::Result<()>) -> std::io::Result<()> {
     }
 }
 
-type StreamSenders = Vec<(u32, Sink<Vec<u8>>)>;
+type StreamSenders = Vec<(u32, Sink<Vec<u8>>, Option<Vec<String>>, u32)>;
+impl_one! {
+    /// Filters a `STREAM_LOGS` JSON record to the sink's `fields:` allowlist or its subscribed stream classes.
+    fn filter_log_line(line: &[u8], fields: Option<&[String]>, streams_mask: u32) -> Vec<u8> { let Ok(mut val) = busbar_plugin_sdk::json::parse_value(line) else { return line.to_vec(); }; let Some(obj) = val.as_object_mut() else { return line.to_vec(); }; if let Some(allow) = fields { obj.retain(|k, _| allow.iter().any(|a| a == k)); } else { if streams_mask & (1u32 << x::STREAM_IDENTITY) == 0 { for k in ["key", "group", "minted_via", "delegate", "user"] { obj.remove(k); } } if streams_mask & (1u32 << x::STREAM_COSTS) == 0 { for k in ["spend_micros", "rate_card_version", "priced_by", "priced"] { obj.remove(k); } } } busbar_plugin_sdk::json::to_string(&val).map_or_else(|_| line.to_vec(), String::into_bytes) }
+}
 type TraceSenders = Vec<(Sink<Vec<u8>>, bool)>;
 type LabelGroup<'a> = Vec<(&'a str, &'a str)>;
 
@@ -676,7 +680,11 @@ impl ExportHub {
                     .map_err(|r| export_err(&cfg.name, &r.text))?,
                 None => (with_dest, Vec::new(), HashMap::new()),
             };
-            let held = opening.clone().holding_all(secrets).trusting(trust);
+            let held = opening
+                .clone()
+                .holding_all(secrets)
+                .trusting(trust)
+                .reaching(settled.private_reach(&["export", &cfg.name]));
             let opened = Arc::new(Export::open(
                 img,
                 &cfg.name,
@@ -720,6 +728,7 @@ impl ExportHub {
             } else {
                 cfg.streams.clone()
             };
+            let streams_mask: u32 = streams.iter().fold(0u32, |m, &s| m | (1u32 << s));
             for stream in streams {
                 let (tx, rx) = mpsc::channel::<Vec<u8>>(STREAM_QUEUE_CAP);
                 let handle = spawn_stream_worker(
@@ -735,12 +744,12 @@ impl ExportHub {
                 if stream == x::STREAM_TRACES {
                     trace_txs.push((sink, meta.span_records));
                 } else {
-                    stream_txs.push((stream, sink));
+                    stream_txs.push((stream, sink, cfg.fields.clone(), streams_mask));
                 }
             }
         }
 
-        let has_logs = stream_txs.iter().any(|(s, _)| *s == x::STREAM_LOGS);
+        let has_logs = stream_txs.iter().any(|(s, ..)| *s == x::STREAM_LOGS);
         let has_traces = !trace_txs.is_empty();
         Ok(Self {
             pull_scopes,
@@ -784,17 +793,9 @@ impl ExportHub {
         }
     }
 
-    /// Non-blocking enqueue onto all telemetry exporters subscribed to `stream`.
-    pub fn emit_stream(&self, stream: u32, line: Vec<u8>) {
-        let txs = lock(&self.stream_txs);
-        let mut sinks = txs.iter().filter(|(s, _)| *s == stream).peekable();
-        while let Some((_, sink)) = sinks.next() {
-            if sinks.peek().is_none() {
-                sink.send(line);
-                break;
-            }
-            sink.send(line.clone());
-        }
+    impl_one! {
+        /// Non-blocking enqueue onto all telemetry exporters subscribed to `stream`.
+        pub fn emit_stream(&self, stream: u32, line: Vec<u8>) { let txs = lock(&self.stream_txs); let mut sinks = txs.iter().filter(|(s, ..)| *s == stream).peekable(); while let Some((_, sink, fields, mask)) = sinks.next() { if stream == x::STREAM_LOGS { sink.send(filter_log_line(&line, fields.as_deref(), *mask)); } else if sinks.peek().is_none() { sink.send(line); break; } else { sink.send(line.clone()); } } }
     }
 
     /// Renders a mounted pull scope (e.g. `/metrics` or `/metrics/hooks`) via its `KindCode::Export` plugin.

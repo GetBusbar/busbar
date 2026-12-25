@@ -9,7 +9,7 @@
 
 use busbar_host::carriers::Respond;
 use busbar_host::errors::quote;
-use busbar_plugin_sdk::yaml::{self, prelude::*};
+use busbar_plugin_sdk::json;
 
 use crate::authn::{now_s, Principal, SelfMint, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED};
 use crate::pipeline::{answer_core, warn, whole, Node};
@@ -35,10 +35,13 @@ const OVER_CEILING: &str =
 const OVER_CEILING_ADMIN: &str =
     "BUSBAR-4062: this key is over the mint ceiling its minter's roles hold (auth.policy). See \
      https://getbusbar.com/docs/1.6/errors/BUSBAR-4062";
+const BOUND_TOKEN: &str =
+    "BUSBAR-4032: sender-constrained token cannot be exchanged for a bearer key. See \
+     https://getbusbar.com/docs/1.6/errors/BUSBAR-4032";
 const SELF_BINDING_MODE: &str = "user-bound";
 
 pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out: &mut R) {
-    let (provider, subject, roles, replay) = match principal {
+    let (provider, subject, roles, replay, bound) = match principal {
         Principal::Key { .. } | Principal::Delegate { .. } => {
             return refused(out, 400, STATIC_KEY);
         }
@@ -50,9 +53,19 @@ pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out
             subject,
             roles,
             replay,
+            facts,
             ..
-        } => (provider.as_str(), subject.as_str(), roles, replay),
+        } => (
+            provider.as_str(),
+            subject.as_str(),
+            roles,
+            replay,
+            facts.bound,
+        ),
     };
+    if bound {
+        return refused(out, 403, BOUND_TOKEN);
+    }
     let minting = node.minting();
     if minting.self_mint == Some(false) {
         return refused(out, 403, DISABLED);
@@ -216,6 +229,7 @@ impl Node {
         /// the longest lifetime it may state, in seconds (`None`: unlimited), or `Err` when a grant of `fields` (each
         /// `allowed_<term>` or `allow_caller_credential` and its JSON list) is over them.
         pub fn mint_ceiling(&self, roles: &[String], fields: &[(String, String)]) -> Result<Option<u64>, &'static str> { let minting = self.minting(); let held = held_ceilings(&minting, roles); if !grants_within(&held, &crate::grants::Grants::of_key(fields)) { return Err(OVER_CEILING_ADMIN); } Ok(role_ttl(&held)) }
+        pub fn has_mint_ceiling(&self, roles: &[String]) -> bool { !held_ceilings(&self.minting(), roles).is_empty() }
     }
 }
 
@@ -316,36 +330,39 @@ struct Asked {
 
 impl Asked {
     fn read(body: &[u8]) -> Option<Self> {
-        let doc = yaml::from_str::<Value>(std::str::from_utf8(body).ok()?).ok()?;
-        let fields = doc.as_mapping()?;
+        if !json::is_document(body) {
+            return None;
+        }
+        let doc = json::parse_value(body).ok()?;
+        let fields = doc.as_object()?;
         let known = ["scopes", "ttl_secs", "audience", "spend_ceiling_micros"];
         if !fields
             .iter()
-            .all(|(name, _)| name.as_str().is_some_and(|name| known.contains(&name)))
+            .all(|(name, _)| known.contains(&name.as_str()))
         {
             return None;
         }
         let mut scopes = Vec::new();
-        for (kind, items) in doc.get("scopes")?.as_mapping()? {
+        for (kind, items) in fields.get("scopes")?.as_object()? {
             let mut names = Vec::new();
-            for item in items.as_sequence()? {
+            for item in items.as_array()? {
                 names.push(item.as_str()?.to_owned());
             }
-            scopes.push((kind.as_str()?.to_owned(), names));
+            scopes.push((kind.clone(), names));
         }
-        let audience = match doc.get("audience") {
+        let audience = match fields.get("audience") {
             None => None,
             Some(value) if value.is_null() => None,
             Some(value) => Some(value.as_str()?.to_owned()),
         };
-        let ceiling = match doc.get("spend_ceiling_micros") {
+        let ceiling = match fields.get("spend_ceiling_micros") {
             None => false,
             Some(value) if value.is_null() => false,
             Some(value) => value.as_u64().map(|_| true)?,
         };
         Some(Self {
             scopes,
-            ttl_secs: doc.get("ttl_secs")?.as_u64()?,
+            ttl_secs: fields.get("ttl_secs")?.as_u64()?,
             audience,
             ceiling,
         })

@@ -61,24 +61,9 @@ pub(crate) struct JudgeAsk {
     pub(crate) dest: String,
 }
 
-/// Answers all `JUDGE` asks in intent order into a `P_JUDGED` (`JUDGE_ANS*`) payload.
-pub(crate) async fn answer_judges(asks: &mut Vec<JudgeAsk>) -> Result<Option<Vec<u8>>, String> {
-    if asks.is_empty() {
-        return Ok(None);
-    }
-    let mut out = Reply::new();
-    for ask in asks.drain(..) {
-        let verdict = judge_destination(&ask.dest, ask.flags).await;
-        out.put_pod(
-            p::tag::JUDGE_ANS,
-            &p::JudgeAns {
-                check: ask.check,
-                verdict,
-            },
-        )
-        .map_err(|_| "judge answer does not fit".to_owned())?;
-    }
-    Ok(Some(out.as_bytes().to_vec()))
+impl_one! {
+    /// Answers all `JUDGE` asks in intent order into a `P_JUDGED` (`JUDGE_ANS*`) payload with bounded concurrency (16) and one overall 5s timeout.
+    pub(crate) async fn answer_judges(asks: &mut Vec<JudgeAsk>) -> Result<Option<Vec<u8>>, String> { if asks.is_empty() { return Ok(None); } let list = std::mem::take(asks); let n = list.len(); let mut verdicts = vec![p::DEST_UNRESOLVABLE; n]; let sem = Arc::new(Semaphore::new(16)); let mut set = tokio::task::JoinSet::new(); for (i, ask) in list.iter().enumerate() { let (sem, dest, flags) = (Arc::clone(&sem), ask.dest.clone(), ask.flags); set.spawn(async move { let _p = sem.acquire_owned().await; (i, judge_destination(&dest, flags).await) }); } let _ = tokio::time::timeout(Duration::from_secs(5), async { while let Some(res) = set.join_next().await { if let Ok((i, v)) = res { verdicts[i] = v; } } }).await; set.abort_all(); let mut out = Reply::new(); for (ask, verdict) in list.into_iter().zip(verdicts) { out.put_pod(p::tag::JUDGE_ANS, &p::JudgeAns { check: ask.check, verdict }).map_err(|_| "judge answer does not fit".to_owned())?; } Ok(Some(out.as_bytes().to_vec())) }
 }
 
 impl_one! { fn is_metadata_host(lower: &str) -> bool { net::METADATA_HOSTS.iter().any(|m| lower.eq_ignore_ascii_case(m)) } }
@@ -324,7 +309,7 @@ impl PushHub {
     }
 
     impl_one! {
-        fn delete_target( &self, instance: &str, (subject, provider): (Option<&str>, Option<&str>), raw: &[u8], ) -> u32 { let Some(subject) = subject.filter(|s| !s.is_empty()) else { return refused::R_AUTH_REQUIRED; }; let subject = crate::connections::caller_id(provider, subject); let Some(task) = push::held_ref(raw) else { return refused::R_INVALID; }; let now = crate::authn::now_s(); let mut guard = crate::lock_of(&self.targets); guard.retain(|t| { t.expires_at_s > now && !(t.instance == instance && t.task == task && t.subject == subject) }); 0 }
+        fn delete_target( &self, instance: &str, (subject, provider): (Option<&str>, Option<&str>), raw: &[u8], ) -> u32 { let Some(key) = push::held_ref(raw) else { return refused::R_INVALID; }; let now = crate::authn::now_s(); let mut guard = crate::lock_of(&self.targets); if let Some(subject) = subject.filter(|s| !s.is_empty()) { let subject = crate::connections::caller_id(provider, subject); guard.retain(|t| t.expires_at_s > now && !(t.instance == instance && t.task == key && t.subject == subject)); return 0; } let Some((reference, task)) = key.split_once('.') else { return refused::R_AUTH_REQUIRED; }; guard.retain(|t| t.expires_at_s > now && !(t.instance == instance && t.reference == reference && t.task == task)); 0 }
     }
 
     fn spawn_push(

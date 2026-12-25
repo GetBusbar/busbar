@@ -354,6 +354,22 @@ The local `.wal` segments and quarantine files are retired as persistence inputs
 Persistence belongs to the configured Store. Do not use a host journal directory as your
 backup or recovery procedure.
 
+#### A container started with no mounted configuration
+
+`docker run` with nothing mounted over `/etc/busbar/config.yaml` runs the image's own file, so there is
+nothing to migrate. The 1.6.0 image keeps the 1.5.5 image's one pool (`default`) and its open data plane.
+One launch input changes: the operator credential is now a digest. Replace `-e BUSBAR_ADMIN_TOKEN` with
+the SHA-256 of the same token, or the container stops at start naming `BUSBAR_ADMIN_TOKEN_SHA256`:
+
+```sh
+export BUSBAR_ADMIN_TOKEN_SHA256=$(printf %s "$BUSBAR_ADMIN_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+docker run -d -p 127.0.0.1:8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 getbusbar/busbar:1.6.0
+```
+
+Clients keep sending the token itself. A container with its own mounted `config.yaml` is migrated like any
+other deployment: the image holds no migrator and a single-file mount cannot be migrated in place, so run
+`busbar-migrate` on the host against the directory that holds the file, then start the new image on it.
+
 #### Environment inputs
 
 A 1.5.5 launcher still starts. Boot and `--validate` say one `BUSBAR-3029` line for each retired

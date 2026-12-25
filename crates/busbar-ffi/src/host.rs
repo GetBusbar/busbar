@@ -233,13 +233,14 @@ mod grow_class_tests {
             let at = stack.index_of(serial).expect("the lease");
             let Some(Active {
                 buf: ActiveBuffer::Owned(buf),
+                exposed,
                 ..
             }) = stack.entries[at].as_mut()
             else {
                 panic!("an owned block");
             };
-            // Raw writes past the stated length: inside what the grow granted, and past it to the capacity.
-            buf[3..].fill(0xEE);
+            // Raw writes past the stated length across the whole exposed window.
+            buf[3..*exposed].fill(0xEE);
         });
         let (buf, len) = lease.into_buf();
         assert_eq!(len, 3);
@@ -279,11 +280,12 @@ mod grow_class_tests {
             assert!(out.append(&[0x11u8; 3 << 10]));
             assert!(out.append(&[0x22u8; 2 << 10]), "grows");
         }
-        assert_eq!(lease.raw.cap(), 64 << 10);
+        assert_eq!(lease.raw.cap(), 8 << 10);
         let now = POOLED.get();
         assert_eq!((now.0 - taken, now.1 - given), (1, 1), "one take, one give");
         assert!(now.2, "the block given back is all zero");
-        drop(lease);
+        let (buf, _) = lease.into_buf();
+        assert_eq!(buf.len(), 64 << 10);
     }
 
     #[test]
@@ -291,6 +293,8 @@ mod grow_class_tests {
         let max_out = 10 << 10;
         let mut lease = OutLease::new(vec![0u8; 4 << 10], max_out).expect("a lease");
         assert!(grow(lease.arm(), 5 << 10));
+        assert_eq!(lease.raw.cap(), 8 << 10);
+        assert!(grow(lease.arm(), 9 << 10));
         assert_eq!(lease.raw.cap(), max_out);
         assert!(!grow(lease.arm(), max_out + 1));
         assert_eq!(lease.raw.cap(), max_out);
@@ -300,7 +304,11 @@ mod grow_class_tests {
     fn a_lent_block_larger_than_max_out_is_writable_only_to_max_out() {
         let max_out = 128 << 10;
         let mut lease = OutLease::new(vec![0u8; 1 << 20], max_out).expect("a lease");
-        assert_eq!(lease.raw.cap(), max_out, "the window is max_out");
+        assert_eq!(
+            lease.raw.cap(),
+            CLASSES[0],
+            "initial window is one base page"
+        );
         {
             let mut out = Out::new(lease.arm(), &HOST);
             assert!(out.append(&vec![0xA5u8; 120 << 10]), "under max_out");
@@ -558,7 +566,7 @@ impl OutLease<'static> {
     /// Leases an already-zeroed `buf` without re-zeroing; writable window is clamped to `min(buf.len(), max_out)`.
     /// `Err` hands `buf` back untouched when `DEPTH` is reached.
     pub fn clean(mut buf: Vec<u8>, max_out: usize) -> Result<Self, Vec<u8>> {
-        let window = buf.len().min(max_out);
+        let window = window_of(CLASSES[0], 0, buf.len(), max_out);
         let raw = RawOut::over(buf.get_mut(..window).unwrap_or(&mut []));
         let Some(serial) = NEXT_LEASE.get().checked_add(1) else {
             return Err(buf);
@@ -681,12 +689,9 @@ impl OutLease<'_> {
                 ..
             }) => {
                 let (len, end) = (len.min(buf.len()), exposed.min(buf.len()));
-                if let Some(t) = buf.get_mut(len..end)
-                    && let (c, r) = t.as_chunks::<8>()
-                    && (c.iter().any(|w| u64::from_ne_bytes(*w) != 0) || r.iter().any(|&b| b != 0))
-                {
-                    t.fill(0);
-                    core::hint::black_box(&*t);
+                if let Some(tail) = buf.get_mut(len..end) {
+                    tail.fill(0);
+                    core::hint::black_box(&*tail);
                 }
                 (buf, len)
             }
@@ -989,14 +994,14 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
             return true;
         }
         if want <= buf.len() {
-            top.exposed = window_of(want, buf.len(), max_out);
+            top.exposed = window_of(want, top.exposed, buf.len(), max_out);
             raw.repoint(buf.get_mut(..top.exposed).unwrap_or(&mut []));
             return true;
         }
         let recycler = RECYCLER.get();
         let mut next = grown_block(recycler, want, buf.len(), max_out);
         GROWN.set(GROWN.get().wrapping_add(1));
-        top.exposed = window_of(want, next.len(), max_out);
+        top.exposed = window_of(want, top.exposed, next.len(), max_out);
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
             crate::raw::copy_secret_bytes(dst, src);
         }
@@ -1014,19 +1019,15 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
 /// Output buffer size classes (4 KiB, 64 KiB, 1 MiB, 16 MiB).
 pub const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
 
-// Largest pooled class (1 MiB); larger allocations are not pooled.
-const POOLED_MAX: usize = CLASSES[2];
-
-// How much of a `block`-byte buffer the plugin may write once `want` bytes fit: all of a pooled class; of a larger
-// block, `want` rounded up to 64 KiB (the next `grow` widens it in place). `into_buf` wipes what was writable, so
-// the untouched rest of a large block is never faulted in.
-fn window_of(want: usize, block: usize, max_out: usize) -> usize {
-    let window = if block <= POOLED_MAX {
-        block
-    } else {
-        want.next_multiple_of(CLASSES[1])
-    };
-    window.min(block).min(max_out)
+// How much of a `block`-byte buffer the plugin may write once `want` bytes fit: grows geometrically in `CLASSES[0]`
+// steps (`want.max(exposed * 2)` rounded up to 4 KiB) so large pooled blocks never dirty untouched pages on wipe.
+fn window_of(want: usize, exposed: usize, block: usize, max_out: usize) -> usize {
+    let cap = block.min(max_out);
+    let target = want.max(exposed.saturating_mul(2)).min(cap);
+    target
+        .checked_next_multiple_of(CLASSES[0])
+        .unwrap_or(cap)
+        .min(cap)
 }
 
 fn grown_block(

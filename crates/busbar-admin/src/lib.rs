@@ -41,7 +41,7 @@ use busbar_plugin_sdk::records::{tag as g, Records};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 pub use control::{
-    load_persisted_config_overlay, load_persisted_config_overlay_raw, LoadedOverlay,
+    compose_boot, load_persisted_config_overlay, load_persisted_config_overlay_raw, LoadedOverlay,
 };
 pub use groups::{
     abort_store_transition, begin_store_transition, commit_store_transition, config_identity,
@@ -212,6 +212,9 @@ static OPENAPI_OPS: std::sync::LazyLock<Vec<OpSpec>> = std::sync::LazyLock::new(
 
 busbar_engine::impl_one! {
     fn always_allowed_verb(v: &str) -> bool { matches!(v, "get_whoami" | "get_openapi_json" | "get_operations_key") }
+    #[inline(never)] fn sort_indices(len: usize, cmp: &mut dyn FnMut(usize, usize) -> std::cmp::Ordering) -> Vec<usize> { let mut idx: Vec<usize> = (0..len).collect(); idx.sort_by(|&a, &b| cmp(a, b)); let mut inv = vec![0usize; len]; for (dst, &src) in idx.iter().enumerate() { inv[src] = dst; } inv }
+    #[inline(never)] fn apply_perm(mut inv: Vec<usize>, swap: &mut dyn FnMut(usize, usize)) { for i in 0..inv.len() { while inv[i] != i { let j = inv[i]; swap(i, j); inv.swap(i, j); } } }
+    pub(crate) fn cold_sort_by<T>(slice: &mut [T], mut cmp: impl FnMut(&T, &T) -> std::cmp::Ordering) { if slice.len() < 2 { return; } let inv = sort_indices(slice.len(), &mut |a, b| cmp(&slice[a], &slice[b])); apply_perm(inv, &mut |a, b| slice.swap(a, b)); }
 }
 
 /// Whether `verb` names an admin operation of the served document.
@@ -268,52 +271,10 @@ impl Who {
         let mut verbs = std::collections::BTreeSet::new(); let mut scope = "read-only"; for op in OPENAPI_OPS.iter() { let asked = named.iter().any(|v| **v == op.verb); if (asked && !(op.full && capped)) || (reads && !op.full) { verbs.insert(op.verb.clone()); if op.full { scope = "full"; } } } (!verbs.is_empty()).then(|| (scope, Some(verbs.into_iter().collect()))) }
     }
 
-    fn of(outcome: Outcome, keys: &busbar_engine::Keys, live: &Live) -> Option<Self> {
-        match outcome {
-            Outcome::Verified(Principal::Identity {
-                provider,
-                subject,
-                operator,
-                roles,
-                ..
-            }) => {
-                let ((scope, verbs), kind) = if operator {
-                    (("full", None), "operator")
-                } else {
-                    let held = Self::bound(live, &provider, &roles)?;
-                    (held, "identity_provider")
-                };
-                let mut norm_roles = roles;
-                norm_roles.sort();
-                norm_roles.dedup();
-                // A provider's subject is qualified by it, so it never equals another provider's or a key's.
-                let qualified = format!("{provider}:{subject}");
-                Some(Self {
-                    principal: if operator { subject } else { qualified },
-                    kind,
-                    id: provider,
-                    scope: scope.into(),
-                    verbs,
-                    roles: norm_roles,
-                })
-            }
-            Outcome::Verified(Principal::Key {
-                id,
-                admin: Some(scope),
-                ..
-            }) => {
-                let key = keys.get(&id).filter(|k| k.audience.is_none())?;
-                Some(Self {
-                    principal: format!("key:{id}"),
-                    kind: "key",
-                    verbs: key.admin_verbs,
-                    roles: Vec::new(),
-                    id,
-                    scope,
-                })
-            }
-            _ => None,
-        }
+    busbar_engine::impl_one! {
+        #[cfg(test)]
+        fn of(outcome: Outcome, keys: &busbar_engine::Keys, live: &Live) -> Option<Self> { Self::of_with(outcome, keys, live, None) }
+        fn of_with(outcome: Outcome, keys: &busbar_engine::Keys, live: &Live, holds: Option<&busbar_engine::directory::HoldSet>) -> Option<Self> { match outcome { Outcome::Verified(Principal::Identity { provider, subject, operator, roles, facts, .. }) => { if facts.live_until.is_some_and(|t| t <= busbar_engine::authn::now_s()) || holds.is_some_and(|h| h.holds(&provider, &subject)) { return None; } let ((scope, verbs), kind) = if operator { (("full", None), "operator") } else { (Self::bound(live, &provider, &roles)?, "identity_provider") }; let mut norm_roles = roles; norm_roles.sort(); norm_roles.dedup(); let principal = if operator { subject } else { format!("{provider}:{subject}") }; Some(Self { principal, kind, id: provider, scope: scope.into(), verbs, roles: norm_roles }) } Outcome::Verified(Principal::Key { id, admin: Some(scope), .. }) => { let key = keys.get(&id).filter(|k| k.audience.is_none())?; Some(Self { principal: format!("key:{id}"), kind: "key", verbs: key.admin_verbs, roles: Vec::new(), id, scope }) } _ => None } }
     }
 
     fn view(&self, req_im: bool, expires_at: Option<u64>) -> String {
@@ -433,6 +394,7 @@ struct Published(Box<dyn Fn(&Settled) + Send + Sync>);
 #[derive(Default)]
 struct Aside {
     published: Option<Published>,
+    custody: Option<Arc<busbar_engine::secrets::SecretCustody>>,
     /// When each readiness reason now holding was first seen, in epoch milliseconds.
     unready_since: std::sync::Mutex<std::collections::BTreeMap<&'static str, u64>>,
 }
@@ -686,7 +648,7 @@ impl Admin {
         }
         hooks.sort();
         hooks.dedup();
-        loaded.sort_by(|a, b| a.file.cmp(&b.file));
+        crate::cold_sort_by(&mut loaded, |a, b| a.file.cmp(&b.file));
         self.grants = grants;
         self.shapes = shapes;
         self.auth_modules = auth;
@@ -744,12 +706,14 @@ impl Admin {
         self
     }
 
-    /// This admin side running `after` once for each generation it publishes, after the commit and never for a
-    /// refused one.
-    #[must_use]
-    pub fn published(mut self, after: impl Fn(&Settled) + Send + Sync + 'static) -> Self {
-        self.aside.published = Some(Published(Box::new(after)));
-        self
+    busbar_engine::impl_one! {
+        /// This admin side running `after` once for each generation it publishes, after the commit and never for a refused one.
+        #[must_use]
+        pub fn published(mut self, after: impl Fn(&Settled) + Send + Sync + 'static) -> Self { self.aside.published = Some(Published(Box::new(after))); self }
+        /// Attaches secret custody so live reload/apply resolves `auth.signing_key: { module: ... }`.
+        #[must_use]
+        pub fn with_custody(mut self, custody: Arc<busbar_engine::secrets::SecretCustody>) -> Self { self.aside.custody = Some(custody); self }
+        pub(crate) fn signer_for(&self, settled: &Settled) -> Result<Option<busbar_engine::tokens::Signer>, String> { busbar_engine::tokens::Signer::configured_with(settled, self.aside.custody.as_deref()) }
     }
 
     /// Holds mints and rebinds to `settled`'s anti-sprawl caps.
@@ -799,7 +763,7 @@ impl Admin {
 
     busbar_engine::impl_one! {
         /// [`Self::who_req`] for a request already admitted once: its nonce is not claimed again.
-        fn who_again(&self, request: &Request) -> Result<Who, Unjudged> { let peer = request.peer.map(|ip| ip.to_string()).unwrap_or_default(); let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]); let (head, keys) = (Records::new(&request.head), self.node.keys()); let outcome = self.chain().authenticate_for_recheck(head, &[], &peer, cert, keys, None); if outcome == Outcome::Unavailable { return Err(Unjudged::Unavailable); } Who::of(outcome, keys, &self.live()).ok_or(Unjudged::Refused) }
+        fn who_again(&self, request: &Request) -> Result<Who, Unjudged> { let peer = request.peer.map(|ip| ip.to_string()).unwrap_or_default(); let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]); let (head, keys) = (Records::new(&request.head), self.node.keys()); let outcome = self.chain().authenticate_for_recheck(head, &[], &peer, cert, keys, None); if outcome == Outcome::Unavailable { return Err(Unjudged::Unavailable); } Who::of_with(outcome, keys, &self.live(), self.node.holds_arc().as_deref()).ok_or(Unjudged::Refused) }
         /// Judges a queued admin write again under the serialization lock. One whose authority no longer stands is refused
         /// with one `admin.forbidden` row naming the principal it was admitted as and why.
         pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let why = match self.who_again(request) { Err(Unjudged::Unavailable) => return Err(auth_unavailable()), Ok(fresh) => { let sorted = |w: &Who| { let mut roles = w.roles.clone(); roles.sort(); roles.dedup(); roles }; let same = (&fresh.principal, fresh.kind, &fresh.id) == (&who.principal, who.kind, &who.id) && sorted(&fresh) == sorted(who); if same && fresh.permits(method, route) { return Ok(fresh); } "binding_or_ceiling_changed" } Err(Unjudged::Refused) if who.kind == "key" => "key_not_standing", Err(Unjudged::Refused) => { let chain = control::chain_names(&self.chain()); if chain.contains(&who.id) { "credential_rotated" } else { "provider_removed" } } }; let data = format!(r#"{{"reason":"{why}"}}"#); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "admin.forbidden", resource: route, outcome: "rejected", actor: &who.principal, data: &data,..Default::default() }); Err(self.scope_refusal(method, route, "the admin credential's authority changed before this write was admitted")) }
@@ -808,8 +772,10 @@ impl Admin {
         /// `403 insufficient_scope` naming the scope and verb `method` on `route` needs.
         fn scope_refusal(&self, method: &str, route: &str, why: &str) -> Answer { let op = op_of(method, route); let read = matches!(method, "GET" | "HEAD"); let scope = match op { Some(op) if !op.full => "read-only", None if read => "read-only", _ => "full", }; let verb = opt_quote(op.map(|op| op.verb.as_str())); let details = format!(r#"{{"required_scope":"{scope}","required_verb":{verb}}}"#); Answer::refuse_details(403, "insufficient_scope", why, details).with("www-authenticate", format!(r#"Bearer error="insufficient_scope", scope="{scope}""#)) }
         fn who_with(&self, head: Records<'_>, peer: &str, tls_peer_cert: &[u8]) -> Result<Who, Unjudged> { let outcome = self.chain().authenticate_for(head, &[], peer, tls_peer_cert, self.node.keys(), None); if outcome == Outcome::Unavailable { return Err(Unjudged::Unavailable); }
+        let holds = self.node.holds_arc();
+        if let Outcome::Verified(Principal::Identity { provider, subject, .. }) = &outcome { if holds.as_deref().is_some_and(|h| h.holds(provider, subject)) { return Err(Unjudged::Refused); } }
         // Claim one-time replay nonces under an admin-only namespace separate from the data chain.
-        if let Outcome::Verified(Principal::Identity { provider, replay: Some((key, ttl)),.. }) = &outcome { let scope = format!("admin:{provider}"); match self.node.keys().claim_replay(&scope, key, *ttl) { Some(true) => {} Some(false) => return Err(Unjudged::Refused), None => return Err(Unjudged::Unavailable), } } Who::of(outcome, self.node.keys(), &self.live()).ok_or(Unjudged::Refused) }
+        if let Outcome::Verified(Principal::Identity { provider, replay: Some((key, ttl)),.. }) = &outcome { let scope = format!("admin:{provider}"); match self.node.keys().claim_replay(&scope, key, *ttl) { Some(true) => {} Some(false) => return Err(Unjudged::Refused), None => return Err(Unjudged::Unavailable), } } Who::of_with(outcome, self.node.keys(), &self.live(), holds.as_deref()).ok_or(Unjudged::Refused) }
     }
 
     /// Audits a rejected non-read key route attempt (`key.create`, `key.patch`, `key.delete`, `key.rotate`, `key.revoke`).
@@ -1087,7 +1053,7 @@ impl Admin {
                     .filter(|p| p.kind.trim_end_matches('s') == norm)
                     .filter(|p| cursor.as_deref().is_none_or(|a| p.name.as_str() > a))
                     .collect();
-                items.sort_by(|a, b| a.name.cmp(&b.name));
+                crate::cold_sort_by(&mut items, |a, b| a.name.cmp(&b.name));
                 items.truncate(limit.saturating_add(1));
                 finish_keyset_page(items, limit, &prefix, |p| p.name.clone(), |p| p.json())
             }
@@ -1161,7 +1127,7 @@ impl Admin {
                 let ceiling = |grants: &[(String, String)]| self.node.mint_ceiling(&eff_who.roles, grants);
                 let servings = self.node.servings();
                 let caller_sets: Vec<String> = servings.iter().flat_map(|s| &s.snapshot.sets).filter(|set| set.caller.is_some()).map(|set| set.name.clone()).collect();
-                let caller = keys::Caller { scope: eff_who.scope.as_str(), verbs: eff_who.verbs.as_deref(), ceiling: Some(&ceiling), caller_sets: Some(&caller_sets), if_match: header(head, "if-match").filter(|_| matches!(m, "PATCH" | "DELETE")) };
+                let caller = keys::Caller { scope: eff_who.scope.as_str(), verbs: eff_who.verbs.as_deref(), ceiling: Some(&ceiling), ceiled: self.node.has_mint_ceiling(&eff_who.roles), caller_sets: Some(&caller_sets), if_match: header(head, "if-match").filter(|_| matches!(m, "PATCH" | "DELETE")) };
                 let mut run_keys = || {
                     let misnamed = (is_mint || (m == "PATCH" && r.starts_with("/keys/"))).then(|| keys::misnamed_grant(&self.grants, body)).flatten();
                     if let Some(refused) = misnamed {
@@ -2381,6 +2347,20 @@ pub(crate) mod tests {
         assert!(
             Who::of(make(&["viewer"]), &keys, &empty).is_none(),
             "external IdP with zero admin_scope role bindings must be refused"
+        );
+        let holds = busbar_engine::directory::HoldSet::default();
+        holds.hold("corp", "alice");
+        let capped = Live {
+            admin_bindings: vec![
+                ("corp".into(), "viewer".into(), "read-only".into()),
+                ("corp".into(), "admin".into(), "full".into()),
+            ],
+            idp_max_scope: vec![("corp".into(), "read-only".into())],
+            ..Live::default()
+        };
+        assert!(
+            Who::of_with(make(&["admin"]), &keys, &capped, Some(&holds)).is_none(),
+            "held external IdP subject must be refused admin access"
         );
         let capped = Live {
             admin_bindings: vec![

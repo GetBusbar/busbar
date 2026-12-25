@@ -239,7 +239,7 @@ fn servings(
     // Plugin records (a plane's intents, a minting binding's RECORD NEEDs) live in the store, sealed under the
     // at-rest key.
     let plugin_records = store.map(|store| {
-        let key = busbar_engine::store::at_rest_key(settled);
+        let key = busbar_engine::store::at_rest_key_with(settled, custody);
         Arc::new(busbar_engine::store::PluginRecords::new(
             Arc::clone(store),
             key.as_deref(),
@@ -266,7 +266,8 @@ fn servings(
             continue;
         };
         let open_name = keys.first().map_or(img.alias.as_ref(), String::as_str);
-        let tried = Transport::open(img, open_name)
+        let t_limits = transport_limits(settled);
+        let tried = Transport::open_with(img, open_name, t_limits.as_bytes())
             .inspect_err(|why| log("WARN", &unopened(&img.alias, why)));
         let Ok(tr) = tried.map(Arc::new) else {
             continue;
@@ -350,13 +351,14 @@ fn servings(
                     }),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let (chain, _) = busbar_engine::Chain::open_granting(
+            let (chain, _) = busbar_engine::Chain::open_granting_reaching(
                 images,
                 &members,
                 &granted,
                 Some(opening),
                 custody,
                 &provider_accept(settled),
+                &|n| settled.private_reach(&["identity-providers", n]),
             )
             .map_err(|refusal| refusal.to_string())?;
             route_chains.push((route.id, Arc::new(chain)));
@@ -414,7 +416,7 @@ fn servings(
         }
     }
     if !seats.is_empty() {
-        let connections = caller_connections(settled, plugin_records, seats, audiences)?;
+        let connections = caller_connections(settled, plugin_records, seats, audiences, custody)?;
         let connections = Arc::new(connections);
         for serving in &mut out {
             serving.set_connections(Some(Arc::clone(&connections)));
@@ -426,40 +428,16 @@ fn servings(
 impl_one! {
     /// The custody of the connections callers make themselves (`seats`). A setting it cannot work without is refused by
     /// name: without it every call would ask the caller to connect, with nowhere to do so.
-    fn caller_connections(settled: &busbar_config::Settled, records: Option<Arc<busbar_engine::store::PluginRecords>>, seats: Vec<busbar_engine::connections::Seat>, audiences: std::collections::BTreeSet<Box<str>>) -> Result<busbar_engine::connections::Connections, String> { let member = seats.first().map(|seat| seat.upstream.clone()); let missing = |what: &str| { let member = member.as_deref().unwrap_or_default(); let why = format!("`{member}`: callers connect to it themselves, which needs {what}"); boot_fatal(why).to_string() }; let needs_key = || missing("`auth.signing_key` (at least 32 bytes)"); let key = busbar_engine::store::at_rest_key(settled).ok_or_else(needs_key)?; let public_url = settled.public_url().ok_or_else(|| missing("`public_url`"))?; let records = records.ok_or_else(|| missing("a `store:`"))?; busbar_engine::connections::Connections::new(records, &key, &public_url, seats, audiences).ok_or_else(needs_key) }
+    fn caller_connections(settled: &busbar_config::Settled, records: Option<Arc<busbar_engine::store::PluginRecords>>, seats: Vec<busbar_engine::connections::Seat>, audiences: std::collections::BTreeSet<Box<str>>, custody: Option<&busbar_engine::secrets::SecretCustody>) -> Result<busbar_engine::connections::Connections, String> { let member = seats.first().map(|seat| seat.upstream.clone()); let missing = |what: &str| { let member = member.as_deref().unwrap_or_default(); let why = format!("`{member}`: callers connect to it themselves, which needs {what}"); boot_fatal(why).to_string() }; let needs_key = || missing("`auth.signing_key` (at least 32 bytes)"); let key = busbar_engine::store::at_rest_key_with(settled, custody).ok_or_else(needs_key)?; let public_url = settled.public_url().ok_or_else(|| missing("`public_url`"))?; let records = records.ok_or_else(|| missing("a `store:`"))?; busbar_engine::connections::Connections::new(records, &key, &public_url, seats, audiences).ok_or_else(needs_key) }
+    fn spawn_key_sync(node: &Arc<busbar_engine::pipeline::Node>) { let sync_node = Arc::downgrade(node); let _ = std::thread::Builder::new().name("busbar-key-sync".into()).spawn(move || { let mut last_err: Option<std::time::Instant> = None; while sync_node.strong_count() > 0 { std::thread::sleep(std::time::Duration::from_secs(5)); let Some(node) = sync_node.upgrade() else { break; }; if let Err(why) = node.keys().refresh() { if last_err.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60)) { log("WARN", &format!("BUSBAR-8002: key table refresh failed: {why}")); last_err = Some(std::time::Instant::now()); } } else { last_err = None; } } }); }
+    fn transport_limits(settled: &busbar_config::Settled) -> String { format!(r#"{{"limits.upstream_request_timeout_secs":{},"limits.request_body_max_bytes":{}}}"#, settled.upstream_request_timeout().as_secs().max(1), settled.max_request_body().unwrap_or(32 * 1024 * 1024).max(1)) }
+    fn fetch_plugins_if_configured(images: &[Image], settled: &busbar_config::Settled) -> Result<(), Refused> { if !settled.plugins.enabled || settled.plugins.fetch.is_empty() { return Ok(()); } let tx = carriers::supplier(images, "listen").ok().map(|h| Transport::open_with(h, "fetch", transport_limits(settled).as_bytes())).transpose()?; let p = &settled.plugins; busbar_host::image::fetch::fetch_plugins_sync(std::path::Path::new(&p.dir), p, true, tx.as_ref(), &settled.outbound).map(|_| ()).map_err(Refused::Config) }
 }
 
 /// An apply's or reload's next generation (`settled`), judged, opened and compiled as boot judges, opens and
 /// compiles it: the plane servings over `transport`, or every refusal.
-fn open_chains(
-    images: &[Image],
-    settled: &busbar_config::Settled,
-    opening: &busbar_host::needs::Opening,
-    custody: &busbar_engine::secrets::SecretCustody,
-) -> Result<(busbar_engine::Chain, busbar_engine::Chain, Vec<String>), Refusal> {
-    let chains = settled_chains(images, settled);
-    if chains.data.is_empty() {
-        return Err(boot_fatal(busbar_engine::authn::EMPTY_CHAIN));
-    }
-    let acc = provider_accept(settled);
-    let (data, mut said) = busbar_engine::Chain::open_granting(
-        images,
-        &chains.data,
-        &settled.issued_kinds(),
-        Some(opening),
-        Some(custody),
-        &acc,
-    )?;
-    let (admin, more) =
-        busbar_engine::Chain::open(images, &chains.admin, Some(opening), Some(custody), &acc)?;
-    if let Some(name) = admin.first_responder() {
-        return Err(Refusal::new(
-            BOOT_FATAL,
-            format!("auth.admin_auth: '{name}' is a responder (D_RESPONDER): it never identifies anyone"),
-        ));
-    }
-    said.extend(more);
-    Ok((data, admin, said))
+busbar_engine::impl_one! {
+fn open_chains(images: &[Image], settled: &busbar_config::Settled, opening: &busbar_host::needs::Opening, custody: &busbar_engine::secrets::SecretCustody) -> Result<(busbar_engine::Chain, busbar_engine::Chain, Vec<String>), Refusal> { let chains = settled_chains(images, settled); if chains.data.is_empty() { return Err(boot_fatal(busbar_engine::authn::EMPTY_CHAIN)); } let acc = provider_accept(settled); let reach = |n: &str| settled.private_reach(&["identity-providers", n]); let (data, mut said) = busbar_engine::Chain::open_granting_reaching(images, &chains.data, &settled.issued_kinds(), Some(opening), Some(custody), &acc, &reach)?; let (admin, more) = busbar_engine::Chain::open_granting_reaching(images, &chains.admin, &[], Some(opening), Some(custody), &acc, &reach)?; if let Some(name) = admin.first_responder() { return Err(Refusal::new(BOOT_FATAL, format!("auth.admin_auth: '{name}' is a responder (D_RESPONDER): it never identifies anyone"))); } said.extend(more); Ok((data, admin, said)) }
 }
 
 fn rebuild(
@@ -529,7 +507,7 @@ fn check_subsystems(images: &[Image], planes: &[(&Image, busbar_config::Plane)],
     let (mut refusals, mut reach, mut transports) = (Vec::new(), Vec::new(), Vec::<&str>::new());
     let mut checked = |done: Result<Vec<String>, Refusal>| match done { Ok(l) => reach.extend(l), Err(r) => refusals.push(r.to_string()) };
     for (slot, _) in settled.listeners() {
-        if let Ok(img) = carriers::supplier(images, slot) { if !transports.contains(&img.alias.as_ref()) { transports.push(img.alias.as_ref()); checked(Transport::check(img, slot)); } }
+        if let Ok(img) = carriers::supplier(images, slot) { if !transports.contains(&img.alias.as_ref()) { transports.push(img.alias.as_ref()); checked(Transport::check_with(img, slot, transport_limits(settled).as_bytes())); } }
     }
     checked(busbar_engine::store::check(images, settled));
     let chains = settled_chains(images, settled);
@@ -555,7 +533,7 @@ fn check_subsystems(images: &[Image], planes: &[(&Image, busbar_config::Plane)],
 impl_one! {
     /// The bytes of a reference no secret plugin serves, read as `--validate` reads them. Why one cannot be read never
     /// carries its value.
-    fn read_offline(key: &busbar_config::Key) -> Result<Option<busbar_host::tls::Wiped>, String> { use busbar_config::Key; let text = match key { Key::Env(name) => std::env::var(name).map_err(|_| "it is unset or not UTF-8".to_owned())?, Key::File(path) => std::fs::read_to_string(path).map_err(|e| e.to_string())?, Key::Text(text) => text.clone(), Key::Module { .. } | Key::None => return Ok(None), }; Ok(Some(text.into())) }
+    fn read_offline(key: &busbar_config::Key) -> Result<Option<busbar_host::tls::Wiped>, String> { use busbar_config::Key; let text = match key { Key::Env(name) => std::env::var(name).map_err(|_| "it is unset or not UTF-8".to_owned())?, Key::File(path) => busbar_config::read_secret_bytes(path).and_then(|b| String::from_utf8(b).ok()).ok_or_else(|| "cannot read regular UTF-8 file within size limit".to_owned())?, Key::Text(text) => text.clone(), Key::Module { .. } | Key::None => return Ok(None), }; Ok(Some(text.into())) }
     /// Whether `--validate` cannot judge what `key` names: a secret plugin serves it, or it is written with a `${VAR}` unset
     /// here (which reads as the variable's name).
     fn unjudged(settled: &busbar_config::Settled, key: &busbar_config::Key) -> bool { use busbar_config::Key; let named = match key { Key::Module { .. } => return true, Key::Text(text) => text.clone(), Key::Env(_) | Key::File(_) | Key::None => key.reference(), }; settled.unset.iter().any(|name| named.contains(name)) }
@@ -928,14 +906,7 @@ fn prepare(
         refusals.push(boot_fatal(busbar_engine::authn::EMPTY_CHAIN).to_string());
         return Err(Refused::Config(refusals));
     }
-    if settled.plugins.enabled && !settled.plugins.fetch.is_empty() {
-        let h = carriers::supplier(&images, "listen").ok();
-        let tx = h.map(|h| Transport::open(h, "fetch")).transpose()?;
-        let p = &settled.plugins;
-        let d = std::path::Path::new(&p.dir);
-        busbar_host::image::fetch::fetch_plugins_sync(d, p, true, tx.as_ref(), &settled.outbound)
-            .map_err(Refused::Config)?;
-    }
+    fetch_plugins_if_configured(&images, &settled)?;
     // The plugin pre-flight `--validate` runs: a module only a dropped-in plugin supplies, the trust block, the
     // directory's tarballs (rc1 runs it before any image is opened).
     let linked_count = images.len();
@@ -1018,6 +989,11 @@ fn prepare(
     let overlay_supplied_prov = active_ov.as_ref().is_some_and(|ov| ov.1.is_some());
     let disk_boot_prov = settled.providers_source.0.clone();
     if let Some((overlay_text, overlay_providers, overlay_root)) = active_ov {
+        let (overlay_text, overlay_providers) = match expected_overlay_cfg.as_deref() {
+            Some(raw) => busbar_admin::compose_boot(raw, &disk_boot_source, &disk_boot_prov)
+                .map_err(boot_fatal)?,
+            None => (overlay_text, overlay_providers),
+        };
         let catalog = overlay_providers.unwrap_or_else(|| settled.providers_source.0.clone());
         let overlaid = busbar_config::load::read_with(&overlay_text, &catalog, settled.providers_path.clone()).map_err(|r| Refused::Config(vec![r.to_string()]))?;
         let mut o_refusals = overlaid.refusals.clone();
@@ -1032,6 +1008,7 @@ fn prepare(
         let new_log = overlaid.log() != settled.log();
         busbar_host::needs::proxy::set_resolves(overlaid.outbound.proxy_resolves);
         (live_overlay_providers, live_overlay_root, settled) = (Some(catalog), overlay_root, overlaid);
+        if let Some(cs) = store.clone() { (client, store, opening, holds) = busbar_engine::store::opening_with(&images, &settled, Some(cs))?; }
         if log_flag.is_none() && new_log { follow_log(&settled); }
         let stated = std::mem::replace(&mut workers, data_workers(&settled));
         if stated != workers { log("INFO", &format!("config overlay: data_workers={workers}")); }
@@ -1048,35 +1025,20 @@ fn prepare(
         (pending_hw, pending_kf) = check_first_party_high_water(core_store, &images, hop_guards.is_empty()).map_err(boot_fatal)?;
     }
     // Open `KindCode::Secret` custody (`secret-env`, `secret-file`, and operator `secrets:` instances).
-    let custody = busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?;
-    let exports = Arc::new(busbar_engine::export::ExportHub::open(
-        &images,
-        &settled,
-        &opening,
-        Some(&custody),
-    )?);
+    let custody = Arc::new(busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?);
+    if let Some(ref cs) = store { if matches!(settled.signing_key(), Some(busbar_config::Key::Module { .. })) { let k = busbar_engine::store::at_rest_key_with(&settled, Some(custody.as_ref())); opening = opening.recording(Some(Arc::new(busbar_engine::store::PluginRecords::new(Arc::clone(cs), k.as_deref())) as Arc<dyn busbar_host::needs::Records>)); } }
+    let exports = Arc::new(busbar_engine::export::ExportHub::open(&images, &settled, &opening, Some(custody.as_ref()))?);
     // Every opened plane serves its own routes; one other than the first that refuses its block refuses boot.
     let mut opened_planes = open_planes(&planes, &settled, &opening, &custody).into_iter();
     let first = opened_planes.next();
     let (mut held, mut refused) = (Vec::new(), Vec::new());
-    for (n, open) in opened_planes {
-        match open {
-            Ok(plane) => held.push((n, plane)),
-            Err(line) => refused.push(line),
-        }
-    }
-    if !refused.is_empty() {
-        return Err(Refused::Config(refused));
-    }
-    // The key-token signing secret (`auth.signing_key`), read before any listener is bound: one that does not
-    // resolve, or is no 32-byte secret, refuses boot.
-    let signer = busbar_engine::tokens::Signer::configured(&settled).map_err(boot_fatal)?;
-    // Authenticate (step 4): the data and admin chains, opened over the linked auth images before any listener is
-    // bound; an instance that does not open refuses the boot.
+    for (n, open) in opened_planes { match open { Ok(plane) => held.push((n, plane)), Err(line) => refused.push(line) } }
+    if !refused.is_empty() { return Err(Refused::Config(refused)); }
+    // The key-token signing secret (`auth.signing_key`), read before any listener is bound.
+    let signer = busbar_engine::tokens::Signer::configured_with(&settled, Some(custody.as_ref())).map_err(boot_fatal)?;
+    // Authenticate (step 4): the data and admin chains, opened over the linked auth images before any listener is bound.
     let (data_chain, admin_chain, said) = open_chains(&images, &settled, &opening, &custody)?;
-    for line in &said {
-        log("WARN", line);
-    }
+    for line in &said { log("WARN", line); }
     let wants_upgrades = first
         .as_ref()
         .is_some_and(|(_, r)| r.as_ref().is_ok_and(|p| p.has_upgrade_routes()))
@@ -1087,7 +1049,7 @@ fn prepare(
             .flat_map(|img| {
                 let words = Transport::upgrade_words(img);
                 let first = words.first()?;
-                let tried = Transport::open(img, first)
+                let tried = Transport::open_with(img, first, transport_limits(&settled).as_bytes())
                     .inspect_err(|why| log("WARN", &unopened(&img.alias, why)));
                 let tr = Arc::new(tried.ok()?);
                 Some(
@@ -1117,7 +1079,7 @@ fn prepare(
             {
                 Some((_, transport)) => Arc::clone(transport),
                 None => {
-                    let transport = Arc::new(Transport::open(image, slot)?);
+                    let transport = Arc::new(Transport::open_with(image, slot, transport_limits(&settled).as_bytes())?);
                     opened.push((image.alias.clone(), Arc::clone(&transport)));
                     transport
                 }
@@ -1153,7 +1115,7 @@ fn prepare(
                 transport,
                 store.as_ref(),
                 &opening,
-                Some(&custody),
+                Some(custody.as_ref()),
             )
         }
         (Some((_, Err(line))), Some(_)) => Err(line),
@@ -1185,6 +1147,7 @@ fn prepare(
         );
     }
     let node = busbar_engine::Node::new(servings);
+    busbar_host::kinds::Plane::set_out_cap(settled.max_request_body());
     let node = node
         .signing_by(signer)
         .authenticating(data_chain)
@@ -1202,16 +1165,14 @@ fn prepare(
         settled.unknown_key_refresh_s(),
         std::sync::atomic::Ordering::Relaxed,
     );
-    // The issuer: its public paths answer before Authenticate while its preconditions hold.
-    let door =
-        busbar_admin::issuer::build(&settled, &node, debug).map_err(|why| Refused::Config(vec![why]))?;
-    let issuer = door.clone();
-    let node = Arc::new(node.opening(Some(busbar_admin::issuer::door(door))));
-    if let Some(node_id) = settled.node_id() {
-        node.ledger().set_chain_name(&node_id);
-    }
+    let node = Arc::new(node);
+    let stable = busbar_engine::audit::stable_identity(settled.node_id().as_deref())
+        .map_err(boot_fatal)?;
+    node.ledger().set_chain_name(&stable);
+    node.set_stable_id(stable);
     if let Some(ref core_store) = store {
         node.keys().attach_store(Arc::clone(core_store)).map_err(boot_fatal)?;
+        spawn_key_sync(&node);
         node.ledger().attach_journal_store(Arc::clone(core_store)).map_err(boot_fatal)?;
     }
     node.remint(settled.minting());
@@ -1300,7 +1261,9 @@ fn prepare(
     // The images outlive boot: an apply or reload opens the next generation's planes from them.
     let images = Arc::new(images);
     // The health probers: one per member whose provider entry asks for active probing, off the data path.
-    let needs_probes = !admin_listeners.is_empty()
+    let needs_probes = store.is_some()
+        || !admin_listeners.is_empty()
+        || node.has_refreshable_auth()
         || node.servings().iter().any(|s| {
             s.snapshot.tick_s > 0
                 || s.trust.has_entries()
@@ -1324,6 +1287,14 @@ fn prepare(
         if (!booted_from_overlay && re.source.0 != disk_boot_source) || re.providers_source.0 != settled.providers_source.0 { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
     }
     let mut staged_tx = if !hop_guards.is_empty() { store.as_ref().map(|s| busbar_admin::begin_store_transition(s, node.ledger().node_num())).transpose().map_err(boot_fatal)? } else { None };
+    let cleanup_boot = |store: &Option<Arc<busbar_engine::store::CoreStore>>, claim: &mut Option<String>, tx: &Option<busbar_admin::TransitionState>| {
+        if let (Some(s), Some(tx)) = (store.as_ref(), tx.as_ref()) { if let Err(aw) = busbar_admin::abort_store_transition(s, tx) { log("ERROR", &format!("failed to abort store transition: {aw}")); } }
+        if let (Some(s), Some(tok)) = (store.as_ref(), claim.take()) { busbar_admin::release_boot_claim(s, &tok); }
+    };
+    // Build the issuer after `begin_store_transition` acquires the destination transition fence.
+    let door = match busbar_admin::issuer::build_with(&settled, &node, debug, Some(custody.as_ref())) { Ok(d) => d, Err(why) => { let mut no_claim = None; cleanup_boot(&store, &mut no_claim, &staged_tx); return Err(Refused::Config(vec![why])); } };
+    let issuer = door.clone();
+    node.set_door(busbar_admin::issuer::door(door));
     let tx_guard = staged_tx.as_ref().map(|tx| tx.payload.clone());
     let has_peers = store.as_ref().is_some_and(|s| busbar_engine::audit::has_live_peers_sync(s).unwrap_or(true));
     let allow_digest_replace = if !hop_guards.is_empty() && expected_overlay_cfg.is_none() { expected_boot_gen.is_none() && !has_peers } else { expected_boot_gen.is_none() || !has_peers };
@@ -1341,7 +1312,7 @@ fn prepare(
         let boot_ctx = (!argv.config_only).then_some(busbar_admin::BootOverlayContext { disk_boot_source: disk_boot_source.clone(), disk_boot_providers: Some(disk_boot_prov), effective_providers: Some(eff_prov.to_owned()), root_settings_json: admin_overlay_root, expected_overlay_cfg, expected_boot_gen, transition_guard: tx_guard, allow_digest_replace });
         busbar_admin::Admin::try_new_boot(Arc::clone(&node), admin_chain, &settled, release, argv.config_only, boot_ctx).map_err(boot_fatal).map(|a| {
             boot_reg = a.take_boot_registration();
-            let admin = a.with_images(&images).with_retired_header(build.retired_header).issuing(issuer).exporting(Arc::clone(&exports)).reloading(config_path, argv.providers.clone());
+            let admin = a.with_images(&images).with_retired_header(build.retired_header).with_custody(Arc::clone(&custody)).issuing(issuer).exporting(Arc::clone(&exports)).reloading(config_path, argv.providers.clone());
             let admin = match opened.first() {
                 Some((_, transport)) => {
                     let (transport, images, store, opening) = (Arc::clone(transport), Arc::clone(&images), store.clone(), opening.clone());
@@ -1393,22 +1364,21 @@ fn prepare(
             Some(admin)
         })
     };
-    let cleanup_boot = |store: &Option<Arc<busbar_engine::store::CoreStore>>, claim: &mut Option<String>, tx: &Option<busbar_admin::TransitionState>| {
-        if let (Some(s), Some(tx)) = (store.as_ref(), tx.as_ref()) { if let Err(aw) = busbar_admin::abort_store_transition(s, tx) { log("ERROR", &format!("failed to abort store transition: {aw}")); } }
-        if let (Some(s), Some(tok)) = (store.as_ref(), claim.take()) { busbar_admin::release_boot_claim(s, &tok); }
-    };
     let (mut boot_claim, staged_bytes) = boot_reg;
+    let staged_dig = staged_bytes.as_ref().map(|sb| sb.1.clone());
     if let Some(ref mut tx) = staged_tx { tx.record_staged(staged_bytes); }
     let admin = match admin_res { Ok(a) => a, Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); } };
     // Verify source guards and staged digest before notary; keep transition fence and boot claim held through commit.
     if let Err(e) = verify_hop_guards(&hop_guards, &disk_boot_source) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
-    if !argv.config_only { if let Some(s) = store.as_ref() { if let Err(e) = busbar_admin::verify_boot_digest(s, &settled.source.0, eff_prov, root_str) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into()); } } }
+    let local_boot_dig = (!argv.config_only).then(|| busbar_admin::config_identity(&settled.source.0, eff_prov, root_str));
+    let foreign_digest = local_boot_dig.as_deref().is_some_and(|want| staged_dig.as_deref().is_some_and(|d| d != want.as_bytes()));
+    if !argv.config_only && !foreign_digest { if let Some(s) = store.as_ref() { if let Err(e) = busbar_admin::verify_boot_digest(s, &settled.source.0, eff_prov, root_str) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into()); } } }
     let headless_records = admin_listeners.is_empty() && (store.is_none() || busbar_host::image::dir::is_ephemeral_store(&images, &settled.store().0)) && !exports.has_any();
     let skip_notary = headless_records && !node.ledger().has_groups() && !node.ledger().has_cards() && staged_tx.is_none();
     if headless_records { node.ledger().set_records_discard(true); }
     if skip_notary { node.ledger().set_audit_headless(true); }
     let notary = if skip_notary { None } else { match busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key) { Ok(n) => Some(n), Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); } } };
-    let want_boot_dig = (!argv.config_only).then(|| busbar_admin::config_identity(&settled.source.0, eff_prov, root_str));
+    let want_boot_dig = (!foreign_digest).then_some(local_boot_dig).flatten();
     drop((disk_boot_source, root_for_verify, live_overlay_providers, hop_guards));
     if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) {
         if let Err(e) = busbar_admin::commit_store_transition(s, tx, pending_dep_id, &pending_hw, pending_kf, want_boot_dig.as_deref()) {

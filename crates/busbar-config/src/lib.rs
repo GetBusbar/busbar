@@ -40,7 +40,9 @@ pub use hooks::{
     hook_of, judge_fallbacks, HookChildDispatch, HookDef, HookGrant, HookOnError, HookStage,
 };
 pub use launch::TlsRefs;
-pub use load::{load, load_as, locate, Key, Provider, SecretInstanceConfig, Settled, Source};
+pub use load::{
+    load, load_as, locate, read_secret_bytes, Key, Provider, SecretInstanceConfig, Settled, Source,
+};
 pub use money::{
     limit_refusal, parse_frozen_groups, parse_limit_groups, Group, Limit, Metric, Per, Priced,
     RateCard, MAX_GROUP_DEPTH,

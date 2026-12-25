@@ -208,6 +208,12 @@ impl SecureVec {
         self.consume(n);
     }
 
+    /// Wipe and release every live byte, then release excess capacity above `max_cap`.
+    pub fn reset_bounded(&mut self, max_cap: usize) {
+        self.clear();
+        self.shrink_when_empty(max_cap);
+    }
+
     /// Lend `[end, end + max)` (already zero) to `read` and keep the `k` bytes it reports. With
     /// [`Tail::Wipe`], whatever `read` wrote past `k` is wiped. A reader reporting `k > max` broke
     /// its contract: nothing is kept, the lent region is wiped and the answer is `InvalidData`.
@@ -412,20 +418,25 @@ pub enum Tail {
     Wipe,
 }
 
-/// Zeroes `s` followed by a compiler optimization barrier so dead-store elimination cannot elide the wipe.
-pub(crate) fn wipe(s: &mut [u8]) {
+/// Zeroes `s` with a fast `memset` followed by a compiler barrier so dead-store elimination cannot elide the wipe.
+pub fn wipe_bytes(s: &mut [u8]) {
     s.fill(0);
     zeroize::optimization_barrier(&*s);
+}
+
+/// Zeroes `s` using volatile writes so dead-store elimination cannot elide the wipe.
+pub(crate) fn wipe(s: &mut [u8]) {
+    wipe_bytes(s);
 }
 
 macro_rules! sec_one { ($($i:item)*) => { $($i)* }; }
 sec_one! {
     /// Word-wise GP-register copy (`#[inline(never)]` + `black_box(u64)`) preventing `memcpy`/SIMD
     /// auto-vectorization that can stage secret bytes into caller-saved vector registers (e.g. aarch64 q0..q7).
-    #[inline(never)] pub fn copy_bytes(into: &mut [u8], from: &[u8]) { let n = into.len().min(from.len()); copied(n); let (dc, dr) = into[..n].as_chunks_mut::<8>(); let (sc, sr) = from[..n].as_chunks::<8>(); for (d, s) in dc.iter_mut().zip(sc) { *d = std::hint::black_box(u64::from_ne_bytes(*s)).to_ne_bytes(); } for (to, &byte) in dr.iter_mut().zip(sr) { *to = std::hint::black_box(byte); } }
+    #[inline(never)] pub fn copy_bytes(into: &mut [u8], from: &[u8]) { let n = into.len().min(from.len()); copied(n); let (dc, dr) = into[..n].as_chunks_mut::<8>(); let (sc, sr) = from[..n].as_chunks::<8>(); let (mut w, mut b): (u64, u8); for (d, s) in dc.iter_mut().zip(sc) { w = u64::from_ne_bytes(*s); std::hint::black_box(&w); *d = w.to_ne_bytes(); } for (to, &byte) in dr.iter_mut().zip(sr) { b = byte; std::hint::black_box(&b); *to = b; } w = 0; b = 0; std::hint::black_box(&w); std::hint::black_box(&b); }
     /// Move `v[head..end]` to `v[..end - head]` using GP-register word copies when non-overlapping
     /// (`head >= 8`) and byte-wise otherwise (see [`copy_bytes`]).
-    #[inline(never)] pub fn shift_front(v: &mut [u8], head: usize, end: usize) { copied(end.saturating_sub(head)); if head >= 8 { let mut at = head; while at + 8 <= end { if let Ok(src) = <[u8; 8]>::try_from(&v[at..at + 8]) { let w = std::hint::black_box(u64::from_ne_bytes(src)).to_ne_bytes(); v[at - head..at - head + 8].copy_from_slice(&w); } at += 8; } for i in at..end { v[i - head] = std::hint::black_box(v[i]); } } else { for at in head..end { v[at - head] = std::hint::black_box(v[at]); } } }
+    #[inline(never)] pub fn shift_front(v: &mut [u8], head: usize, end: usize) { copied(end.saturating_sub(head)); let (mut w, mut b): (u64, u8); if head >= 8 { let mut at = head; while at + 8 <= end { if let Ok(src) = <[u8; 8]>::try_from(&v[at..at + 8]) { w = u64::from_ne_bytes(src); std::hint::black_box(&w); v[at - head..at - head + 8].copy_from_slice(&w.to_ne_bytes()); } at += 8; } for i in at..end { b = v[i]; std::hint::black_box(&b); v[i - head] = b; } } else { for at in head..end { b = v[at]; std::hint::black_box(&b); v[at - head] = b; } } w = 0; b = 0; std::hint::black_box(&w); std::hint::black_box(&b); }
     #[cfg(any(test, feature = "test-support"))] thread_local! { static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
     #[cfg(any(test, feature = "test-support"))] fn copied(n: usize) { COPIED.with(|c| c.set(c.get().saturating_add(n))); }
     #[cfg(not(any(test, feature = "test-support")))] const fn copied(_: usize) {}

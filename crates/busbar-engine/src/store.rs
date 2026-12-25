@@ -23,7 +23,7 @@ const SLOTS: u32 = 4_096;
 const PARKED_MAX: usize = SLOTS as usize / 2;
 const REDRIVES: usize = 2;
 const PAGE_ROWS: usize = 256;
-const PAGE_BYTES: usize = 4 << 20;
+const PAGE_BYTES: usize = (4 << 20) - 64 * 1024;
 
 /// Store operation failure modes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,17 +130,11 @@ pub fn opened(raw: &[u8]) -> Option<(u64, bool, &[u8])> {
 
 pub const SEALED_LABEL: &[u8] = b"busbar.records.sealed.v1";
 
-/// Resolves raw `auth.signing_key` bytes unaltered for at-rest row sealing.
-pub fn at_rest_key(settled: &busbar_config::Settled) -> Option<SecureVec> {
-    let read = match settled.signing_key()? {
-        busbar_config::Key::Env(name) => std::env::var_os(name)?.into_encoded_bytes(),
-        busbar_config::Key::File(path) => std::fs::read(path).ok()?,
-        busbar_config::Key::Module { .. }
-        | busbar_config::Key::Text(_)
-        | busbar_config::Key::None => return None,
-    };
-    let key = SecureVec::from(read);
-    (!key.is_empty()).then_some(key)
+impl_one! {
+    /// Resolves raw `auth.signing_key` bytes unaltered for at-rest row sealing.
+    pub fn at_rest_key(settled: &busbar_config::Settled) -> Option<SecureVec> { at_rest_key_with(settled, None) }
+    /// Like [`at_rest_key`], also resolving `{ module: ... }` references through `custody` when provided.
+    pub fn at_rest_key_with(settled: &busbar_config::Settled, custody: Option<&crate::secrets::SecretCustody>) -> Option<SecureVec> { let key_ref = settled.signing_key()?; let key = match &key_ref { busbar_config::Key::Env(name) => SecureVec::from(std::env::var_os(name)?.into_encoded_bytes()), busbar_config::Key::File(path) => SecureVec::from(std::fs::read(path).ok()?), busbar_config::Key::Module { .. } => custody?.resolve_key_sync(&key_ref).ok()??, busbar_config::Key::Text(_) | busbar_config::Key::None => return None }; (!key.is_empty()).then_some(key) }
 }
 
 /// Encrypt-then-MAC row sealer (`iv (16) ‖ AES-256-CTR(value) ‖ HMAC-SHA256(binding ‖ iv ‖ ciphertext)`),
@@ -1073,8 +1067,19 @@ pub fn open_with(
         return Ok(None);
     };
     let accept = busbar_host::egress::Accept(settled.accept(&["store"]));
-    let recoverable = at_rest_key(settled).is_some();
-    let store = Store::open_with(image, settings.as_bytes(), opening, accept, recoverable)?;
+    let recoverable = at_rest_key(settled).is_some()
+        || matches!(
+            settled.signing_key(),
+            Some(busbar_config::Key::Module { .. })
+        );
+    let held = opening.map(|o| o.clone().reaching(settled.private_reach(&["store"])));
+    let store = Store::open_with(
+        image,
+        settings.as_bytes(),
+        held.as_ref(),
+        accept,
+        recoverable,
+    )?;
     let core = Arc::new(
         CoreStore::new(store)
             .map_err(|e| busbar_host::errors::Refusal::new(9007, format!("store: {e:?}")))?,
@@ -1896,29 +1901,42 @@ pub fn opening_with(
     let mut opening = busbar_host::needs::Opening::new(Arc::clone(&transport), outbound, records);
     let mut holds_out = None;
     let prov = settled.provisioning();
-    if let Some(store) = store.as_ref().filter(|_| !prov.is_empty()) {
-        let policies = prov
-            .into_iter()
-            .map(|p| {
-                (
-                    p.instance.into_boxed_str(),
-                    crate::directory::ProvisioningPolicy {
-                        max_subjects: p.max_subjects,
-                        max_groups: p.max_groups,
-                        guard_max_deprovisions: p.guard_max_deprovisions,
-                        guard_window_s: p.guard_window_s,
-                    },
-                )
-            })
-            .collect();
-        let holds = Arc::new(crate::directory::HoldSet::default());
-        holds_out = Some(Arc::clone(&holds));
-        let dir = Arc::new(crate::directory::EngineDirectory::new(
-            Arc::clone(store),
-            policies,
-            holds,
-        ));
-        opening = opening.directing(Some(dir));
+    if let Some(store) = store.as_ref() {
+        let persisted = crate::directory::hydrate_holds(store).map_err(|why| {
+            busbar_host::errors::Refusal::new(
+                9007,
+                format!("directory holds hydration failed: {why}"),
+            )
+        })?;
+        if !prov.is_empty() || !persisted.is_empty() {
+            let holds = Arc::new(crate::directory::HoldSet::default());
+            if !persisted.is_empty() {
+                holds.replace(persisted);
+            }
+            holds_out = Some(Arc::clone(&holds));
+            if !prov.is_empty() {
+                let policies = prov
+                    .into_iter()
+                    .map(|p| {
+                        (
+                            p.instance.into_boxed_str(),
+                            crate::directory::ProvisioningPolicy {
+                                max_subjects: p.max_subjects,
+                                max_groups: p.max_groups,
+                                guard_max_deprovisions: p.guard_max_deprovisions,
+                                guard_window_s: p.guard_window_s,
+                            },
+                        )
+                    })
+                    .collect();
+                let dir = Arc::new(crate::directory::EngineDirectory::new(
+                    Arc::clone(store),
+                    policies,
+                    holds,
+                ));
+                opening = opening.directing(Some(dir));
+            }
+        }
     }
     Ok(((image.alias.clone(), transport), store, opening, holds_out))
 }

@@ -763,7 +763,7 @@ pub struct TrustPolicy {
     /// alike, beside the automatic high-water floor.
     pub min_versions: BTreeMap<String, String>,
     /// Under a FIPS crypto backend, fail closed on non-FIPS or unverified plugins (`true`) instead
-    /// of admitting them with compliance warnings (`false`, default).
+    /// of admitting them with compliance warnings (`false`). This struct defaults to `false`; the configuration reader settles an absent `plugins.trust.fips_strict` as `true` on a FIPS backend.
     pub fips_strict: bool,
     /// Plugin identities/aliases classified as `known_non_fips`, mapped to operator-facing
     /// reasons (supplied by distribution metadata or test policy).
@@ -1833,7 +1833,7 @@ pub fn classify_rejected_fips(
     })
 }
 
-/// FIPS ADMISSION. By default (`fips_strict == false`) a FIPS build admits every plugin the trust
+/// FIPS ADMISSION. A FIPS build reads an absent `plugins.trust.fips_strict` as `true`. When `fips_strict == false` it admits every plugin the trust
 /// policy admits (classification/callouts surface on boot, `--validate`, `/info`, `/plugins`, and
 /// audit). When `fips_strict == true`, non-FIPS and unverified plugins fail closed cleanly:
 /// - known non-FIPS plugins, plugins whose stamp declares external cryptography (busbar's own too,

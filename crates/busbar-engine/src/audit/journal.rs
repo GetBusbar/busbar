@@ -333,8 +333,16 @@ impl JournalCore {
         };
         let init = (VecDeque::new(), last, head);
         let fold = |st: &mut _, kb: &[u8], vb: &[u8]| fold_resync_row(&chain, st, last, kb, vb);
-        let (added, _, _) =
-            st::host_scan_fold(&store, AUDIT_STORE_INSTANCE, &schema, init, fold).await?;
+        let after = (last > 0).then(|| last.to_be_bytes());
+        let (added, _, _) = st::host_scan_fold_after(
+            &store,
+            AUDIT_STORE_INSTANCE,
+            &schema,
+            after.as_ref().map(|k| k.as_slice()),
+            init,
+            fold,
+        )
+        .await?;
         self.apply_resync(added, gen)
     }
 
@@ -347,7 +355,7 @@ impl JournalCore {
                 Ok(Some(_)) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); chain_broken = true; if pid != op_id { self.record_unresolved("audit journal found superseded pending write"); } } Ok(None) if pid == op_id || p.stable_retry => { match self.plane_store_io(st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes)).await { Ok(true) => { let receipt = (p.row.seq, p.at_ms, p.hash.clone()); self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); if pid == op_id { matched_receipt = Some(receipt); } else { lock(&self.reconciled_receipts).insert(pid, receipt); } }
                         Ok(false) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); chain_broken = true; if pid != op_id { self.record_unresolved("audit journal pending write conflicted"); } } Err(why) => { self.mark_dirty(); if !stable_retry { self.record_unresolved("audit journal pending reconcile CAS failed"); } return Err(why); } } } Ok(None) => { lock(&self.pending_writes).remove(&pid); chain_broken = true; self.record_unresolved("audit journal pending write was not persisted"); } Err(why) => { if !stable_retry { self.record_unresolved("audit journal pending reconcile read failed"); } return Err(why); } } }
         if let Some(receipt) = matched_receipt { return Ok(receipt); } let mut unsure = DirtyOnDrop(self, true); for _ in 0..8 { if let Err(why) = self.plane_store_io(self.resync_if_dirty_async()).await { if !stable_retry { self.record_unresolved("audit journal resync failed"); } return Err(why); } let s = self.stage_audit_row(row, at_ms, true)?; lock(&self.pending_writes).insert(op_id, PendingWrite { at_ms, prev_seq: s.prev_seq, prev_hash: s.prev_hash.clone(), schema: s.schema.clone(), key: s.key, bytes: s.bytes.clone(), row: s.row.clone(), hash: s.hash.clone(), stable_retry, }); match self.plane_store_io(st::host_cas(&store, i, &s.schema, &s.key, None, &s.bytes)).await {
-                Ok(true) => { let receipt = (s.row.seq, at_ms, s.hash.clone()); s.commit(); lock(&self.pending_writes).remove(&op_id); unsure.1 = false; return Ok(receipt); } Ok(false) => { lock(&self.pending_writes).remove(&op_id); let seq = s.row.seq; match s.resync_if_present_async(&store).await { Ok(true) => {} Ok(false) => { if !stable_retry { self.record_unresolved("audit journal seq conflicted and missing"); } return Err(format!("audit journal seq {seq} conflicted but is missing")); } Err(why) => { if !stable_retry { self.record_unresolved("audit journal conflict resync failed"); } return Err(why); } } }
+                Ok(true) => { let receipt = (s.row.seq, at_ms, s.hash.clone()); s.commit(); lock(&self.pending_writes).remove(&op_id); unsure.1 = false; return Ok(receipt); } Ok(false) => { lock(&self.pending_writes).remove(&op_id); let seq = s.row.seq; match s.resync_if_present_async(&store).await { Ok(true) => { self.mark_dirty(); } Ok(false) => { if !stable_retry { self.record_unresolved("audit journal seq conflicted and missing"); } return Err(format!("audit journal seq {seq} conflicted but is missing")); } Err(why) => { if !stable_retry { self.record_unresolved("audit journal conflict resync failed"); } return Err(why); } } }
                 Err(why) => match st::host_get(&store, i, &s.schema, &s.key).await { Ok(Some(existing)) if existing == s.bytes => { let receipt = (s.row.seq, at_ms, s.hash.clone()); s.commit(); lock(&self.pending_writes).remove(&op_id); unsure.1 = false; return Ok(receipt); } Ok(Some(existing)) => { lock(&self.pending_writes).remove(&op_id); if let Err(e) = s.apply_existing(Some(existing)) { if !stable_retry { self.record_unresolved("audit journal conflict apply failed"); } return Err(e); } }
                     Ok(None) => { lock(&self.pending_writes).remove(&op_id); unsure.1 = false; if !stable_retry { self.record_unresolved("audit journal write failed and was not persisted"); } return Err(why); } Err(_) => return Err(why), }, } }
         if !stable_retry { self.record_unresolved("audit journal write conflict after retries"); } Err("audit journal write conflict after retries".to_owned()) }

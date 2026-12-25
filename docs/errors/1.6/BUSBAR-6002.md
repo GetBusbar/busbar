@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-6002
 
 ## What it means
 
-A plugin artifact is present in the plugins directory but was NOT loaded because the configured trust policy skipped it (unsigned, an untrusted publisher, or a failed signature/floor check), or because `plugins.trust.fips_strict: true` refused a non-FIPS or unattested artifact under a FIPS backend (reason codes `external_crypto` and `crypto_unattested`). By default (`fips_strict: false`), a FIPS build admits plugins permitted by `plugins.trust` and logs BUSBAR-6022 for any plugin not verified as FIPS-compliant; when `fips_strict: true` is enabled, unverified or known non-FIPS plugins are skipped here. Emitted once per skipped plugin at boot.
+A plugin artifact is present in the plugins directory but was NOT loaded because the configured trust policy skipped it (unsigned, an untrusted publisher, or a failed signature/floor check), or because `plugins.trust.fips_strict: true` refused a non-FIPS or unattested artifact under a FIPS backend (reason codes `external_crypto` and `crypto_unattested`). By default a FIPS build runs with `fips_strict: true`, and unverified or known non-FIPS plugins are skipped here; when `fips_strict: false` is set, it admits the plugins `plugins.trust` permits and logs BUSBAR-6022 for any not verified as FIPS-compliant. Emitted once per skipped plugin at boot.
 
 ## How to fix it
 

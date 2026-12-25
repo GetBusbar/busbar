@@ -911,6 +911,9 @@ impl Opening {
     }
 
     impl_one! {
+        /// Answers RECORD NEEDs through `records` on every binding opened from this `Opening`.
+        #[must_use]
+        pub fn recording(mut self, records: Option<Arc<dyn Records>>) -> Self { self.records = records; self }
         /// Answers DIRECTORY NEEDs through `directory` on every binding opened from this `Opening`.
         #[must_use]
         pub fn directing(mut self, directory: Option<Arc<dyn Directory>>) -> Self { self.directory = directory; self }
@@ -952,25 +955,8 @@ impl Opening {
         /// These answers, operator `private_reach` consent entries for this instance.
         #[must_use]
         pub fn reaching(mut self, private_reach: Vec<ReachOrigin>) -> Self { self.private_reach = private_reach; self }
-    }
-
-    /// The NEED answers of the instance `name`, whose CHECK froze `frozen`.
-    pub(crate) fn bound(&self, name: &str, frozen: Box<[Endpoint]>) -> Bound {
-        Bound {
-            transport: self.transport.clone(),
-            outbound: Arc::clone(&self.outbound),
-            name: name.into(),
-            secrets: self.secrets.clone(),
-            frozen,
-            records: self.records.clone(),
-            directory: self.directory.clone(),
-            accept: Accept::default(),
-            conns: Arc::clone(&self.conns),
-            trust_handles: Arc::new(self.trust_handles.clone()),
-            cert_handles: Arc::default(),
-            unix_paths: Arc::from([]),
-            private_reach: Arc::from(self.private_reach.as_slice()),
-        }
+        /// The NEED answers of the instance `name`, whose CHECK froze `frozen`.
+        pub(crate) fn bound(&self, name: &str, frozen: Box<[Endpoint]>) -> Bound { let unix_paths = frozen.iter().filter_map(|e| e.dest.strip_prefix("unix:").map(Box::from)).collect(); Bound { transport: self.transport.clone(), outbound: Arc::clone(&self.outbound), name: name.into(), secrets: self.secrets.clone(), frozen, records: self.records.clone(), directory: self.directory.clone(), accept: Accept::default(), conns: Arc::clone(&self.conns), trust_handles: Arc::new(self.trust_handles.clone()), cert_handles: Arc::default(), unix_paths, private_reach: Arc::from(self.private_reach.as_slice()) } }
     }
 }
 

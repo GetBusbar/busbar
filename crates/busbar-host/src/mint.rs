@@ -29,6 +29,10 @@ pub struct Spec<'a> {
     pub provider: &'a str,
     pub style: &'a str,
     pub credential: Option<SecureVec>,
+    /// Operator-bound `$secret` handles (`1..=secrets.len()`); takes precedence over `credential` when non-empty.
+    pub secrets: Vec<SecureVec>,
+    /// Operator-bound `$trust` anchor handles.
+    pub trust: std::collections::HashMap<u32, crate::tls::Trust>,
     pub token_url: Option<&'a str>,
     pub scope: Option<&'a str>,
     pub subject: Option<&'a str>,
@@ -71,6 +75,12 @@ impl std::fmt::Debug for Minter {
 struct Held {
     last: Option<(Instant, Option<u32>)>,
     failures: u64,
+    scoped: std::collections::BTreeMap<Box<str>, Fresh>,
+}
+
+impl_one! {
+    fn open_needs(transport: Arc<Transport>, outbound: Arc<Outbound>, spec: Spec<'_>, audit: Option<&Opening>) -> Opening { let mut o = Opening::new(transport, outbound, spec.records).trusting(spec.trust).reaching(spec.private_reach); o = if !spec.secrets.is_empty() { o.holding_all(spec.secrets) } else { o.holding(spec.credential) }; if let Some(a) = audit { o = o.auditing_as(a); } o }
+    fn mask_secrets(auth: &Auth, secrets: &[SecureVec]) { for (idx, v) in secrets.iter().enumerate() { if let Some(h) = u32::try_from(idx).ok().and_then(|i| CREDENTIAL.checked_add(i)) { auth.masking(h, v); } } }
 }
 
 impl Minter {
@@ -82,25 +92,23 @@ impl Minter {
         outbound: Arc<Outbound>,
         audit: Option<&Opening>,
     ) -> Result<Self, Refusal> {
+        let (provider, style, accept) = (spec.provider, spec.style, spec.accept);
         let name = spec
             .name
-            .map_or_else(|| format!("{}-outbound", spec.provider), str::to_owned);
+            .map_or_else(|| format!("{provider}-outbound"), str::to_owned);
         let refuse = |why: &str| {
             Refusal::new(
                 PLUGIN_REFUSED,
-                format!(
-                    "provider '{}' {} binding `auth.{name}` was refused: {why}",
-                    spec.provider, spec.style
-                ),
+                format!("provider '{provider}' {style} binding `auth.{name}` was refused: {why}"),
             )
         };
-        let image = owner(images, &name, spec.style, spec.module)
+        let image = owner(images, &name, style, spec.module)
             .map_err(|why| Refusal::new(PLUGIN_REFUSED, why))?;
         let config = spec.config.map_or_else(
             || {
                 implicit_config_with_subject(
-                    spec.style,
-                    spec.credential.is_some(),
+                    style,
+                    spec.credential.is_some() || !spec.secrets.is_empty(),
                     spec.token_url,
                     spec.scope,
                     spec.subject,
@@ -109,20 +117,11 @@ impl Minter {
             },
             str::to_owned,
         );
-        let mut opening = Opening::new(transport, outbound, spec.records)
-            .holding(spec.credential)
-            .reaching(spec.private_reach);
-        if let Some(audit) = audit {
-            opening = opening.auditing_as(audit);
-        }
-        let auth = Auth::open(image, &name, config.as_bytes(), Some(&opening), spec.accept)
+        let opening = open_needs(transport, outbound, spec, audit);
+        let auth = Auth::open(image, &name, config.as_bytes(), Some(&opening), accept)
             .map_err(|refusal| refuse(&refusal.text))?;
-        if let Some(value) = opening.secrets.first() {
-            auth.masking(CREDENTIAL, value);
-        }
-        let bound = opening
-            .bound(&name, auth.frozen().into())
-            .accepting(spec.accept);
+        mask_secrets(&auth, &opening.secrets);
+        let bound = opening.bound(&name, auth.frozen().into()).accepting(accept);
         let style_flags = image.describe().map_or(0, |items| {
             Records::new(&items)
                 .flatten()
@@ -130,7 +129,7 @@ impl Minter {
                     (rec.tag == busbar_plugin_sdk::auth::tag::D_STYLE_FLAGS)
                         .then(|| rec.pod_tail::<busbar_plugin_sdk::records::MaskRec>().ok())
                         .flatten()
-                        .filter(|(_, word)| *word == spec.style.as_bytes())
+                        .filter(|(_, word)| *word == style.as_bytes())
                         .map(|(flags, _)| flags.mask)
                 })
                 .unwrap_or(0)
@@ -163,62 +162,13 @@ impl Minter {
         member: &str,
         upstream: &str,
     ) -> Result<Vec<(Box<str>, SecureVec)>, u32> {
-        if self.per_request || self.caller {
-            return Ok(Vec::new());
-        }
-        let fresh = |now: Instant| {
-            self.fresh
-                .load()
-                .as_deref()
-                .filter(|f| f.0 > now)
-                .map(|f| f.2.clone())
-        };
-        if let Some(lines) = fresh(Instant::now()) {
-            return Ok(lines);
-        }
-        let mut held = self.held.lock().await;
-        let now = Instant::now();
-        // Re-check after acquiring the mutex in case another task just refreshed.
-        if let Some(lines) = fresh(now) {
-            return Ok(lines);
-        }
-        if let Some((at, Some(code))) = held.last {
-            if now < at + MIN_INTERVAL {
-                return Err(code);
-            }
-        }
-        let ahead = u32::try_from(REFRESH_AHEAD.as_secs()).unwrap_or(u32::MAX);
-        let minted = self
-            .auth
-            .outbound(&self.bound, target, ahead, now + MINT_DEADLINE)
-            .await;
-        match minted {
-            Ok(answer) => {
-                let stated = Duration::from_secs(u64::from(answer.cache_s)).min(MAX_HOLD);
-                let margin = REFRESH_AHEAD.min(stated / 2);
-                let hold = stated
-                    .saturating_sub(margin)
-                    .max(stated.min(Duration::from_secs(1)));
-                let lines = answer.headers.clone();
-                let entry = (now + hold, now + stated, answer.headers);
-                self.fresh.store(Some(Arc::new(entry)));
-                held.last = Some((now, None));
-                held.failures = 0;
-                Ok(lines)
-            }
-            Err(code) => {
-                // The mint may have run to MINT_DEADLINE: the interval counts from its end.
-                let ended = Instant::now();
-                held.last = Some((ended, Some(code)));
-                held.failures += 1;
-                self.refused(code, held.failures, (plane, member, upstream));
-                let kept = self.fresh.load_full().filter(|f| f.1 > ended);
-                let kept = kept.map(|f| (f.1.min(ended + MIN_INTERVAL), f.1, f.2.clone()));
-                let lines = kept.as_ref().map(|f| f.2.clone());
-                self.fresh.store(kept.map(Arc::new));
-                lines.ok_or(code)
-            }
-        }
+        self.lines_scoped(target, None, plane, member, upstream)
+            .await
+    }
+
+    impl_one! {
+        /// Like [`Self::lines`], preserving a per-caller `UP_SCOPE` in both the auth call and cache key.
+        pub async fn lines_scoped(&self, target: (&str, &str), scope: Option<&str>, plane: &str, member: &str, upstream: &str) -> Result<Vec<(Box<str>, SecureVec)>, u32> { if self.per_request || self.caller { return Ok(Vec::new()); } let scope = scope.filter(|s| !s.is_empty()); if let Some(sc) = scope { let mut held = self.held.lock().await; let now = Instant::now(); if let Some(f) = held.scoped.get(sc).filter(|f| f.0 > now) { return Ok(f.2.clone()); } let ahead = u32::try_from(REFRESH_AHEAD.as_secs()).unwrap_or(u32::MAX); return match self.auth.outbound_scoped(&self.bound, target, Some(sc), ahead, now + MINT_DEADLINE).await { Ok(answer) => { let stated = Duration::from_secs(u64::from(answer.cache_s)).min(MAX_HOLD); let margin = REFRESH_AHEAD.min(stated / 2); let hold = stated.saturating_sub(margin).max(stated.min(Duration::from_secs(1))); let lines = answer.headers.clone(); if held.scoped.len() >= 64 { held.scoped.retain(|_, v| v.1 > now); if held.scoped.len() >= 64 { if let Some(oldest) = held.scoped.iter().min_by_key(|(_, v)| v.1).map(|(k, _)| k.clone()) { held.scoped.remove(&oldest); } } } held.scoped.insert(Box::from(sc), (now + hold, now + stated, answer.headers)); Ok(lines) } Err(code) => { let ended = Instant::now(); self.refused(code, 1, (plane, member, upstream)); held.scoped.get(sc).filter(|f| f.1 > ended).map(|f| f.2.clone()).ok_or(code) } }; } let fresh = |now: Instant| { self.fresh.load().as_deref().filter(|f| f.0 > now).map(|f| f.2.clone()) }; if let Some(lines) = fresh(Instant::now()) { return Ok(lines); } let mut held = self.held.lock().await; let now = Instant::now(); if let Some(lines) = fresh(now) { return Ok(lines); }; if let Some((at, Some(code))) = held.last { if now < at + MIN_INTERVAL { return Err(code); } } let ahead = u32::try_from(REFRESH_AHEAD.as_secs()).unwrap_or(u32::MAX); match self.auth.outbound(&self.bound, target, ahead, now + MINT_DEADLINE).await { Ok(answer) => { let stated = Duration::from_secs(u64::from(answer.cache_s)).min(MAX_HOLD); let margin = REFRESH_AHEAD.min(stated / 2); let hold = stated.saturating_sub(margin).max(stated.min(Duration::from_secs(1))); let lines = answer.headers.clone(); let entry = (now + hold, now + stated, answer.headers); self.fresh.store(Some(Arc::new(entry))); held.last = Some((now, None)); held.failures = 0; Ok(lines) } Err(code) => { let ended = Instant::now(); held.last = Some((ended, Some(code))); held.failures += 1; self.refused(code, held.failures, (plane, member, upstream)); let kept = self.fresh.load_full().filter(|f| f.1 > ended); let kept = kept.map(|f| (f.1.min(ended + MIN_INTERVAL), f.1, f.2.clone())); let lines = kept.as_ref().map(|f| f.2.clone()); self.fresh.store(kept.map(Arc::new)); lines.ok_or(code) } } }
     }
 
     impl_one! {
@@ -246,17 +196,12 @@ impl Minter {
         grant: &[u8],
         forced: bool,
     ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
-        let ahead = u32::try_from(REFRESH_AHEAD.as_secs()).unwrap_or(u32::MAX);
-        let ahead = if forced { u32::MAX } else { ahead };
-        self.auth
-            .outbound_grant(
-                &self.bound,
-                target,
-                grant,
-                ahead,
-                Instant::now() + MINT_DEADLINE,
-            )
-            .await
+        self.present_grant_scoped(target, grant, None, forced).await
+    }
+
+    impl_one! {
+        /// Like [`Self::present_grant`], forwarding an optional plane-stated `UP_SCOPE`.
+        pub async fn present_grant_scoped(&self, target: (&str, &str), grant: &[u8], scope: Option<&str>, forced: bool) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> { let ahead = if forced { u32::MAX } else { u32::try_from(REFRESH_AHEAD.as_secs()).unwrap_or(u32::MAX) }; self.auth.outbound_grant_scoped(&self.bound, target, grant, scope, ahead, Instant::now() + MINT_DEADLINE).await }
     }
 
     /// Runs a caller-connection login step (`LOGIN_BEGIN` or `LOGIN_COMPLETE`).
@@ -276,15 +221,23 @@ impl Minter {
             .await
     }
 
-    /// Signs one request; for `STYLE_FRAME` returns `(headers, chain_seed)`.
+    /// Signs one request; returns `(headers, query, chain_seed)` (`SET_HEADER`, `SET_QUERY`, `STYLE_FRAME`).
     pub async fn sign_for(
         &self,
         target: (&str, &str),
         lines: &[(&str, &[u8])],
         body: &[u8],
+        scope: Option<&str>,
         framed: bool,
         (plane, member, upstream): (&str, &str, &str),
-    ) -> Result<(Vec<(Box<str>, SecureVec)>, Option<SecureVec>), u32> {
+    ) -> Result<
+        (
+            Vec<(Box<str>, SecureVec)>,
+            Vec<(Box<str>, SecureVec)>,
+            Option<SecureVec>,
+        ),
+        u32,
+    > {
         let pairs: Vec<busbar_plugin_sdk::types::Pair<'_>> = lines
             .iter()
             .map(|(name, value)| busbar_plugin_sdk::types::Pair {
@@ -295,17 +248,18 @@ impl Minter {
         let hash = (!framed && self.body_hash).then(|| busbar_crypto::sha256(body));
         let signed = self
             .auth
-            .outbound_for(
+            .outbound_for_scoped(
                 &self.bound,
                 target,
                 (&pairs, hash),
+                scope,
                 0,
                 framed && self.framed,
                 Instant::now() + MINT_DEADLINE,
             )
             .await;
         match signed {
-            Ok(answer) => Ok((answer.headers, answer.chain_seed)),
+            Ok(answer) => Ok((answer.headers, answer.query, answer.chain_seed)),
             Err(code) => {
                 self.refused(code, 1, (plane, member, upstream));
                 Err(code)

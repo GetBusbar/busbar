@@ -84,9 +84,10 @@ pub(super) fn safe_redirect(value: &str) -> bool {
             .host()
             .trim_start_matches('[')
             .trim_end_matches(']');
-        let loopback = host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
+        let loopback = host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
         return !authority.as_str().contains('@') && !host.is_empty() && (https || loopback);
     }
     scheme.contains('.')

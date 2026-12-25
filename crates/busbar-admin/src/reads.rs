@@ -20,7 +20,13 @@ pub static METADATA: LazyLock<Vec<&str>> = LazyLock::new(|| {
     [
         METADATA_ADDRESSES,
         METADATA_HOSTS,
-        &["fd00:ec2::23", "fe80::/10"],
+        &[
+            "fd00:ec2::23",
+            "fd20:ce::254",
+            "fd00:c1::a9fe:a9fe",
+            "fd00:42::42",
+            "fe80::/10",
+        ],
     ]
     .concat()
 });
