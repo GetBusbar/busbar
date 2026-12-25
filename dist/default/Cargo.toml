@@ -471,7 +471,7 @@ unsafe_code = "forbid"
 # 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
 # `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
 # 37540d2b (llm perf-3b): hot-path optimizations on top of 087298de (zero dep delta).
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "00902d3bf82977c2bf8c3de3ff5fed9b39d2ab9f" }
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "9fcb5736baeb12438930d6e4890a50b5fa7a126f" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "c9bc0109245b3d742897a032fb555dfc6b868867" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "c9bc0109245b3d742897a032fb555dfc6b868867" }
@@ -563,7 +563,7 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 # Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
 # declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
 # dd6fc225 (mcp perf-3b): replaces production jsonschema with busbar-plugin-sdk SchemaCheck (json-schema feature).
-busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "d81a3175b7fc70dfaeead9d4030ba6a6b13ee17b" }
+busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "2f42d160101eafe722ba7d11b29dd64f06abcf81" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
@@ -574,17 +574,17 @@ busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-deci
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
 # the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
-busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "00b5d8d635892e77ccfe3e84771450734f284858" }
+busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "7198bd9855d513e8e499f788728e7253c08a0d33" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
-busbar-plane-streams = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "5959382a4fcc5d389e7e72ceb960f483911e7f8c" }
+busbar-plane-streams = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "11ab66e9a43b133194605c2bd02d74f276c5a5e0" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streams-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "5959382a4fcc5d389e7e72ceb960f483911e7f8c" }
+busbar-plane-streams-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "11ab66e9a43b133194605c2bd02d74f276c5a5e0" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"
@@ -834,7 +834,7 @@ str0m = { git = "https://github.com/MattJackson/str0m", rev = "57d76b3bd35d16f5e
 str0m-proto = { git = "https://github.com/MattJackson/str0m", rev = "57d76b3bd35d16f5e1cdfa6ad3968a17242048e8" }
 # upstream: pending see the str0m row
 is = { git = "https://github.com/MattJackson/str0m", rev = "57d76b3bd35d16f5e1cdfa6ad3968a17242048e8" }
-# upstream: https://github.com/algesten/sctp-proto/commit/6f2df1bbf5629fa6b46592dfaa1ba79388a61b4c
+# upstream: pending crates.io 0.11.1 release (algesten/sctp-proto commit 6f2df1bbf5629fa6b46592dfaa1ba79388a61b4c)
 # Upstream sctp-proto main past 0.11.0: aborts empty DATA chunks, bounds per-chunk CPU and
 # deferred stream-reset reassembly queues (P0-5); awaiting crates.io 0.11.1.
 sctp-proto = { git = "https://github.com/algesten/sctp-proto", rev = "6f2df1bbf5629fa6b46592dfaa1ba79388a61b4c" }
