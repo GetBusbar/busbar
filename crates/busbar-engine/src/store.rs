@@ -1052,6 +1052,11 @@ async fn admit_format(store: &CoreStore) -> Result<(), busbar_host::errors::Refu
     ))
 }
 
+impl_one! {
+    /// Whether `store:` references a `Key::Module` secret binding whose `KindCode::Secret` plugin is not yet admitted.
+    pub fn needs_secret_bootstrap(images: &[busbar_host::Image], settled: &busbar_config::Settled) -> bool { let (module, settings) = settled.store(); let Some(img) = store_image(images, &module) else { return false; }; let needed = crate::secrets::SecretCustody::module_binding_names(img, &settings); if needed.is_empty() { return false; }; let specs = settled.secrets(); needed.iter().any(|name| { let mod_name = specs.iter().find(|s| s.name == *name).map_or(name.as_str(), |s| s.module.as_str()); !images.iter().any(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Secret && i.answers_to(mod_name)) }) }
+}
+
 /// Opens the node's store image from `settled`'s `store:` section, passing `opening` so network store plugins can use connection NEEDs.
 pub fn open_with(
     images: &[busbar_host::Image],
@@ -1075,7 +1080,9 @@ pub fn open_with(
         );
     let (bound_settings, bound_secrets, bound_trust) =
         if crate::secrets::SecretCustody::declares_bindings(image) {
-            if let Some(op) = opening {
+            if let Some(op) = opening.filter(|_| {
+                !crate::secrets::SecretCustody::module_binding_names(image, &settings).is_empty()
+            }) {
                 let custody = crate::secrets::SecretCustody::open(images, settled, op)?;
                 custody.bind_config(image, &settings)?
             } else {

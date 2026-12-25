@@ -927,6 +927,10 @@ fn prepare(
             pin.kind_only = Some("transport");
             load_into(&mut images, &pin, &settled.plugins)?;
         }
+        if busbar_engine::store::needs_secret_bootstrap(&images, &settled) {
+            pin.kind_only = Some("secret");
+            load_into(&mut images, &pin, &settled.plugins)?;
+        }
     }
     // Open initial Store and resolve any multi-hop Store transitions before reading plugin floors,
     // loading remaining plugins, publishing deployment identity, or running boot-fence checks.
