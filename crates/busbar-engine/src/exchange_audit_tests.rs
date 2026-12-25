@@ -325,3 +325,79 @@ fn combined_output_gate_body_and_msgs_enforce_shared_limit() {
         "combined 17 MiB body + msgs must fail closed"
     );
 }
+
+/// 4,096 audit rows of earlier requests still queued hold a new request back until the writer makes room: no 503.
+#[test]
+fn a_request_behind_queued_audit_rows_waits_for_the_writer() {
+    use super::tests::{inline_plane, inline_pool, upstream_answering};
+
+    const QUEUED: usize = 4096;
+    const WRITTEN_AFTER: Duration = Duration::from_millis(50);
+    let (store, _held) = crate::journal::fixture::store("plane-rows-pace-a-request");
+    let ledger = Ledger::default();
+    ledger.attach_journal_store(store).expect("attach");
+    ledger.set_notary_live_for_test(true);
+    for _ in 0..QUEUED {
+        assert_eq!(ledger.try_reserve_plane_row(), Ok(true));
+    }
+    let (port, _hold) = upstream_answering(b"200:ok\n", 1);
+    let serving = inline_pool(port);
+    let grants = Grants::stated([("allowed_inline", vec!["pool".to_owned()])]);
+    let route = Route {
+        id: inline_plane::FORWARDS,
+        scope: p::SCOPE_WALK,
+        ..Route::default()
+    };
+    let mut head = Reply::new();
+    head.put_text(g::H_METHOD, "GET").expect("method");
+    head.put_text(g::H_PATH, "/x").expect("path");
+    let request = Request {
+        head: head.as_bytes().to_vec(),
+        ..Request::default()
+    };
+    let meter = Meter {
+        ledger: &ledger,
+        key: None,
+        group: None,
+        keys: None,
+        held: None,
+        operator: false,
+        route_headers: false,
+        minted_via: None,
+        ticket_record: &[],
+        ticketed: false,
+        node: None,
+        principal: None,
+        line: None,
+        head_timeout: Duration::from_secs(5),
+        cap: None,
+    };
+    let state = idle();
+    let mut client = client(&state);
+    let (mut hold, mut handed_off) = (None, false);
+    let began = Instant::now();
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            std::thread::sleep(WRITTEN_AFTER);
+            ledger.release_plane_slots(QUEUED);
+        });
+        busbar_host::rt::current_thread()
+            .expect("rt")
+            .block_on(Box::pin(exchange(
+                &serving,
+                &route,
+                &request,
+                1,
+                (&grants, None, &[]),
+                meter,
+                &mut client,
+                (&mut hold, &mut handed_off, began),
+            )))
+            .expect("exchange");
+    });
+    assert_eq!(client.unit.status, 200, "{:?}", client.error);
+    assert!(
+        began.elapsed() >= WRITTEN_AFTER,
+        "served once there is room"
+    );
+}
