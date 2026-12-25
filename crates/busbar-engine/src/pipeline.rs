@@ -1180,7 +1180,8 @@ impl Node {
         pub(crate) fn route_headers_enabled(&self) -> bool { self.route_headers.load(Ordering::Acquire) }
         pub fn holds_arc(&self) -> Option<Arc<crate::directory::HoldSet>> { self.holds.clone() }
         pub fn is_subject_held(&self, provider: &str, subject: &str) -> bool { self.holds.as_deref().is_some_and(|holds| holds.holds(provider, subject)) }
-        fn is_held(&self, principal: &Principal) -> bool { matches!((&self.holds, principal), (Some(holds), Principal::Identity { provider, subject, .. }) if holds.holds(provider, subject)) }
+        pub async fn refresh_holds(&self) -> Result<(), String> { let (Some(store), Some(holds)) = (self.store.as_deref(), self.holds.as_deref()) else { return Ok(()); }; let persisted = crate::directory::hydrate_holds_async(store).await?; holds.replace(persisted); Ok(()) }
+        fn is_held(&self, principal: &Principal) -> bool { let Some(holds) = self.holds.as_deref() else { return false; }; match principal { Principal::Identity { provider, subject, .. } => holds.holds(provider, subject), Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id).is_some_and(|e| e.key.idp.as_ref().is_some_and(|(p, s)| holds.holds(p, s))), Principal::Anonymous => false } }
         fn key_entry_for(&self, principal: &Principal) -> Option<Arc<crate::authn::KeyEntry>> { match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id), _ => None } }
         /// RFC 8707: a core-signed key whose audience is not the route's, or a plugin-verified identity whose VF_AUDIENCE is not the audience its route states or whose VF_LIVE_UNTIL has passed, is refused.
         fn refused_on(principal: &Principal, key: Option<&crate::authn::KeyEntry>, audience: Option<&str>) -> bool { match principal { Principal::Key { .. } | Principal::Delegate { .. } => key.and_then(|e| e.key.audience.as_deref()) != audience, Principal::Identity { facts, .. } => facts.live_until.is_some_and(|t| t <= crate::authn::now_s()) || (audience.is_some() && facts.audience.as_deref() != audience), Principal::Anonymous => false } }
@@ -2099,9 +2100,12 @@ impl Node {
                         );
                         return flush(out).await;
                     }
-                    // A disabled key at `/auth/token` returns the uniform 401.
+                    // A disabled key at `/auth/token` or delegate routes returns the uniform 401.
                     Outcome::Disabled
-                        if method == "POST" && path == crate::token_exchange::PATH =>
+                        if (method == "POST"
+                            && (path == crate::token_exchange::PATH
+                                || path == crate::token_exchange::DELEGATE))
+                            || (method == "DELETE" && path.starts_with(DELEGATE_PATH)) =>
                     {
                         answer_core(out, 401, UNVERIFIED, REJECTED_HDR);
                         return flush(out).await;

@@ -169,11 +169,17 @@ pub(crate) struct OpenPolicy<'a> {
 
 fn open_reach(p: &OpenPolicy<'_>, class: u32, ep: &Endpoint) -> Result<Reach, NeedErr> {
     let c = lifts(p.private_reach, ep);
-    let global = p.outbound.allow_private && matches!(class, egress::DEFAULT | egress::PROVIDER);
+    let global = p.outbound.allow_private
+        && matches!(
+            class,
+            egress::DEFAULT | egress::PROVIDER | egress::OPEN_WEB | egress::OPERATOR_INFRASTRUCTURE
+        );
     match class {
-        egress::OPERATOR_INFRASTRUCTURE if p.frozen.contains(ep) => {
-            Ok(if c { Reach::Private } else { Reach::Public })
-        }
+        egress::OPERATOR_INFRASTRUCTURE if p.frozen.contains(ep) => Ok(if c || global {
+            Reach::Private
+        } else {
+            Reach::Public
+        }),
         egress::LOOPBACK_ALLOWED if p.frozen.contains(ep) => {
             Ok(if c { Reach::Private } else { Reach::Loopback })
         }

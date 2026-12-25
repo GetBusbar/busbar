@@ -1072,10 +1072,26 @@ pub fn open_with(
             settled.signing_key(),
             Some(busbar_config::Key::Module { .. })
         );
-    let held = opening.map(|o| o.clone().reaching(settled.private_reach(&["store"])));
+    let (bound_settings, bound_secrets, bound_trust) =
+        if crate::secrets::SecretCustody::declares_bindings(image) {
+            if let Some(op) = opening {
+                let custody = crate::secrets::SecretCustody::open(images, settled, op)?;
+                custody.bind_config(image, &settings)?
+            } else {
+                crate::secrets::SecretCustody::bind_static(image, &settings)?
+            }
+        } else {
+            (settings, Vec::new(), std::collections::HashMap::new())
+        };
+    let held = opening.map(|o| {
+        o.clone()
+            .reaching(settled.private_reach(&["store"]))
+            .holding_all(bound_secrets)
+            .trusting(bound_trust)
+    });
     let store = Store::open_with(
         image,
-        settings.as_bytes(),
+        bound_settings.as_bytes(),
         held.as_ref(),
         accept,
         recoverable,
@@ -1908,34 +1924,32 @@ pub fn opening_with(
                 format!("directory holds hydration failed: {why}"),
             )
         })?;
-        if !prov.is_empty() || !persisted.is_empty() {
-            let holds = Arc::new(crate::directory::HoldSet::default());
-            if !persisted.is_empty() {
-                holds.replace(persisted);
-            }
-            holds_out = Some(Arc::clone(&holds));
-            if !prov.is_empty() {
-                let policies = prov
-                    .into_iter()
-                    .map(|p| {
-                        (
-                            p.instance.into_boxed_str(),
-                            crate::directory::ProvisioningPolicy {
-                                max_subjects: p.max_subjects,
-                                max_groups: p.max_groups,
-                                guard_max_deprovisions: p.guard_max_deprovisions,
-                                guard_window_s: p.guard_window_s,
-                            },
-                        )
-                    })
-                    .collect();
-                let dir = Arc::new(crate::directory::EngineDirectory::new(
-                    Arc::clone(store),
-                    policies,
-                    holds,
-                ));
-                opening = opening.directing(Some(dir));
-            }
+        let holds = Arc::new(crate::directory::HoldSet::default());
+        if !persisted.is_empty() {
+            holds.replace(persisted);
+        }
+        holds_out = Some(Arc::clone(&holds));
+        if !prov.is_empty() {
+            let policies = prov
+                .into_iter()
+                .map(|p| {
+                    (
+                        p.instance.into_boxed_str(),
+                        crate::directory::ProvisioningPolicy {
+                            max_subjects: p.max_subjects,
+                            max_groups: p.max_groups,
+                            guard_max_deprovisions: p.guard_max_deprovisions,
+                            guard_window_s: p.guard_window_s,
+                        },
+                    )
+                })
+                .collect();
+            let dir = Arc::new(crate::directory::EngineDirectory::new(
+                Arc::clone(store),
+                policies,
+                holds,
+            ));
+            opening = opening.directing(Some(dir));
         }
     }
     Ok(((image.alias.clone(), transport), store, opening, holds_out))

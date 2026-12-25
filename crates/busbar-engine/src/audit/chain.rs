@@ -1361,10 +1361,11 @@ impl Ledger {
                 c.stamped,
             )
         };
-        if base > 0 {
+        if first > base.saturating_add(1) && last >= first {
             findings.push(format!(
-                "audit lines 1 to {base} are cut below this node's retained base; the chain is held from {}",
-                base.saturating_add(1)
+                "audit lines {} to {} are missing above this node's retained base {base}",
+                base.saturating_add(1),
+                first.saturating_sub(1)
             ));
         }
         let (mut prev, mut before) = (None::<(u64, [u8; 32])>, None::<u64>);
@@ -1383,6 +1384,12 @@ impl Ledger {
             }
             prev = Some((seq, hash));
         }
+        let stamped = if stamped < last {
+            self.stamp();
+            self.state().chain.stamped
+        } else {
+            stamped
+        };
         if stamped < last {
             findings.push(format!(
                 "audit lines {} to {last} are not yet vouched for by a page stamp",

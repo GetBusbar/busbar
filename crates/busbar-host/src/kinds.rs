@@ -1551,6 +1551,21 @@ pub struct ExportMeta {
     pub scopes_path: Option<Box<str>>,
 }
 
+/// Structured failure from an `Export::deliver` call, preserving plugin diagnostics and retry hints.
+#[derive(Clone, Debug)]
+pub struct DeliverFail {
+    pub refused: bool,
+    pub limit: bool,
+    pub retry_after_s: Option<u64>,
+    pub detail: String,
+}
+
+impl std::fmt::Display for DeliverFail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
 /// Decoded outcome of a telemetry `Export::deliver` call.
 #[derive(Clone, Debug)]
 pub enum DeliverOut {
@@ -1663,10 +1678,11 @@ impl Export {
         scope: u32,
         families: &[xcodec::FamilyIn<'_>],
     ) -> Result<(Box<str>, Vec<u8>), Refusal> {
+        const RENDER_OUT_MAX: usize = 16 * 1024 * 1024;
         let mut snap = Reply::new();
         xcodec::encode_snapshot(&mut snap, families)
             .map_err(|_| self.err("snapshot", "exceeds buffer limit"))?;
-        let mut buf = BufQueues::global().acquire(OUT_MAX);
+        let mut buf = BufQueues::global().acquire(RENDER_OUT_MAX);
         let ans = self
             .proxy
             .render(&mut buf, scope, snap.as_bytes())
@@ -1679,42 +1695,9 @@ impl Export {
         Ok((ct.into(), body.to_vec()))
     }
 
-    /// Async batch push (`M_DELIVER`) for telemetry streams.
-    pub async fn deliver(
-        &self,
-        stream: u32,
-        delivery: u64,
-        attempt: u32,
-        lines: &[&[u8]],
-    ) -> Result<DeliverOut, Refusal> {
-        let mut req = BufQueues::global().acquire(OUT_MAX);
-        xcodec::encode_batch(&mut req, lines)
-            .map_err(|_| self.err("batch", "exceeds buffer limit"))?;
-        let count = u32::try_from(lines.len()).unwrap_or(u32::MAX);
-        let mut driver = self.driver();
-        let owned = self
-            .proxy
-            .deliver(&mut driver, req, stream, delivery, attempt, count)
-            .await
-            .map_err(|e| self.err("deliver fault", format_args!("{e:?}")))?;
-        let ans = owned.answer();
-        if ans.status != Status::OK {
-            return Err(self.err("deliver answered status", ans.status.0));
-        }
-        let (accepted, append, custody) = xcodec::decode_delivered(&ans, self.meta.confirm)
-            .map_err(|e| self.err("malformed deliver answer", format_args!("{e:?}")))?;
-        if let Some((dest, tail)) = append {
-            let payload = (!tail.is_empty()).then(|| tail.to_vec());
-            return Ok(DeliverOut::Append {
-                dest,
-                payload,
-                accepted,
-            });
-        }
-        Ok(DeliverOut::Ack {
-            accepted,
-            custody: custody.map(|c| (c.level, c.recheck_s)),
-        })
+    impl_one! {
+        /// Async batch push (`M_DELIVER`) for telemetry streams.
+        pub async fn deliver(&self, stream: u32, delivery: u64, attempt: u32, lines: &[&[u8]]) -> Result<DeliverOut, DeliverFail> { let mut req = BufQueues::global().acquire(OUT_MAX); xcodec::encode_batch(&mut req, lines).map_err(|_| DeliverFail { refused: true, limit: true, retry_after_s: None, detail: format!("export '{}' batch: exceeds buffer limit", self.name()) })?; let count = u32::try_from(lines.len()).unwrap_or(u32::MAX); let mut driver = self.driver(); let owned = self.proxy.deliver(&mut driver, req, stream, delivery, attempt, count).await.map_err(|e| DeliverFail { refused: false, limit: false, retry_after_s: None, detail: format!("export '{}' deliver fault: {e:?}", self.name()) })?; let ans = owned.answer(); if ans.status != Status::OK { let refused = ans.status == Status::REFUSED; let retry_after_s = ans.fail_fact(busbar_plugin_sdk::fail::fact::FACT_RETRY_AFTER_S); let fail_code = ans.fail_error(); let (code, text) = ans.fail().unwrap_or((0, "")); let limit = fail_code == busbar_plugin_sdk::fail::failed::F_LIMIT || code == busbar_plugin_sdk::fail::failed::F_LIMIT; let detail = if !text.is_empty() { format!("export '{}' deliver answered status {} (code={code}, err={fail_code}): {text}", self.name(), ans.status.0) } else if code != 0 || fail_code != 0 { format!("export '{}' deliver answered status {} (code={code}, err={fail_code})", self.name(), ans.status.0) } else { format!("export '{}' deliver answered status: {}", self.name(), ans.status.0) }; return Err(DeliverFail { refused, limit, retry_after_s, detail }); } let (accepted, append, custody) = xcodec::decode_delivered(&ans, self.meta.confirm).map_err(|e| DeliverFail { refused: false, limit: false, retry_after_s: None, detail: format!("export '{}' malformed deliver answer: {e:?}", self.name()) })?; if let Some((dest, tail)) = append { let payload = (!tail.is_empty()).then(|| tail.to_vec()); return Ok(DeliverOut::Append { dest, payload, accepted }); } Ok(DeliverOut::Ack { accepted, custody: custody.map(|c| (c.level, c.recheck_s)) }) }
     }
 
     /// Async acknowledged audit batch push (`M_DELIVER` on `STREAM_AUDIT`).

@@ -351,19 +351,22 @@
 # unpacked flat H1 passthrough, and batched audit chain; zero *_one! packing macros in slab.rs, RC3 59959 / 60500.
 # Codeaudit Wave 1 and 2 consolidated: rows re-taken (counted by hand under the core-lines rule, CI measures; exact on the merge with dev after !4486 and !4488). It goes down: the breaker
 # unit, budget, classifier and port no production code called are gone (busbar-kernel-breaker 1736 -> 748).
-busbar	1828
-busbar-admin	9465
+# 16a Layer A perf + codeaudit fixes (H1-H6, core export P0/P1, confirmed M/L, direct ValidatedSlab head,
+# -O3 serve_node, compiler_fence secret copy, audit trim cache, OutLease 1 KiB quantum): rows re-taken on the
+# merged tree under the core-lines rule (RC3 60347 / 60500, zero budget row raises, total 159672).
+busbar	1807
+busbar-admin	9455
 busbar-artifact-verifier	4727
-busbar-config	5738
-busbar-contract	16517
+busbar-config	5731
+busbar-contract	16516
 busbar-crypto	3482
 busbar-crypto-backend	1796
-busbar-engine	33310
-busbar-ffi	5303
-busbar-host	9866
-busbar-kernel-breaker	748
-busbar-plugin-sdk	44919
-busbar-ports	2586
+busbar-engine	33340
+busbar-ffi	5328
+busbar-host	9872
+busbar-kernel-breaker	776
+busbar-plugin-sdk	45136
+busbar-ports	2556
 busbar-seal	41
-plugin-loader	19101
-total	159427
+plugin-loader	19109
+total	159672

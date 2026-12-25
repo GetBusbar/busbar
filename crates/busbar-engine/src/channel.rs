@@ -990,6 +990,8 @@ impl ChannelHub {
                 if writer.try_send(frame_outbound(framing, &tail)).is_err() {
                     self.mark_dead(chan_key, generation, "channel writer full or closed");
                 }
+            } else {
+                crate::metrics::count("busbar_plane_channel_unattributed_total", &[], 1);
             }
         } else if flags & p::DX_BROADCAST != 0 && !tail.is_empty() {
             signals.broadcast(&tail, &msg, chan_key.2.as_deref());

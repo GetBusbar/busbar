@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write as _;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use busbar_host::kinds::{AuditDeliverOut, DeliverOut, Export, ExportMeta};
 use busbar_host::needs::Opening;
 use busbar_host::Image;
 use busbar_plugin_sdk::export as x;
-use busbar_plugin_sdk::ffi::{KindCode, Status};
+use busbar_plugin_sdk::ffi::KindCode;
 use busbar_plugin_sdk::host_side::codec::export as xcodec;
 use busbar_plugin_sdk::json;
 use tokio::sync::mpsc::{self, error::TrySendError, Receiver, Sender};
@@ -27,8 +27,11 @@ use tokio::time::Instant;
 
 const EXPORT_INVALID: u16 = 3131;
 const STREAM_QUEUE_CAP: usize = 4096;
+const STREAM_QUEUE_MAX_BYTES: usize = 16 * 1024 * 1024;
 const AUDIT_QUEUE_CAP: usize = 8192;
 const BATCH_MAX_LINES: usize = 256;
+const BATCH_MAX_BYTES: usize = 224 * 1024;
+const DELIVER_ATTEMPTS: u32 = 3;
 
 /// Rendered pull-scope payload `(content_type, body)` or error string.
 pub type RenderedScope = Result<(Box<str>, Vec<u8>), String>;
@@ -49,6 +52,7 @@ pub struct Sink<T> {
     instance: Box<str>,
     tx: Sender<T>,
     dropping: AtomicBool,
+    bytes: Option<(Arc<AtomicUsize>, usize)>,
 }
 
 pub type AuditSink = Sink<AuditEvent>;
@@ -59,21 +63,14 @@ impl<T> Sink<T> {
             instance: instance.into(),
             tx,
             dropping: AtomicBool::new(false),
+            bytes: None,
         }
     }
 
-    pub fn send(&self, item: T) {
-        match self.tx.try_send(item) {
-            Ok(()) => self.dropping.store(false, Ordering::Relaxed),
-            Err(e) => {
-                let reason = if matches!(e, TrySendError::Full(_)) {
-                    "queue_full"
-                } else {
-                    "stopped"
-                };
-                record_drop(&self.instance, reason, 1, Some(&self.dropping));
-            }
-        }
+    impl_one! {
+        pub(crate) fn with_byte_cap(mut self, held: Arc<AtomicUsize>, max_bytes: usize) -> Self { self.bytes = Some((held, max_bytes)); self }
+        pub fn send(&self, item: T) { match self.tx.try_send(item) { Ok(()) => self.dropping.store(false, Ordering::Relaxed), Err(e) => { let reason = if matches!(e, TrySendError::Full(_)) { "queue_full" } else { "stopped" }; record_drop(&self.instance, reason, 1, Some(&self.dropping)); } } }
+        pub(crate) fn send_sized(&self, item: T, len: usize) { if let Some((held, max_bytes)) = &self.bytes { let admitted = held.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| { let next = cur.checked_add(len)?; (next <= *max_bytes).then_some(next) }).is_ok(); if !admitted { record_drop(&self.instance, "queue_full", 1, Some(&self.dropping)); return; } } match self.tx.try_send(item) { Ok(()) => self.dropping.store(false, Ordering::Relaxed), Err(e) => { if let Some((held, _)) = &self.bytes { held.fetch_sub(len, Ordering::AcqRel); } let reason = if matches!(e, TrySendError::Full(_)) { "queue_full" } else { "stopped" }; record_drop(&self.instance, reason, 1, Some(&self.dropping)); } } }
     }
 }
 
@@ -96,11 +93,11 @@ impl_one! {
     fn check_audit_to(exports: &[ExportConfig], to: Option<&str>) -> Result<(), Refusal> { match to { Some(to) if !exports.iter().any(|e| e.name == to) => Err(export_err(to, "named by `audit.to`, but no such export instance is configured")), _ => Ok(()) } }
 }
 
-fn ignore_not_found(res: std::io::Result<()>) -> std::io::Result<()> {
-    match res {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
+impl_one! {
+    fn ignore_not_found(res: std::io::Result<()>) -> std::io::Result<()> { match res { Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()), other => other } }
+    fn find_export_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> { images.iter().find(|i| i.kind == KindCode::Export && i.answers_to(module)) }
+    fn installed_list(images: &[Image]) -> String { let names: Vec<&str> = images.iter().filter(|i| i.kind == KindCode::Export).map(|i| i.alias.as_ref()).collect(); if names.is_empty() { "none".into() } else { names.join(", ") } }
+    fn rotate_dest(dest: &ExportDest) -> std::io::Result<()> { let keep = dest.keep_files.max(1); let base = dest.path.to_string_lossy(); ignore_not_found(std::fs::remove_file(format!("{base}.{keep}")))?; for idx in (1..keep).rev() { ignore_not_found(std::fs::rename(format!("{base}.{idx}"), format!("{base}.{}", idx + 1)))?; } std::fs::rename(&dest.path, format!("{base}.1")) }
 }
 
 type StreamSenders = Vec<(u32, Sink<Vec<u8>>, Option<Vec<String>>, u32)>;
@@ -132,75 +129,29 @@ impl std::fmt::Debug for ExportHub {
     }
 }
 
-fn find_export_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> {
-    images
-        .iter()
-        .find(|i| i.kind == KindCode::Export && i.answers_to(module))
-}
+#[cfg(all(
+    unix,
+    any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )
+))]
+const O_NOFOLLOW_FLAG: i32 = 0x0100;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW_FLAG: i32 = 0x10000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const O_NOFOLLOW_FLAG: i32 = 0x20000;
 
-fn installed_list(images: &[Image]) -> String {
-    let names: Vec<&str> = images
-        .iter()
-        .filter(|i| i.kind == KindCode::Export)
-        .map(|i| i.alias.as_ref())
-        .collect();
-    if names.is_empty() {
-        "none".into()
-    } else {
-        names.join(", ")
-    }
-}
-
-/// Appends `bytes` whole or not at all: a failed write leaves the file as it was, so a retry repeats no line.
-fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Result<()> {
-    // Several workers may share one file: no append lands between another's write and its rotation.
-    static APPEND: Mutex<()> = Mutex::new(());
-    let _held = lock(&APPEND);
-    if let Some(p) = dest.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(p)?;
-    }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&dest.path)?;
-    let start = file.metadata()?.len();
-    let end: &[u8] = if bytes.ends_with(b"\n") { b"" } else { b"\n" };
-    let mut done = file.write_all(bytes).and_then(|()| file.write_all(end));
-    if durable && done.is_ok() {
-        done = file.sync_all();
-    }
-    if done.is_err() {
-        let _ = file.set_len(start);
-        return done;
-    }
-    let max_bytes = dest.rotate_mb.saturating_mul(1024 * 1024);
-    if max_bytes > 0 && file.metadata().is_ok_and(|m| m.len() >= max_bytes) {
-        drop(file);
-        if let Err(e) = rotate_dest(dest) {
-            // The batch is already written and fsynced; report rotation fault without re-appending duplicates.
-            let labels = [("instance", "disk"), ("fault", "rename")];
-            crate::metrics::count("busbar_export_disk_faults_total", &labels, 1);
-            busbar_host::say!(
-                2,
-                "busbar: export disk rotation failed for '{}': {e}",
-                dest.path.display()
-            );
-        }
-    }
-    Ok(())
-}
-
-fn rotate_dest(dest: &ExportDest) -> std::io::Result<()> {
-    let keep = dest.keep_files.max(1);
-    let base = dest.path.to_string_lossy();
-    ignore_not_found(std::fs::remove_file(format!("{base}.{keep}")))?;
-    for idx in (1..keep).rev() {
-        ignore_not_found(std::fs::rename(
-            format!("{base}.{idx}"),
-            format!("{base}.{}", idx + 1),
-        ))?;
-    }
-    std::fs::rename(&dest.path, format!("{base}.1"))
+impl_one! {
+    fn open_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File> { if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "refusing to follow symlink at export log path")); } let mut opts = OpenOptions::new(); opts.create(true).append(true); #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt as _; opts.mode(0o600).custom_flags(O_NOFOLLOW_FLAG); } opts.open(path) }
+    /// Appends `bytes` whole or not at all: a failed write leaves the file as it was, so a retry repeats no line.
+    fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Result<()> { static APPEND: Mutex<()> = Mutex::new(()); let _held = lock(&APPEND); if let Some(p) = dest.path.parent().filter(|p| !p.as_os_str().is_empty()) { std::fs::create_dir_all(p)?; } let mut file = open_log_file(&dest.path)?; let start = file.metadata()?.len(); let end: &[u8] = if bytes.ends_with(b"\n") { b"" } else { b"\n" }; let mut done = file.write_all(bytes).and_then(|()| file.write_all(end)); if durable && done.is_ok() { done = file.sync_all(); } if done.is_err() { let _ = file.set_len(start); return done; } let max_bytes = dest.rotate_mb.saturating_mul(1024 * 1024); if max_bytes > 0 && file.metadata().is_ok_and(|m| m.len() >= max_bytes) { drop(file); if let Err(e) = rotate_dest(dest) { let labels = [("instance", "disk"), ("fault", "rename")]; crate::metrics::count("busbar_export_disk_faults_total", &labels, 1); busbar_host::say!(2, "busbar: export disk rotation failed for '{}': {e}", dest.path.display()); } } Ok(()) }
 }
 
 fn bind_dest_paths(
@@ -308,111 +259,10 @@ async fn recv_or_tick<T>(
     }
 }
 
-fn spawn_stream_worker(
-    export: Arc<Export>,
-    stream: u32,
-    destinations: Vec<ExportDest>,
-    mut rx: Receiver<Vec<u8>>,
-    mut shutdown: watch::Receiver<bool>,
-) -> Result<std::thread::JoinHandle<()>, String> {
-    static NEXT_DELIVERY: AtomicU64 = AtomicU64::new(1);
-    spawn_rt(format!("busbar-export-{stream}"), async move {
-        let mut batch = Vec::with_capacity(BATCH_MAX_LINES);
-        // When the open batch ships at the latest, however steadily lines keep coming.
-        let mut due: Option<Instant> = None;
-        let tick = Duration::from_millis(200);
-        loop {
-            due = (!batch.is_empty()).then(|| due.unwrap_or_else(|| Instant::now() + tick));
-            let Some(item) = recv_or_tick(&mut rx, &mut shutdown, due).await else {
-                flush_stream_batch(&export, stream, &destinations, &NEXT_DELIVERY, &mut batch)
-                    .await;
-                continue;
-            };
-            let Some(line) = item else {
-                if !batch.is_empty() {
-                    flush_stream_batch(&export, stream, &destinations, &NEXT_DELIVERY, &mut batch)
-                        .await;
-                }
-                break;
-            };
-            batch.push(line);
-            while batch.len() < BATCH_MAX_LINES {
-                let Ok(more) = rx.try_recv() else { break };
-                batch.push(more);
-            }
-            if batch.len() >= BATCH_MAX_LINES || *shutdown.borrow() {
-                flush_stream_batch(&export, stream, &destinations, &NEXT_DELIVERY, &mut batch)
-                    .await;
-            }
-        }
-    })
-}
-
-async fn flush_stream_batch(
-    export: &Export,
-    stream: u32,
-    destinations: &[ExportDest],
-    next_delivery: &AtomicU64,
-    batch: &mut Vec<Vec<u8>>,
-) {
-    let refs: Vec<&[u8]> = batch.iter().map(Vec::as_slice).collect();
-    let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
-    let delivery = next_delivery.fetch_add(1, Ordering::Relaxed);
-    match export.deliver(stream, delivery, 1, &refs).await {
-        Ok(DeliverOut::Append {
-            dest,
-            payload,
-            accepted,
-        }) => match find_dest(dest, destinations) {
-            Some(target) => {
-                let written = if payload.is_some() {
-                    accepted.min(count)
-                } else {
-                    count
-                };
-                let bytes = payload.unwrap_or_else(|| join_ndjson(batch));
-                if let Err(e) = append_to_dest(target, &bytes, false) {
-                    record_drop(export.name(), "attempts_exhausted", count, None);
-                    busbar_host::say!(
-                        2,
-                        "busbar: export '{}' disk append failed: {e}",
-                        export.name()
-                    );
-                } else if written < count {
-                    record_drop(export.name(), "refused", count - written, None);
-                }
-            }
-            None => {
-                record_drop(export.name(), "refused", count, None);
-                busbar_host::say!(
-                    2,
-                    "busbar: export '{}' stream {stream} referenced unknown dest {dest}",
-                    export.name()
-                );
-            }
-        },
-        Ok(DeliverOut::Ack { accepted, .. }) if accepted < count => {
-            record_drop(export.name(), "refused", count - accepted, None);
-        }
-        Ok(DeliverOut::Ack { .. }) => {}
-        Err(why) => {
-            let reason = if why
-                .text
-                .ends_with(&format!("deliver answered status: {}", Status::REFUSED.0))
-            {
-                "refused"
-            } else {
-                "attempts_exhausted"
-            };
-            record_drop(export.name(), reason, count, None);
-            busbar_host::say!(
-                2,
-                "busbar: export '{}' stream {stream} deliver failed: {why}",
-                export.name()
-            );
-        }
-    }
-    batch.clear();
+impl_one! {
+    fn next_delivery_id() -> u64 { static NEXT_DELIVERY: OnceLock<AtomicU64> = OnceLock::new(); let counter = NEXT_DELIVERY.get_or_init(|| { let raw = busbar_crypto::random::<8>().map(u64::from_le_bytes).unwrap_or_else(|_| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)); let seed = (raw & 0x7fff_ffff_ffff_ffff).max(1); AtomicU64::new(seed) }); counter.fetch_add(1, Ordering::Relaxed) }
+    fn spawn_stream_worker(export: Arc<Export>, stream: u32, destinations: Vec<ExportDest>, queued_bytes: Arc<AtomicUsize>, mut rx: Receiver<Vec<u8>>, mut shutdown: watch::Receiver<bool>) -> Result<std::thread::JoinHandle<()>, String> { spawn_rt(format!("busbar-export-{stream}"), async move { let mut batch = Vec::with_capacity(BATCH_MAX_LINES); let mut batch_bytes = 0usize; let mut due: Option<Instant> = None; let tick = Duration::from_millis(200); loop { due = (!batch.is_empty()).then(|| due.unwrap_or_else(|| Instant::now() + tick)); let Some(item) = recv_or_tick(&mut rx, &mut shutdown, due).await else { flush_stream_batch(&export, stream, &destinations, &mut batch, &mut batch_bytes).await; due = None; continue; }; let Some(line) = item else { if !batch.is_empty() { flush_stream_batch(&export, stream, &destinations, &mut batch, &mut batch_bytes).await; } break; }; queued_bytes.fetch_sub(line.len(), Ordering::AcqRel); let line_framed = line.len().saturating_add(16); if !batch.is_empty() && batch_bytes.saturating_add(line_framed) > BATCH_MAX_BYTES { flush_stream_batch(&export, stream, &destinations, &mut batch, &mut batch_bytes).await; due = None; } batch_bytes = batch_bytes.saturating_add(line_framed); batch.push(line); while batch.len() < BATCH_MAX_LINES && batch_bytes < BATCH_MAX_BYTES { let Ok(more) = rx.try_recv() else { break }; queued_bytes.fetch_sub(more.len(), Ordering::AcqRel); let more_framed = more.len().saturating_add(16); if !batch.is_empty() && batch_bytes.saturating_add(more_framed) > BATCH_MAX_BYTES { flush_stream_batch(&export, stream, &destinations, &mut batch, &mut batch_bytes).await; due = None; } batch_bytes = batch_bytes.saturating_add(more_framed); batch.push(more); } if batch.len() >= BATCH_MAX_LINES || batch_bytes >= BATCH_MAX_BYTES || *shutdown.borrow() { flush_stream_batch(&export, stream, &destinations, &mut batch, &mut batch_bytes).await; due = None; } } }) }
+    async fn flush_stream_batch(export: &Export, stream: u32, destinations: &[ExportDest], batch: &mut Vec<Vec<u8>>, batch_bytes: &mut usize) { let mut offset = 0usize; let mut delivery = next_delivery_id(); let mut attempt = 1u32; while offset < batch.len() { let remaining = &batch[offset..]; let refs: Vec<&[u8]> = remaining.iter().map(Vec::as_slice).collect(); let count = u64::try_from(remaining.len()).unwrap_or(u64::MAX); match export.deliver(stream, delivery, attempt, &refs).await { Ok(DeliverOut::Append { dest, payload, accepted }) => match find_dest(dest, destinations) { Some(target) => { let written = if payload.is_some() { accepted.min(count) } else { count }; let bytes = payload.unwrap_or_else(|| join_ndjson(remaining)); if let Err(e) = append_to_dest(target, &bytes, false) { if attempt < DELIVER_ATTEMPTS { let delay = Duration::from_millis(250u64 << (attempt - 1)); tokio::time::sleep(delay).await; attempt += 1; continue; } record_drop(export.name(), "attempts_exhausted", count, None); busbar_host::say!(2, "busbar: export '{}' disk append failed after {attempt} attempts: {e}", export.name()); break; } if written < count { let adv = usize::try_from(written).unwrap_or(remaining.len()); offset = offset.saturating_add(adv); if adv > 0 && attempt < DELIVER_ATTEMPTS { delivery = next_delivery_id(); attempt += 1; continue; } let dropped = count - written; record_drop(export.name(), "refused", dropped, None); busbar_host::say!(2, "busbar: export '{}' stream {stream} partially accepted {written}/{count} lines; dropped {dropped}", export.name()); } break; } None => { record_drop(export.name(), "refused", count, None); busbar_host::say!(2, "busbar: export '{}' stream {stream} referenced unknown dest {dest}", export.name()); break; } }, Ok(DeliverOut::Ack { accepted, .. }) if accepted < count => { let adv = usize::try_from(accepted).unwrap_or(remaining.len()); offset = offset.saturating_add(adv); if attempt < DELIVER_ATTEMPTS { let delay = Duration::from_millis(250u64 << (attempt - 1)); tokio::time::sleep(delay).await; if adv > 0 { delivery = next_delivery_id(); } attempt += 1; continue; } let dropped = count - accepted; record_drop(export.name(), "refused", dropped, None); busbar_host::say!(2, "busbar: export '{}' stream {stream} partially accepted {accepted}/{count} lines; dropped {dropped}", export.name()); break; } Ok(DeliverOut::Ack { .. }) => break, Err(why) => { let permanent = why.refused || (why.limit && why.retry_after_s.is_none()); if !permanent && attempt < DELIVER_ATTEMPTS { let delay = why.retry_after_s.map(|s| Duration::from_secs(s.min(30))).unwrap_or_else(|| Duration::from_millis(250u64 << (attempt - 1))); tokio::time::sleep(delay).await; attempt += 1; continue; } let reason = if why.refused || why.limit { "refused" } else { "attempts_exhausted" }; record_drop(export.name(), reason, count, None); busbar_host::say!(2, "busbar: export '{}' stream {stream} deliver failed (attempt {attempt}, reason={reason}): {why}", export.name()); break; } } } batch.clear(); *batch_bytes = 0; }
 }
 
 /// Callback reading a retained audit chain line by sequence for gap replay ([`ExportHub::replay_audit`]).
@@ -731,16 +581,19 @@ impl ExportHub {
             let streams_mask: u32 = streams.iter().fold(0u32, |m, &s| m | (1u32 << s));
             for stream in streams {
                 let (tx, rx) = mpsc::channel::<Vec<u8>>(STREAM_QUEUE_CAP);
+                let queued_bytes = Arc::new(AtomicUsize::new(0));
                 let handle = spawn_stream_worker(
                     Arc::clone(&opened),
                     stream,
                     cfg.destinations.clone(),
+                    Arc::clone(&queued_bytes),
                     rx,
                     shutdown.subscribe(),
                 )
                 .map_err(|why| export_err(&cfg.name, &why))?;
                 workers.push(handle);
-                let sink = Sink::new(cfg.name.clone(), tx);
+                let sink = Sink::new(cfg.name.clone(), tx)
+                    .with_byte_cap(queued_bytes, STREAM_QUEUE_MAX_BYTES);
                 if stream == x::STREAM_TRACES {
                     trace_txs.push((sink, meta.span_records));
                 } else {
@@ -789,13 +642,15 @@ impl ExportHub {
             return;
         }
         for (sink, wants) in lock(&self.trace_txs).iter() {
-            sink.send(if *wants { span_record } else { plain }.to_vec());
+            let payload = if *wants { span_record } else { plain }.to_vec();
+            let len = payload.len();
+            sink.send_sized(payload, len);
         }
     }
 
     impl_one! {
         /// Non-blocking enqueue onto all telemetry exporters subscribed to `stream`.
-        pub fn emit_stream(&self, stream: u32, line: Vec<u8>) { let txs = lock(&self.stream_txs); let mut sinks = txs.iter().filter(|(s, ..)| *s == stream).peekable(); while let Some((_, sink, fields, mask)) = sinks.next() { if stream == x::STREAM_LOGS { sink.send(filter_log_line(&line, fields.as_deref(), *mask)); } else if sinks.peek().is_none() { sink.send(line); break; } else { sink.send(line.clone()); } } }
+        pub fn emit_stream(&self, stream: u32, line: Vec<u8>) { let txs = lock(&self.stream_txs); let mut sinks = txs.iter().filter(|(s, ..)| *s == stream).peekable(); while let Some((_, sink, fields, mask)) = sinks.next() { if stream == x::STREAM_LOGS { let filtered = filter_log_line(&line, fields.as_deref(), *mask); let len = filtered.len(); sink.send_sized(filtered, len); } else if sinks.peek().is_none() { let len = line.len(); sink.send_sized(line, len); break; } else { let cloned = line.clone(); let len = cloned.len(); sink.send_sized(cloned, len); } } }
     }
 
     /// Renders a mounted pull scope (e.g. `/metrics` or `/metrics/hooks`) via its `KindCode::Export` plugin.

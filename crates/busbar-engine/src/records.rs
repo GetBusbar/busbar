@@ -308,8 +308,33 @@ impl Records {
                     if !ok { return (CONFLICT, u32::try_from(idx).unwrap_or(u32::MAX), 0); }
                 }
                 for op in &ops {
+                    if let RecOp::Put { key, value, caller: c, .. } = *op {
+                        if sized(key, value).is_err() { return (0, 0, R_INVALID); }
+                        if at_of(c, key).is_none() { return (0, 0, R_DENIED); }
+                    }
+                }
+                let mut add_rows = 0usize;
+                let mut add_bytes = 0usize;
+                for op in &ops {
+                    let RecOp::Put { key, value, caller: c, .. } = *op else { continue; };
+                    if let Some(at) = at_of(c, key) {
+                        if !rows.contains_key(&at) { add_rows += 1; add_bytes = add_bytes.saturating_add(at.len()); }
+                        add_bytes = add_bytes.saturating_add(value.len());
+                    }
+                }
+                if rows.len().saturating_add(add_rows) > ROWS_MAX || bytes.saturating_add(add_bytes) > BYTES_MAX {
+                    rows.retain(|k, r| {
+                        let ok = live(r, now);
+                        if !ok { *bytes = bytes.saturating_sub(k.len() + r.0.len()); }
+                        ok
+                    });
+                    if rows.len().saturating_add(add_rows) > ROWS_MAX || bytes.saturating_add(add_bytes) > BYTES_MAX {
+                        return (0, 0, R_INVALID);
+                    }
+                }
+                for op in &ops {
                     match *op {
-                        RecOp::Put { key, value, ttl_s, caller: c, .. } => { if sized(key, value).is_err() { return (0, 0, R_INVALID); } let Some(at) = at_of(c, key) else { return (0, 0, R_DENIED); }; let exp = (ttl_s > 0).then(|| now + Duration::from_secs(ttl_s).min(TTL_MAX)); let klen = at.len(); *bytes += klen + value.len(); if let Some((old, _)) = rows.insert(at, (value.to_vec(), exp)) { *bytes = bytes.saturating_sub(klen + old.len()); } }
+                        RecOp::Put { key, value, ttl_s, caller: c, .. } => { if let Some(at) = at_of(c, key) { let exp = (ttl_s > 0).then(|| now + Duration::from_secs(ttl_s).min(TTL_MAX)); let klen = at.len(); *bytes += klen + value.len(); if let Some((old, _)) = rows.insert(at, (value.to_vec(), exp)) { *bytes = bytes.saturating_sub(klen + old.len()); } } }
                         RecOp::Del { key, caller: c } => { if let Some(at) = at_of(c, key) { let klen = at.len(); if let Some((old, _)) = rows.remove(&at) { *bytes = bytes.saturating_sub(klen + old.len()); } } }
                         _ => {}
                     }

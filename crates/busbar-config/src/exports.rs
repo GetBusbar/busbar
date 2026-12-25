@@ -66,8 +66,16 @@ fn effective_dests(settings: Option<&Value>) -> Vec<&Value> {
     }
 }
 
+fn valid_dest_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\0')
+        && !std::path::Path::new(path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
 fn parse_dest(value: &Value) -> Option<ExportDest> {
-    let path = value.str_of("path").filter(|p| !p.is_empty())?;
+    let path = value.str_of("path").filter(|p| valid_dest_path(p))?;
     let rotate_mb = value.u64_of("rotate_mb").unwrap_or(100);
     let keep_files = value
         .get("keep")
@@ -119,8 +127,13 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) {
                 "export.{name}.durable: durable export spooling is not supported in this release"
             )));
         }
-        // A file destination's rotation (`rotate_mb` 0 would never rotate; past the bounds it is unbounded disk).
+        // A file destination's path and rotation (`rotate_mb` 0 would never rotate; past the bounds it is unbounded disk).
         for dest in effective_dests(def.get("settings")) {
+            if dest.str_of("path").is_some_and(|p| !valid_dest_path(p)) {
+                refusals.push(refuse(format!(
+                    "export.{name}.settings.path must not contain NUL bytes or `..` components"
+                )));
+            }
             for (key, least, most) in [
                 ("rotate_mb", 1, 10_240),
                 ("keep", 0, 100),

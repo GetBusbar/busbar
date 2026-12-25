@@ -1739,7 +1739,7 @@ impl Keys {
                             Some(SELF_OTHER_PROVIDER)
                         } else if key.revoked {
                             Some(SELF_REVOKED)
-                        } else if !key.enabled {
+                        } else if !key.enabled || key.expires_at.is_some_and(|at| now_s() >= at) {
                             Some(SELF_DISABLED)
                         } else {
                             None
@@ -1945,6 +1945,21 @@ impl Keys {
         id: &str,
         audit: Option<KeyAudit<'_>>,
     ) -> Result<Option<Key>, String> {
+        self.revoke_checked(id, audit, |_| Ok::<(), std::convert::Infallible>(()))
+            .map(|opt| {
+                opt.map(|res| match res {
+                    Ok(key) => key,
+                    Err(never) => match never {},
+                })
+            })
+    }
+
+    pub fn revoke_checked<E>(
+        &self,
+        id: &str,
+        audit: Option<KeyAudit<'_>>,
+        mut allow: impl FnMut(&Key) -> Result<(), E>,
+    ) -> Result<Option<Result<Key, E>>, String> {
         let res = format!("key:{id}");
         let out = self.mutate_with(
             audit.map(|(l, a)| (l, "key.revoke", res.as_str(), a)),
@@ -1952,13 +1967,16 @@ impl Keys {
                 let Some(key) = rows.iter_mut().find(|key| key.id == id) else {
                     return Ok((None, false));
                 };
+                if let Err(refused) = allow(key) {
+                    return Ok((Some(Err(refused)), false));
+                }
                 key.revoked = true;
                 key.enabled = false;
                 key.revoked_at = key.revoked_at.or_else(|| Some(now_s()));
-                Ok((Some(key.clone()), true))
+                Ok((Some(Ok(key.clone())), true))
             },
         )?;
-        if out.is_some() {
+        if matches!(out, Some(Ok(_))) {
             self.purge_tickets_for_key(id);
         }
         Ok(out)

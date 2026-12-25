@@ -211,8 +211,14 @@ fetch "$base/SHA256SUMS.sigstore.json" "$tmp/SHA256SUMS.sigstore.json" \
 printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
 
 if command -v cosign >/dev/null 2>&1; then
-  cosign verify-blob --key "$tmp/release.pub" --bundle "$tmp/SHA256SUMS.sigstore.json" "$tmp/SHA256SUMS" >/dev/null 2>&1 \
-    || err "SHA256SUMS of $tag does not carry a valid signature by the Busbar release key (cosign verify-blob failed). Refusing to install."
+  if fetch "$base/busbar-trusted-root.json" "$tmp/busbar-trusted-root.json" 2>/dev/null; then
+    cosign verify-blob --key "$tmp/release.pub" --trusted-root "$tmp/busbar-trusted-root.json" \
+      --use-signed-timestamps --insecure-ignore-tlog=true --bundle "$tmp/SHA256SUMS.sigstore.json" "$tmp/SHA256SUMS" >/dev/null 2>&1 \
+      || err "SHA256SUMS of $tag does not carry a valid signature by the Busbar release key (cosign verify-blob failed). Refusing to install."
+  else
+    cosign verify-blob --key "$tmp/release.pub" --insecure-ignore-tlog=true --bundle "$tmp/SHA256SUMS.sigstore.json" "$tmp/SHA256SUMS" >/dev/null 2>&1 \
+      || err "SHA256SUMS of $tag does not carry a valid signature by the Busbar release key (cosign verify-blob failed). Refusing to install."
+  fi
   say "SHA256SUMS signature verified (cosign)"
 elif command -v openssl >/dev/null 2>&1; then
   # The release job's Sigstore v0.3 bundle: messageSignature.signature is the base64 DER signature over SHA256SUMS.

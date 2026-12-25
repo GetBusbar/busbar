@@ -357,7 +357,7 @@ impl HookRuntime {
             let mut bound = Self::open_def(images, def, opening, custody)?;
             let stages =
                 stages_of(def, bound.hook.meta()).map_err(|why| refused(&def.name, &why))?;
-            if def.tap {
+            if def.tap || stages.contains(&HookStage::Notify) {
                 bound.tap = Some(spawn_tap_worker(&def.name)?);
             }
             for w in &bound.hook.meta().words {
