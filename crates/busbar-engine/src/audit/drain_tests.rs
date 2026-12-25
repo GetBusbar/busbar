@@ -422,3 +422,76 @@ fn a_batch_the_store_refuses_is_written_row_by_row() {
     lock(&held).on_commit = None;
     assert_replays(store, 3);
 }
+
+#[test]
+fn a_batch_neither_answered_nor_readable_is_kept_and_written_once() {
+    let (store, held) = crate::journal::fixture::store("plane-batch-unsure");
+    let ledger = live_over(Arc::clone(&store));
+    queue_rows(&ledger, (0..3).map(|i| format!("tool-{i}")));
+    {
+        // The commit applies, its three answers are lost, and the read that would tell fails too.
+        let mut kept = lock(&held);
+        kept.lose = 3;
+        kept.reads.push_back(true);
+    }
+    assert_eq!(
+        crate::journal::fixture::run(ledger.drain_plane_step()),
+        (false, 0)
+    );
+    assert_eq!(lock(&ledger.plane_audit.0).queued.len(), 3);
+    assert_eq!(ledger.plane_audit.2.load(Ordering::Acquire), 3);
+    queue_rows(&ledger, ["later".to_owned()]);
+    assert_eq!(
+        crate::journal::fixture::run(ledger.drain_plane_step()),
+        (true, 4)
+    );
+    assert!(ledger.plane_rows_drained());
+    assert_replays(store, 4);
+}
+
+#[test]
+fn a_dropped_drain_neither_loses_nor_repeats_the_rows_being_written() {
+    let (store, held) = crate::journal::fixture::store("plane-drain-dropped");
+    let ledger = live_over(Arc::clone(&store));
+    queue_rows(&ledger, (0..64).map(|i| format!("tool-{i}")));
+    let (arrived, go) = lock(&held).hold();
+    let left = crate::journal::fixture::run(busbar_host::carriers::within(
+        std::time::Duration::from_millis(50),
+        ledger.drain_plane_step(),
+    ));
+    assert_eq!(left, None, "the caller leaves while the commit is out");
+    arrived
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the commit");
+    go.send(()).expect("release the store");
+    crate::journal::fixture::run(ledger.drain_plane_rows_async()).expect("drained");
+    assert!(ledger.plane_rows_drained());
+    assert_replays(store, 64);
+}
+
+#[test]
+fn a_new_request_is_held_back_for_a_bounded_time_and_refused_at_the_bound() {
+    let (store, _held) = crate::journal::fixture::store("plane-pace-bounds");
+    let ledger = live_over(store);
+    for _ in 1..PLANE_PACE_AT {
+        assert_eq!(ledger.try_reserve_plane_row(), Ok(true));
+    }
+    assert!(!ledger.plane_rows_crowded());
+    assert_eq!(ledger.try_reserve_plane_row(), Ok(true));
+    assert!(ledger.plane_rows_crowded());
+    // No writer runs here: the wait ends by itself, and the request is still admitted below the bound.
+    let began = std::time::Instant::now();
+    crate::journal::fixture::run(ledger.pace_plane_rows());
+    assert!(began.elapsed() >= std::time::Duration::from_millis(PLANE_PACE_MS.0));
+    assert!(ledger.admit(None, false).is_ok());
+    // At the bound nothing waits: admission fails closed at once, and running requests still have room for their rows.
+    for _ in PLANE_PACE_AT..PLANE_SHUT_AT {
+        assert_eq!(ledger.try_reserve_plane_row(), Ok(true));
+    }
+    assert!(!ledger.plane_rows_crowded());
+    assert!(ledger.admit(None, false).is_err());
+    for _ in PLANE_SHUT_AT..PLANE_ROWS_MAX {
+        assert_eq!(ledger.try_reserve_plane_row(), Ok(true));
+    }
+    assert_eq!(ledger.try_reserve_plane_row(), Err(()));
+}
