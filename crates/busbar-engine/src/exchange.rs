@@ -5307,7 +5307,11 @@ impl ToClient<'_> {
             PlaneOut::Header(name, value) => self.take_header(name, value)?,
             PlaneOut::Body(bytes) => {
                 self.unit.body_bytes += bytes.len() as u64;
-                if let Some(c) = self.cold.as_deref_mut().filter(|c| c.output_gate_buf.is_some()) {
+                if let Some(c) = self
+                    .cold
+                    .as_deref_mut()
+                    .filter(|c| c.output_gate_buf.is_some())
+                {
                     if let Some(gate_buf) = &mut c.output_gate_buf {
                         let held = gate_buf
                             .len()
@@ -5326,7 +5330,11 @@ impl ToClient<'_> {
                 }
             }
             PlaneOut::Msg { flags, bytes } => {
-                if let Some(c) = self.cold.as_deref_mut().filter(|c| c.output_gate_buf.is_some()) {
+                if let Some(c) = self
+                    .cold
+                    .as_deref_mut()
+                    .filter(|c| c.output_gate_buf.is_some())
+                {
                     let buf_len = c.output_gate_buf.as_ref().map_or(0, Vec::len);
                     let held = buf_len
                         .saturating_add(c.output_gate_msg_bytes)
@@ -5403,7 +5411,10 @@ impl ToClient<'_> {
             }
             PlaneOut::Signal { flags, key } => self.pending_signals.push((flags, key.to_vec())),
             PlaneOut::Detach { ttl_s, key, .. } => {
-                let (ttl, keys) = self.cold_mut().detached.get_or_insert_with(|| (0, Vec::new()));
+                let (ttl, keys) = self
+                    .cold_mut()
+                    .detached
+                    .get_or_insert_with(|| (0, Vec::new()));
                 *ttl = (*ttl).max(ttl_s);
                 keys.push(key.to_vec());
             }
@@ -8788,7 +8799,10 @@ mod tests {
         }
         assert!(client.writes.is_empty(), "no write is queued");
         assert!(client.pending_emits.is_empty(), "no line is queued");
-        assert!(client.cold.as_deref().is_none_or(|c| c.output_gate_msgs.is_empty()));
+        assert!(client
+            .cold
+            .as_deref()
+            .is_none_or(|c| c.output_gate_msgs.is_empty()));
         client.record_flush();
         client.emit_pending_end().expect("nothing to end");
         crate::journal::fixture::run(client.settle());

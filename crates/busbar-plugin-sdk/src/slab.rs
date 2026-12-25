@@ -1995,7 +1995,9 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
     }
 
     for chunk in bytes[facts_off..usage_off].chunks_exact(size_of::<FactSlot>()) {
-        let f = FactSlot::read_from_prefix(chunk).map_err(|_| RecErr::Size)?.0;
+        let f = FactSlot::read_from_prefix(chunk)
+            .map_err(|_| RecErr::Size)?
+            .0;
         if op::is_transport(h.op) {
             if f.kind != fact_kind::TEXT
                 || (f.key != u32::from(g::H_SCHEME) && f.key != u32::from(g::H_AUTHORITY))
@@ -2015,7 +2017,9 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
     }
 
     for chunk in bytes[usage_off..parts_off].chunks_exact(size_of::<UsageSlot>()) {
-        let u = UsageSlot::read_from_prefix(chunk).map_err(|_| RecErr::Size)?.0;
+        let u = UsageSlot::read_from_prefix(chunk)
+            .map_err(|_| RecErr::Size)?
+            .0;
         let name = check_text_span(u.name, text, h.text_len)?;
         if !ledger::valid_thing(name) {
             return Err(RecErr::Utf8);
@@ -2025,7 +2029,9 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
     let mut any_secret_part = false;
     let mut part_mask = 0u16;
     for chunk in bytes[parts_off..pairs_off].chunks_exact(size_of::<PartSlot>()) {
-        let p = PartSlot::read_from_prefix(chunk).map_err(|_| RecErr::Size)?.0;
+        let p = PartSlot::read_from_prefix(chunk)
+            .map_err(|_| RecErr::Size)?
+            .0;
         if check_part(&h, &p)? {
             any_secret_part = true;
         }
@@ -2039,7 +2045,9 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
 
     let mut pair_flags_seen = 0u8;
     for chunk in bytes[pairs_off..lists_end].chunks_exact(size_of::<PairSlot>()) {
-        let p = PairSlot::read_from_prefix(chunk).map_err(|_| RecErr::Size)?.0;
+        let p = PairSlot::read_from_prefix(chunk)
+            .map_err(|_| RecErr::Size)?
+            .0;
         check_pair(&h, &p, text)?;
         pair_flags_seen |= if p.flags & pair_flags::UPSTREAM != 0 {
             1

@@ -1004,7 +1004,8 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
             crate::raw::copy_secret_bytes(dst, src);
         }
-        if let Some(used) = buf.get_mut(..old_exposed.min(buf.len())) {
+        let wipe_end = old_exposed.min(buf.len());
+        if let Some(used) = buf.get_mut(..wipe_end) {
             used.fill(0);
             core::hint::black_box(&*used);
         }
@@ -1028,8 +1029,15 @@ pub const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
 fn window_of(want: usize, exposed: usize, block: usize, max_out: usize) -> usize {
     let cap = block.min(max_out);
     let target = want.max(exposed.saturating_mul(2)).min(cap);
-    let step = if target < CLASSES[0] { WINDOW_QUANTUM } else { CLASSES[0] };
-    target.checked_next_multiple_of(step).unwrap_or(cap).min(cap)
+    let step = if target < CLASSES[0] {
+        WINDOW_QUANTUM
+    } else {
+        CLASSES[0]
+    };
+    target
+        .checked_next_multiple_of(step)
+        .unwrap_or(cap)
+        .min(cap)
 }
 
 fn grown_block(

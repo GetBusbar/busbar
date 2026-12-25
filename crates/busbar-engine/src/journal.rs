@@ -672,9 +672,7 @@ impl Journal {
             tail,
             kept: originals
                 .into_iter()
-                .filter(|original| {
-                    Frame::decode(original).is_some_and(|f| f.node_seq <= node_seq)
-                })
+                .filter(|original| Frame::decode(original).is_some_and(|f| f.node_seq <= node_seq))
                 .take(KEEP_MAX)
                 .collect(),
         };
