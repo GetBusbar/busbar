@@ -266,11 +266,11 @@ fn serve_admitted_fast_matches_slow_path_response_and_audit_line() {
 
     let (_, fast_rows) = fast_node
         .ledger()
-        .records_from_scanned("", 0, 10)
+        .records_from_scanned("", 1, 10)
         .expect("fast records");
     let (_, slow_rows) = slow_node
         .ledger()
-        .records_from_scanned("", 0, 10)
+        .records_from_scanned("", 1, 10)
         .expect("slow records");
     assert_eq!(fast_rows.len(), 1);
     assert_eq!(slow_rows.len(), 1);
