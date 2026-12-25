@@ -854,6 +854,11 @@ struct Inbox {
     expired: Vec<u64>,
 }
 
+impl_one! {
+    fn write_slab_head(dst: &mut Vec<u8>, slab: busbar_plugin_sdk::slab::ValidatedSlab<'_>) { clear_wiped(dst); let bound = busbar_plugin_sdk::slab::slab_head_encoded_bound(slab); if dst.capacity() < bound { *dst = vec![0u8; bound.max(256)]; } else { dst.resize(bound, 0); } let mut w = busbar_plugin_sdk::records::Fixed::new(dst.as_mut_slice()); if busbar_plugin_sdk::slab::encode_slab_head_fixed(slab, &mut w).is_ok() { let len = w.len(); dst.truncate(len); } else { clear_wiped(dst); } }
+    fn slab_head_to_vec(slab: busbar_plugin_sdk::slab::ValidatedSlab<'_>) -> Vec<u8> { let mut v = Vec::new(); write_slab_head(&mut v, slab); v }
+}
+
 impl Inbox {
     fn body_floor_params(&self) -> (usize, usize, Duration, Duration) {
         let cap = if self.max_body > 0 {
@@ -903,14 +908,20 @@ impl Inbox {
 
     fn take_inner(&mut self, event: Event<'_>, now: &mut Option<Instant>) {
         match event {
-            Event::Head { stream, end, head } => {
+            Event::Head { stream, end, .. } | Event::SlabHead { stream, end, .. } => {
                 self.saw_head = true;
                 let mut req = self.spare.take().unwrap_or_default();
                 req.0.budget_charge.release();
                 (req.0.stream, req.0.over, req.0.budget_exhausted, req.0.peer) =
                     (stream, false, false, self.peer);
-                clear_wiped(&mut req.0.head);
-                append_wiped(&mut req.0.head, head.rest());
+                match event {
+                    Event::Head { head, .. } => {
+                        clear_wiped(&mut req.0.head);
+                        append_wiped(&mut req.0.head, head.rest());
+                    }
+                    Event::SlabHead { slab, .. } => write_slab_head(&mut req.0.head, slab),
+                    _ => {}
+                }
                 clear_wiped(&mut req.0.body);
                 req.0.tls_peer_cert.clone_from(&self.peer_cert);
                 if end {
@@ -2650,7 +2661,7 @@ pub enum UpEvent {
 
 impl_one! {
     /// Keeps `event` owned in `events`.
-    fn up_events(event: Event<'_>, events: &mut Vec<UpEvent>) { match event { Event::Head { end, head, .. } => events.push(UpEvent::Head { end, head: head.rest().to_vec() }), Event::Whole { end, head, body, .. } => { events.push(UpEvent::Head { end: false, head: head.rest().to_vec() }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: body.to_vec() }); }; if end { events.push(UpEvent::End); } } Event::Body { flags, bytes, .. } => events.push(UpEvent::Body { flags, bytes: bytes.to_vec() }), Event::Trailers { pairs, .. } => events.push(UpEvent::Trailers(pairs.rest().to_vec())), Event::End(_) => events.push(UpEvent::End), Event::Reset(_, np) => events.push(UpEvent::Reset(np)), Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) | Event::Full(_) | Event::Writable(_) => {} } }
+    fn up_events(event: Event<'_>, events: &mut Vec<UpEvent>) { match event { Event::Head { end, head, .. } => events.push(UpEvent::Head { end, head: head.rest().to_vec() }), Event::SlabHead { end, slab, .. } => events.push(UpEvent::Head { end, head: slab_head_to_vec(slab) }), Event::Whole { end, head, body, .. } => { events.push(UpEvent::Head { end: false, head: head.rest().to_vec() }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: body.to_vec() }); }; if end { events.push(UpEvent::End); } } Event::SlabWhole { end, slab, body, .. } => { events.push(UpEvent::Head { end: false, head: slab_head_to_vec(slab) }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: body.to_vec() }); }; if end { events.push(UpEvent::End); } } Event::Body { flags, bytes, .. } => events.push(UpEvent::Body { flags, bytes: bytes.to_vec() }), Event::Trailers { pairs, .. } => events.push(UpEvent::Trailers(pairs.rest().to_vec())), Event::End(_) => events.push(UpEvent::End), Event::Reset(_, np) => events.push(UpEvent::Reset(np)), Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) | Event::Full(_) | Event::Writable(_) => {} } }
 }
 
 impl Upstream {
@@ -2820,7 +2831,7 @@ impl Upstream {
         /// Reads once (or runs the session's `timer` once its WAKE_AT passes first) and hands the session's events to `on`. False once the answer ended or the far end closed.
         pub async fn read<F: FnMut(Event<'_>) + ?Sized>(&mut self, on: &mut F) -> Result<bool, String> { let more = self.read_step(None, on).await?.unwrap_or(false); self.flush_out().await?; Ok(more) }
         async fn read_step<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, on: &mut F) -> Result<Option<bool>, String> { self.read_step_inner(deadline, false, on).await }
-        async fn read_step_inner<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, coalesce: bool, on: &mut F) -> Result<Option<bool>, String> { if self.chunk.is_empty() { self.chunk = take_read_buf(); } let read = read_or_wake(&mut self.tcp, &mut self.chunk, if self.write_shut { None } else { self.wake }, deadline, &mut self.sleep).await; let stream = self.stream; let (mut ended, mut reset) = (self.ended, false); let mut credits = 0u64; let mut seen = |event: Event<'_>| { match &event { Event::Body { stream: s, bytes, .. } if *s == stream => credits = credits.saturating_add(bytes.len() as u64), Event::Whole { stream: s, end, body, .. } if *s == stream => { credits = credits.saturating_add(body.len() as u64); if *end { ended = true; } } _ => {} } if matches!(event, Event::End(s) | Event::Reset(s, _) if s == stream) || matches!(event, Event::Head { stream: s, end: true, .. } if s == stream) { ended = true; } reset |= matches!(event, Event::Reset(s, _) if s == stream); on(event); }; let read = match read { ReadStep::Deadline => return Ok(None), ReadStep::Wake => { self.wake = None; let flow = self.session.timer(&mut self.out, &mut seen)?; self.ended = ended; self.closed |= reset; self.apply_flow(flow); return Ok(Some(!self.ended && !flow.close)); } ReadStep::Read(r) => r }; let n = read.map_err(|e| { self.closed = true; format!("read: {e}") })?; if n == 0 { self.closed = true; let flow = self.session.ingest(&[], &mut self.out, &mut seen)?; if !self.wrote_any { self.req_at = self.req_at.or(flow.stream_at); } self.ended = ended; return Ok(Some(false)); } self.chunk_hwm = self.chunk_hwm.max(n); let mut closed = false; let (session, out, wake) = (&mut self.session, &mut *self.out, &mut self.wake); let mut req_at = self.req_at; feed_chunks(&mut self.input, self.chunk.get(..n).unwrap_or_default(), |slice| { let flow = if coalesce { session.ingest_coalesced(slice, out, &mut seen)? } else { session.ingest(slice, out, &mut seen)? }; *wake = flow.wake; req_at = req_at.or(flow.stream_at); closed |= flow.close || flow.no_new; Ok::<usize, String>(flow.taken) })?; if !self.wrote_any { self.req_at = req_at; }; if n == self.chunk.len() && n < READ_LARGE && !(ended || closed || reset) { self.grow_chunk(); }; if credits > 0 { let flow = self.session.consumed(stream, credits, &mut self.out); self.apply_flow(flow); } self.ended = ended; self.closed |= closed || reset; Ok(Some(!self.ended)) }
+        async fn read_step_inner<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, coalesce: bool, on: &mut F) -> Result<Option<bool>, String> { if self.chunk.is_empty() { self.chunk = take_read_buf(); } let read = read_or_wake(&mut self.tcp, &mut self.chunk, if self.write_shut { None } else { self.wake }, deadline, &mut self.sleep).await; let stream = self.stream; let (mut ended, mut reset) = (self.ended, false); let mut credits = 0u64; let mut seen = |event: Event<'_>| { match &event { Event::Body { stream: s, bytes, .. } if *s == stream => credits = credits.saturating_add(bytes.len() as u64), Event::Whole { stream: s, end, body, .. } | Event::SlabWhole { stream: s, end, body, .. } if *s == stream => { credits = credits.saturating_add(body.len() as u64); if *end { ended = true; } } _ => {} } if matches!(event, Event::End(s) | Event::Reset(s, _) if s == stream) || matches!(event, Event::Head { stream: s, end: true, .. } | Event::SlabHead { stream: s, end: true, .. } if s == stream) { ended = true; } reset |= matches!(event, Event::Reset(s, _) if s == stream); on(event); }; let read = match read { ReadStep::Deadline => return Ok(None), ReadStep::Wake => { self.wake = None; let flow = self.session.timer(&mut self.out, &mut seen)?; self.ended = ended; self.closed |= reset; self.apply_flow(flow); return Ok(Some(!self.ended && !flow.close)); } ReadStep::Read(r) => r }; let n = read.map_err(|e| { self.closed = true; format!("read: {e}") })?; if n == 0 { self.closed = true; let flow = self.session.ingest(&[], &mut self.out, &mut seen)?; if !self.wrote_any { self.req_at = self.req_at.or(flow.stream_at); } self.ended = ended; return Ok(Some(false)); } self.chunk_hwm = self.chunk_hwm.max(n); let mut closed = false; let (session, out, wake) = (&mut self.session, &mut *self.out, &mut self.wake); let mut req_at = self.req_at; feed_chunks(&mut self.input, self.chunk.get(..n).unwrap_or_default(), |slice| { let flow = if coalesce { session.ingest_coalesced(slice, out, &mut seen)? } else { session.ingest(slice, out, &mut seen)? }; *wake = flow.wake; req_at = req_at.or(flow.stream_at); closed |= flow.close || flow.no_new; Ok::<usize, String>(flow.taken) })?; if !self.wrote_any { self.req_at = req_at; }; if n == self.chunk.len() && n < READ_LARGE && !(ended || closed || reset) { self.grow_chunk(); }; if credits > 0 { let flow = self.session.consumed(stream, credits, &mut self.out); self.apply_flow(flow); } self.ended = ended; self.closed |= closed || reset; Ok(Some(!self.ended)) }
     }
 }
 

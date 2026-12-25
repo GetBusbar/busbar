@@ -1184,10 +1184,48 @@ impl<'a> SlabBuilder<'a> {
             len: u32::try_from(slab_len).map_err(|_| Full)?,
         };
 
-        // Pass 2: single reservation + sequential writes (secrets via `append_secret`).
+        // Pass 2: single reservation + batched non-secret staging (all secrets strictly via `append_secret`).
+        struct Stage<'w, W: RawWrite + ?Sized> {
+            out: &'w mut W,
+            buf: [u8; 512],
+            len: usize,
+        }
+        impl<W: RawWrite + ?Sized> Stage<'_, W> {
+            #[inline]
+            fn push(&mut self, bytes: &[u8]) {
+                if bytes.is_empty() {
+                    return;
+                }
+                if self.len + bytes.len() <= self.buf.len() {
+                    self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+                    self.len += bytes.len();
+                } else {
+                    self.flush();
+                    if bytes.len() <= self.buf.len() {
+                        self.buf[..bytes.len()].copy_from_slice(bytes);
+                        self.len = bytes.len();
+                    } else {
+                        self.out.append(bytes);
+                    }
+                }
+            }
+            #[inline]
+            fn flush(&mut self) {
+                if self.len > 0 {
+                    self.out.append(&self.buf[..self.len]);
+                    self.len = 0;
+                }
+            }
+        }
+
         out.room(total_wire)?;
-        out.append(rec_head.as_bytes());
-        out.append(head.as_bytes());
+        let mut stage = Stage {
+            out,
+            buf: [0u8; 512],
+            len: 0,
+        };
+        stage.push(rec_head.as_bytes());
+        stage.push(head.as_bytes());
 
         let mut t_off = if self.flags & flags::HAS_PATH != 0 {
             self.path.len() as u32
@@ -1214,7 +1252,7 @@ impl<'a> SlabBuilder<'a> {
                     }
                 }
             };
-            out.append(slot.as_bytes());
+            stage.push(slot.as_bytes());
         }
         for u in usage_iter() {
             let sp = Span {
@@ -1222,7 +1260,7 @@ impl<'a> SlabBuilder<'a> {
                 len: u.name.len() as u32,
             };
             t_off += sp.len;
-            out.append(
+            stage.push(
                 UsageSlot {
                     name: sp,
                     micros: u.micros,
@@ -1262,7 +1300,7 @@ impl<'a> SlabBuilder<'a> {
                 b_off += s.len;
                 s
             };
-            out.append(
+            stage.push(
                 PartSlot {
                     bytes: sp,
                     stream: p.stream,
@@ -1307,7 +1345,7 @@ impl<'a> SlabBuilder<'a> {
                 s_off += s.len;
                 s
             };
-            out.append(
+            stage.push(
                 PairSlot {
                     name: ns,
                     value: vs,
@@ -1320,70 +1358,72 @@ impl<'a> SlabBuilder<'a> {
 
         let zeros = [0u8; 8];
         if arena_at > lists_end {
-            out.append(&zeros[..arena_at - lists_end]);
+            stage.push(&zeros[..arena_at - lists_end]);
         }
 
         // Text region `[0..text_len)`. Request paths may carry query credentials (`?key=`),
-        // so write `path` via `append_secret` to preserve Q24 custody on the slab buffer.
+        // so write `path` directly via `append_secret` (never staged) to preserve Q24 custody.
         if self.flags & flags::HAS_PATH != 0 {
-            out.append_secret(self.path.as_bytes());
+            stage.flush();
+            stage.out.append_secret(self.path.as_bytes());
         }
         for f in facts_iter() {
             if let FactVal::Text(s) = f.val {
-                out.append(s.as_bytes());
+                stage.push(s.as_bytes());
             }
         }
         for u in usage_iter() {
-            out.append(u.name.as_bytes());
+            stage.push(u.name.as_bytes());
         }
         for p in pairs_iter() {
             if !p.name.is_empty() {
-                out.append(p.name.as_bytes());
+                stage.push(p.name.as_bytes());
             }
             if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 != 0 {
-                out.append(p.value);
+                stage.push(p.value);
             }
         }
 
         // Public binary region `[text_len..secret_at)`.
         if has_body && !self.body_secret {
-            out.append(self.body);
+            stage.push(self.body);
         }
         for p in parts_iter() {
             if p.has_span && !p.secret {
-                out.append(p.bytes);
+                stage.push(p.bytes);
             }
         }
         for p in pairs_iter() {
             if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 == 0 {
-                out.append(p.value);
+                stage.push(p.value);
             }
         }
+        stage.flush();
 
         // Secret region `[secret_at..arena_len)`: written exclusively via `append_secret`.
         if has_body && self.body_secret {
-            out.append_secret(self.body);
+            stage.out.append_secret(self.body);
         }
         for p in parts_iter() {
             if p.has_span && p.secret {
-                out.append_secret(p.bytes);
+                stage.out.append_secret(p.bytes);
             }
         }
         for p in pairs_iter() {
             if p.flags & pair_flags::PUBLIC == 0 {
-                out.append_secret(p.value);
+                stage.out.append_secret(p.value);
             }
         }
 
         // Optional `ext_at` tail.
         if ne > 0 {
             if ext_at > arena_end {
-                out.append(&zeros[..ext_at - arena_end]);
+                stage.push(&zeros[..ext_at - arena_end]);
             }
             if let Some(m) = self.custom_method {
                 let m_len = u32::try_from(m.len()).map_err(|_| Full)?;
                 let m_pad = align8(m.len()).ok_or(Full)? - m.len();
-                out.append(
+                stage.push(
                     RecHead {
                         tag: g::H_METHOD,
                         _r: 0,
@@ -1391,22 +1431,23 @@ impl<'a> SlabBuilder<'a> {
                     }
                     .as_bytes(),
                 );
-                out.append(m.as_bytes());
+                stage.push(m.as_bytes());
                 if m_pad > 0 {
-                    out.append(&zeros[..m_pad]);
+                    stage.push(&zeros[..m_pad]);
                 }
             }
+            stage.flush();
             if !self.ext_bytes.is_empty() {
                 if self.ext_secret {
-                    out.append_secret(self.ext_bytes);
+                    stage.out.append_secret(self.ext_bytes);
                 } else {
-                    out.append(self.ext_bytes);
+                    stage.out.append(self.ext_bytes);
                 }
             }
         }
 
         if padded_slab > slab_len {
-            out.append(&zeros[..padded_slab - slab_len]);
+            stage.out.append(&zeros[..padded_slab - slab_len]);
         }
         Ok(())
     }
@@ -1551,9 +1592,25 @@ pub struct ValidatedSlab<'o> {
     pairs_off: usize,
     custom_method: Option<&'o str>,
     ext_tail_off: usize,
+    part_mask: u16,
+    pair_flags_seen: u8,
 }
 
 impl<'o> ValidatedSlab<'o> {
+    #[inline]
+    pub const fn part_mask(&self) -> u16 {
+        self.part_mask
+    }
+
+    #[inline]
+    pub const fn has_upstream_pair(&self) -> bool {
+        self.pair_flags_seen & 1 != 0
+    }
+
+    #[inline]
+    pub const fn has_non_upstream_pair(&self) -> bool {
+        self.pair_flags_seen & 2 != 0
+    }
     #[inline]
     pub const fn header(&self) -> &AnswerSlab {
         &self.header
@@ -1617,80 +1674,117 @@ impl<'o> ValidatedSlab<'o> {
 
     #[inline]
     pub fn facts(&self) -> impl ExactSizeIterator<Item = FactSlot> + 'o {
-        let (bytes, base, n) = (self.bytes, self.facts_off, usize::from(self.header.n_facts));
-        (0..n).map(move |i| {
-            FactSlot::read_from_prefix(&bytes[base + i * size_of::<FactSlot>()..])
-                .expect("validated")
-                .0
-        })
+        let len = usize::from(self.header.n_facts) * size_of::<FactSlot>();
+        self.bytes[self.facts_off..self.facts_off + len]
+            .chunks_exact(size_of::<FactSlot>())
+            .map(|chunk| FactSlot::read_from_prefix(chunk).expect("validated").0)
     }
 
     #[inline]
     pub fn usage(&self) -> impl ExactSizeIterator<Item = (&'o str, u64)> + 'o {
-        let (bytes, base, n, text) = (
-            self.bytes,
-            self.usage_off,
-            usize::from(self.header.n_usage),
-            self.text,
-        );
-        (0..n).map(move |i| {
-            let u = UsageSlot::read_from_prefix(&bytes[base + i * size_of::<UsageSlot>()..])
-                .expect("validated")
-                .0;
-            (
-                &text[u.name.off as usize..u.name.off as usize + u.name.len as usize],
-                u.micros,
-            )
-        })
+        let len = usize::from(self.header.n_usage) * size_of::<UsageSlot>();
+        let text = self.text;
+        self.bytes[self.usage_off..self.usage_off + len]
+            .chunks_exact(size_of::<UsageSlot>())
+            .map(move |chunk| {
+                let u = UsageSlot::read_from_prefix(chunk).expect("validated").0;
+                (
+                    &text[u.name.off as usize..u.name.off as usize + u.name.len as usize],
+                    u.micros,
+                )
+            })
     }
 
     #[inline]
     pub fn parts(&self) -> impl ExactSizeIterator<Item = PartSlot> + 'o {
-        let (bytes, base, n) = (self.bytes, self.parts_off, usize::from(self.header.n_parts));
-        (0..n).map(move |i| {
-            PartSlot::read_from_prefix(&bytes[base + i * size_of::<PartSlot>()..])
-                .expect("validated")
-                .0
-        })
+        let len = usize::from(self.header.n_parts) * size_of::<PartSlot>();
+        self.bytes[self.parts_off..self.parts_off + len]
+            .chunks_exact(size_of::<PartSlot>())
+            .map(|chunk| PartSlot::read_from_prefix(chunk).expect("validated").0)
     }
 
     #[inline]
     pub fn pairs(&self) -> impl ExactSizeIterator<Item = (&'o str, &'o [u8], PairSlot)> + 'o {
-        let (bytes, base, n, text, arena) = (
-            self.bytes,
-            self.pairs_off,
-            usize::from(self.header.n_pairs),
-            self.text,
-            self.arena,
-        );
-        (0..n).map(move |i| {
-            let p = PairSlot::read_from_prefix(&bytes[base + i * size_of::<PairSlot>()..])
-                .expect("validated")
-                .0;
-            let name = if !p.name.is_empty() {
-                &text[p.name.off as usize..p.name.off as usize + p.name.len as usize]
-            } else {
-                known_header::as_str(p.known_id).expect("validated")
-            };
-            let value = &arena[p.value.off as usize..p.value.off as usize + p.value.len as usize];
-            (name, value, p)
-        })
+        let len = usize::from(self.header.n_pairs) * size_of::<PairSlot>();
+        let (text, arena) = (self.text, self.arena);
+        self.bytes[self.pairs_off..self.pairs_off + len]
+            .chunks_exact(size_of::<PairSlot>())
+            .map(move |chunk| {
+                let p = PairSlot::read_from_prefix(chunk).expect("validated").0;
+                let name = if !p.name.is_empty() {
+                    &text[p.name.off as usize..p.name.off as usize + p.name.len as usize]
+                } else {
+                    known_header::as_str(p.known_id).expect("validated")
+                };
+                let value =
+                    &arena[p.value.off as usize..p.value.off as usize + p.value.len as usize];
+                (name, value, p)
+            })
     }
 }
 
-/// Encodes a validated transport head slab into ordinary head records inside `dst` (shared by
-/// both `busbar-host` and `plugin-loader` so compiled-in and `.so` plugins behave identically).
-///
-/// Marks `dst` secret up front so request paths carrying query credentials (`?key=`) are copied
-/// through the protected path and wiped on any buffer regrowth, `clear`, or `Drop` (Q24).
-pub fn encode_slab_head(slab: ValidatedSlab<'_>, dst: &mut Reply) -> Result<(), Full> {
-    dst.mark_secret();
+/// Safe byte upper bound for encoding `slab` as head records via [`encode_slab_head_into`].
+pub fn slab_head_encoded_bound(slab: ValidatedSlab<'_>) -> usize {
+    let mut n = 32usize;
+    if let Some(m) = slab.method_str() {
+        n = n.saturating_add(16).saturating_add(m.len());
+    }
+    if let Some(p) = slab.path() {
+        n = n.saturating_add(16).saturating_add(p.len());
+    }
+    for f in slab.facts() {
+        if f.kind == fact_kind::TEXT {
+            n = n
+                .saturating_add(16)
+                .saturating_add(Span::unpack_u64(f.value).len as usize);
+        }
+    }
+    for (name, val, _) in slab.pairs() {
+        n = n
+            .saturating_add(24)
+            .saturating_add(name.len())
+            .saturating_add(val.len());
+    }
+    n
+}
+
+trait SlabHeadSink: Writer {
+    fn put_path_secret(&mut self, tag: u16, s: &str) -> Result<(), Full>;
+    fn put_public_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full>;
+}
+
+impl SlabHeadSink for Reply {
+    #[inline]
+    fn put_path_secret(&mut self, tag: u16, s: &str) -> Result<(), Full> {
+        self.put_text_secret(tag, s)
+    }
+    #[inline]
+    fn put_public_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
+        self.put_pair_plain(tag, name, value)
+    }
+}
+
+impl SlabHeadSink for crate::records::Fixed<'_> {
+    #[inline]
+    fn put_path_secret(&mut self, tag: u16, s: &str) -> Result<(), Full> {
+        self.put_text_secret(tag, s)
+    }
+    #[inline]
+    fn put_public_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
+        self.put_pair_plain(tag, name, value)
+    }
+}
+
+fn encode_slab_head_impl<W: SlabHeadSink>(
+    slab: ValidatedSlab<'_>,
+    dst: &mut W,
+) -> Result<(), Full> {
     let hdr = slab.header();
     if let Some(m) = slab.method_str() {
         dst.put_text(g::H_METHOD, m)?;
     }
     if let Some(p) = slab.path() {
-        dst.put_text_secret(g::H_PATH, p)?;
+        dst.put_path_secret(g::H_PATH, p)?;
     }
     if hdr.status != 0 {
         dst.put_pod(
@@ -1713,12 +1807,31 @@ pub fn encode_slab_head(slab: ValidatedSlab<'_>, dst: &mut Reply) -> Result<(), 
     }
     for (name, val, slot) in slab.pairs() {
         if slot.flags & pair_flags::PUBLIC != 0 {
-            dst.put_pair_plain(g::PAIR, name, val)?;
+            dst.put_public_pair(g::PAIR, name, val)?;
         } else {
             dst.put_pair(g::PAIR, name, val)?;
         }
     }
     Ok(())
+}
+
+/// Encodes a validated transport head slab directly into a [`crate::records::Fixed`] buffer.
+/// Sensitive values and request paths are routed via protected secret copies (Q24).
+pub fn encode_slab_head_fixed(
+    slab: ValidatedSlab<'_>,
+    dst: &mut crate::records::Fixed<'_>,
+) -> Result<(), Full> {
+    encode_slab_head_impl(slab, dst)
+}
+
+/// Encodes a validated transport head slab into ordinary head records inside `dst` (shared by
+/// both `busbar-host` and `plugin-loader` so compiled-in and `.so` plugins behave identically).
+///
+/// Marks `dst` secret up front so request paths carrying query credentials (`?key=`) are copied
+/// through the protected path and wiped on any buffer regrowth, `clear`, or `Drop` (Q24).
+pub fn encode_slab_head(slab: ValidatedSlab<'_>, dst: &mut Reply) -> Result<(), Full> {
+    dst.mark_secret();
+    encode_slab_head_impl(slab, dst)
 }
 
 #[inline]
@@ -1854,7 +1967,11 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
     check_header_rules(&h)?;
 
     let arena = &bytes[arena_at..arena_end];
-    let text = core::str::from_utf8(&arena[..h.text_len as usize]).map_err(|_| RecErr::Utf8)?;
+    let text = if h.text_len == 0 {
+        ""
+    } else {
+        core::str::from_utf8(&arena[..h.text_len as usize]).map_err(|_| RecErr::Utf8)?
+    };
 
     if h.flags & flags::HAS_PATH != 0 {
         let p = check_text_span(h.path, text, h.text_len)?;
@@ -1877,10 +1994,8 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         return Err(RecErr::Size);
     }
 
-    for i in 0..usize::from(h.n_facts) {
-        let f = FactSlot::read_from_prefix(&bytes[facts_off + i * size_of::<FactSlot>()..])
-            .map_err(|_| RecErr::Size)?
-            .0;
+    for chunk in bytes[facts_off..usage_off].chunks_exact(size_of::<FactSlot>()) {
+        let f = FactSlot::read_from_prefix(chunk).map_err(|_| RecErr::Size)?.0;
         if op::is_transport(h.op) {
             if f.kind != fact_kind::TEXT
                 || (f.key != u32::from(g::H_SCHEME) && f.key != u32::from(g::H_AUTHORITY))
@@ -1899,10 +2014,8 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         }
     }
 
-    for i in 0..usize::from(h.n_usage) {
-        let u = UsageSlot::read_from_prefix(&bytes[usage_off + i * size_of::<UsageSlot>()..])
-            .map_err(|_| RecErr::Size)?
-            .0;
+    for chunk in bytes[usage_off..parts_off].chunks_exact(size_of::<UsageSlot>()) {
+        let u = UsageSlot::read_from_prefix(chunk).map_err(|_| RecErr::Size)?.0;
         let name = check_text_span(u.name, text, h.text_len)?;
         if !ledger::valid_thing(name) {
             return Err(RecErr::Utf8);
@@ -1910,23 +2023,29 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
     }
 
     let mut any_secret_part = false;
-    for i in 0..usize::from(h.n_parts) {
-        let p = PartSlot::read_from_prefix(&bytes[parts_off + i * size_of::<PartSlot>()..])
-            .map_err(|_| RecErr::Size)?
-            .0;
+    let mut part_mask = 0u16;
+    for chunk in bytes[parts_off..pairs_off].chunks_exact(size_of::<PartSlot>()) {
+        let p = PartSlot::read_from_prefix(chunk).map_err(|_| RecErr::Size)?.0;
         if check_part(&h, &p)? {
             any_secret_part = true;
+        }
+        if p.cls < 16 {
+            part_mask |= 1u16 << p.cls;
         }
     }
     if flagged_secret && (!has_body || body_is_plain) && !any_secret_part {
         return Err(RecErr::Size);
     }
 
-    for i in 0..usize::from(h.n_pairs) {
-        let p = PairSlot::read_from_prefix(&bytes[pairs_off + i * size_of::<PairSlot>()..])
-            .map_err(|_| RecErr::Size)?
-            .0;
+    let mut pair_flags_seen = 0u8;
+    for chunk in bytes[pairs_off..lists_end].chunks_exact(size_of::<PairSlot>()) {
+        let p = PairSlot::read_from_prefix(chunk).map_err(|_| RecErr::Size)?.0;
         check_pair(&h, &p, text)?;
+        pair_flags_seen |= if p.flags & pair_flags::UPSTREAM != 0 {
+            1
+        } else {
+            2
+        };
     }
 
     // Validate `ext_at` framing, forbid nested `ANSWER_SLAB`, and enforce `method_id == CUSTOM`.
@@ -1978,6 +2097,8 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         pairs_off,
         custom_method,
         ext_tail_off,
+        part_mask,
+        pair_flags_seen,
     })
 }
 
@@ -2259,7 +2380,9 @@ fn check_pair(h: &AnswerSlab, p: &PairSlot, text: &str) -> Result<(), RecErr> {
         if !public_allowed {
             return Err(RecErr::Size);
         }
-        let _ = check_span(p.value, h.secret_at)?;
+        if p.flags & pair_flags::UTF8 == 0 {
+            let _ = check_span(p.value, h.secret_at)?;
+        }
     } else if p.value.len > 0 && p.value.off < h.secret_at {
         return Err(RecErr::Size);
     }

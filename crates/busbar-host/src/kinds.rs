@@ -286,11 +286,24 @@ pub enum Event<'a> {
         end: bool,
         head: Records<'a>,
     },
+    /// Validated zero-copy `AnswerSlab` stream head (same uniform path for compiled-in and `.so` transports).
+    SlabHead {
+        stream: u64,
+        end: bool,
+        slab: busbar_plugin_sdk::slab::ValidatedSlab<'a>,
+    },
     /// Coalesced head + first body chunk (+ optional end) delivered in one callback by `ingest_coalesced`.
     Whole {
         stream: u64,
         end: bool,
         head: Records<'a>,
+        body: &'a [u8],
+    },
+    /// Coalesced validated `AnswerSlab` head + first body chunk (+ optional end) delivered by `ingest_coalesced`.
+    SlabWhole {
+        stream: u64,
+        end: bool,
+        slab: busbar_plugin_sdk::slab::ValidatedSlab<'a>,
         body: &'a [u8],
     },
     Body {
@@ -340,7 +353,6 @@ pub struct Session {
     handle: SessionHandle,
     wire: Wire,
     buf: HostOut,
-    head_buf: Reply,
     multiplex: bool,
 }
 
@@ -385,7 +397,7 @@ const SESSION_BUF_KEEP: usize = 4 * 1024;
 impl_one! {
     fn ensure_buf(buf: &mut HostOut) { if !buf.is_held() { *buf = BufQueues::global().acquire(OUT_MAX); } }
     fn trim_buf(buf: &mut HostOut) { if buf.capacity() > SESSION_BUF_KEEP { *buf = HostOut::default(); } }
-    fn finish_call<E: std::fmt::Debug>(res: Result<DeferredAnswer<'_>, E>, who: (&str, &Instance), call: Call<'_>, wire: &mut Wire, head_buf: &mut Reply, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let answer = res.map_err(|e| format!("{}: {e:?}", who.0))?; absorb(who, answer, call, wire, head_buf, out, on) }
+    fn finish_call<E: std::fmt::Debug>(res: Result<DeferredAnswer<'_>, E>, who: (&str, &Instance), call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let answer = res.map_err(|e| format!("{}: {e:?}", who.0))?; absorb(who, answer, call, wire, out, on) }
 }
 
 impl Session {
@@ -403,7 +415,6 @@ impl Session {
         if conn_flags & t::CONN_UPGRADED != 0 {
             wire.adopt(1);
         }
-        let mut head_buf = Reply::new();
         let (handle, answer) = transport
             .proxy
             .begin_deferred(&mut buf, &conn)
@@ -420,7 +431,6 @@ impl Session {
             answer,
             Call::Begin,
             &mut wire,
-            &mut head_buf,
             out,
             on,
         )?;
@@ -431,7 +441,6 @@ impl Session {
                 handle,
                 wire,
                 buf,
-                head_buf,
                 multiplex,
             },
             flow,
@@ -446,24 +455,24 @@ impl Session {
         #[must_use]
         pub fn open_streams(&self) -> usize { self.wire.open_streams() }
         /// Releases the session's held FFI output buffer back to `BufQueues` while idle.
-        pub fn release_buf(&mut self) { self.buf = HostOut::default(); self.head_buf = Reply::new(); }
+        pub fn release_buf(&mut self) { self.buf = HostOut::default(); }
         /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
         pub fn ingest(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { self.ingest_inner(bytes, out, false, on) }
         /// Coalescing counterpart of [`Self::ingest`]: folds adjacent `StreamHead`/`SlabHead` + `StreamBody` (+ `StreamEnd`)
-        /// for the same stream into a single [`Event::Whole`] so single-ask planes receive the whole response in one call.
+        /// for the same stream into a single [`Event::Whole`] / [`Event::SlabWhole`] so single-ask planes receive the whole response in one call.
         pub fn ingest_coalesced(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { self.ingest_inner(bytes, out, true, on) }
-        fn ingest_inner(&mut self, bytes: &[u8], out: &mut Vec<u8>, coalesce: bool, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?; ensure_buf(&mut self.buf); let answer = self.handle.ingest_deferred(&mut self.buf, bytes).map_err(|e| format!("ingest: {e:?}"))?; let res = absorb_inner(("ingest", self.handle.instance().as_ref()), answer, Call::Ingest { input }, &mut self.wire, &mut self.head_buf, out, coalesce, on); trim_buf(&mut self.buf); let flow = res?; self.multiplex |= flow.multiplex; Ok(flow) }
+        fn ingest_inner(&mut self, bytes: &[u8], out: &mut Vec<u8>, coalesce: bool, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?; ensure_buf(&mut self.buf); let answer = self.handle.ingest_deferred(&mut self.buf, bytes).map_err(|e| format!("ingest: {e:?}"))?; let res = absorb_inner(("ingest", self.handle.instance().as_ref()), answer, Call::Ingest { input }, &mut self.wire, out, coalesce, on); trim_buf(&mut self.buf); let flow = res?; self.multiplex |= flow.multiplex; Ok(flow) }
         /// Releases HTTP/2 flow-control credit (`E_CONSUMED`) on a multiplexed session; a failed call closes the connection.
-        pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) -> Flow { if !self.multiplex || credit == 0 { return Flow::default(); } ensure_buf(&mut self.buf); let res = finish_call(self.handle.emit_deferred(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, &mut self.head_buf, out, &mut |_| {}); trim_buf(&mut self.buf); res.unwrap_or(Flow { close: true, ..Flow::default() }) }
+        pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) -> Flow { if !self.multiplex || credit == 0 { return Flow::default(); } ensure_buf(&mut self.buf); let res = finish_call(self.handle.emit_deferred(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, out, &mut |_| {}); trim_buf(&mut self.buf); res.unwrap_or(Flow { close: true, ..Flow::default() }) }
         /// The WAKE_AT time passed: the session's `timer` (its answer is as `ingest`'s: parts, events, CLOSE).
-        pub fn timer(&mut self, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { ensure_buf(&mut self.buf); let res = finish_call(self.handle.timer_deferred(&mut self.buf), ("timer", self.handle.instance().as_ref()), Call::Timer, &mut self.wire, &mut self.head_buf, out, on); trim_buf(&mut self.buf); res }
+        pub fn timer(&mut self, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { ensure_buf(&mut self.buf); let res = finish_call(self.handle.timer_deferred(&mut self.buf), ("timer", self.handle.instance().as_ref()), Call::Timer, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
         /// Sends `pieces` (a set of E_HEAD, E_BODY, E_TRAILERS, E_END, in that order, one entry of `parts` each) on
         /// `stream` (0 with E_HEAD dials a new stream on a client session: [`Event::Opened`] names it). `arg` is
         /// E_BODY's MSG_* flags, else E_HEAD's SH_* flags.
-        pub fn emit(&mut self, stream: u64, pieces: u32, arg: u32, parts: &[&[u8]], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut views = [Bytes::EMPTY; 4]; for (view, part) in views.iter_mut().zip(parts) { *view = Bytes::new(part); } let views = views.get(..parts.len().min(4)).unwrap_or_default(); let head: &[u8] = if pieces & t::E_HEAD != 0 { parts.first().copied().unwrap_or_default() } else { &[] }; let body = if pieces & t::E_BODY != 0 { parts.get(usize::from(pieces & t::E_HEAD != 0)).map_or(0, |b| b.len()) } else { 0 }; self.wire.asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]); ensure_buf(&mut self.buf); let res = finish_call(self.handle.emit_deferred(&mut self.buf, stream, pieces, arg, 0, views), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: pieces, stream, head }, &mut self.wire, &mut self.head_buf, out, on); trim_buf(&mut self.buf); res }
+        pub fn emit(&mut self, stream: u64, pieces: u32, arg: u32, parts: &[&[u8]], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut views = [Bytes::EMPTY; 4]; for (view, part) in views.iter_mut().zip(parts) { *view = Bytes::new(part); } let views = views.get(..parts.len().min(4)).unwrap_or_default(); let head: &[u8] = if pieces & t::E_HEAD != 0 { parts.first().copied().unwrap_or_default() } else { &[] }; let body = if pieces & t::E_BODY != 0 { parts.get(usize::from(pieces & t::E_HEAD != 0)).map_or(0, |b| b.len()) } else { 0 }; self.wire.asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]); ensure_buf(&mut self.buf); let res = finish_call(self.handle.emit_deferred(&mut self.buf, stream, pieces, arg, 0, views), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: pieces, stream, head }, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
         /// Synchronous plain-H1 vectored write path: attempts `write_slices` directly from the borrowed `HostOut`
         /// `WirePart` slices when `out` is empty, copying only unwritten remainder bytes into wiped `out`.
-        pub fn emit_direct<W: FnOnce(&[std::io::IoSlice<'_>], bool) -> Result<usize, String>>(&mut self, stream: u64, pieces: u32, arg: u32, parts: &[&[u8]], out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut views = [Bytes::EMPTY; 4]; for (view, part) in views.iter_mut().zip(parts) { *view = Bytes::new(part); } let views = views.get(..parts.len().min(4)).unwrap_or_default(); let head: &[u8] = if pieces & t::E_HEAD != 0 { parts.first().copied().unwrap_or_default() } else { &[] }; let body = if pieces & t::E_BODY != 0 { parts.get(usize::from(pieces & t::E_HEAD != 0)).map_or(0, |b| b.len()) } else { 0 }; self.wire.asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]); ensure_buf(&mut self.buf); let res = self.handle.emit_deferred(&mut self.buf, stream, pieces, arg, 0, views).map_err(|e| format!("emit: {e:?}")).and_then(|ans| absorb_direct(("emit", self.handle.instance().as_ref()), ans, Call::Emit { piece: pieces, stream, head }, &mut self.wire, &mut self.head_buf, out, write_slices, on)); trim_buf(&mut self.buf); res }
+        pub fn emit_direct<W: FnOnce(&[std::io::IoSlice<'_>], bool) -> Result<usize, String>>(&mut self, stream: u64, pieces: u32, arg: u32, parts: &[&[u8]], out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut views = [Bytes::EMPTY; 4]; for (view, part) in views.iter_mut().zip(parts) { *view = Bytes::new(part); } let views = views.get(..parts.len().min(4)).unwrap_or_default(); let head: &[u8] = if pieces & t::E_HEAD != 0 { parts.first().copied().unwrap_or_default() } else { &[] }; let body = if pieces & t::E_BODY != 0 { parts.get(usize::from(pieces & t::E_HEAD != 0)).map_or(0, |b| b.len()) } else { 0 }; self.wire.asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]); ensure_buf(&mut self.buf); let res = self.handle.emit_deferred(&mut self.buf, stream, pieces, arg, 0, views).map_err(|e| format!("emit: {e:?}")).and_then(|ans| absorb_direct(("emit", self.handle.instance().as_ref()), ans, Call::Emit { piece: pieces, stream, head }, &mut self.wire, out, write_slices, on)); trim_buf(&mut self.buf); res }
     }
 }
 
@@ -485,64 +494,15 @@ impl_one! {
     fn decode_deferred_into<'o>((op, inst): (&str, &Instance), answer: DeferredAnswer<'o>, call: Call<'_>, wire: &mut Wire, batch: &mut TransportBatch<'o>) -> Result<(), String> { match answer { DeferredAnswer::Walked(ans) => { check_ok(op, ans.status)?; decode_batch_into(ans.records(), call, wire, batch).map_err(|bad| format!("the transport's answer is refused: {bad:?}")) } DeferredAnswer::Unwalked(unwalked) => decode_unwalked_batch_into(unwalked, call, wire, batch).map_err(|err| match err { DecodeUnwalkedErr::Envelope(r) => format!("{op}: {:?}", inst.charge(r)), DecodeUnwalkedErr::Transport(b) => format!("the transport's answer is refused: {b:?}"), }), } }
 }
 
-struct ClearHead<'a>(&'a mut Reply);
-
-impl Drop for ClearHead<'_> {
-    fn drop(&mut self) {
-        self.0.clear();
-        if self.0.capacity() > SESSION_BUF_KEEP {
-            *self.0 = Reply::new();
-        }
-    }
-}
-
-fn deliver_slab_head<'o>(
-    stream: u64,
-    end: bool,
-    slab: busbar_plugin_sdk::slab::ValidatedSlab<'o>,
-    head_buf: &mut Reply,
-    coalesce: bool,
-    batch: Option<&mut TransportBatch<'o>>,
-    on: &mut dyn FnMut(Event<'_>),
-) -> Result<(), String> {
-    let head_buf = ClearHead(head_buf);
-    head_buf.0.clear();
-    busbar_plugin_sdk::slab::encode_slab_head(slab, head_buf.0)
-        .map_err(|_| "slab head exceeded reply capacity".to_owned())?;
-    let head = Records::new(head_buf.0.as_bytes());
-    if coalesce && !end {
-        if let Some(batch) = batch {
-            if matches!(batch.peek(), Some(TransportOut::StreamBody { stream: s, flags: 0, .. }) if *s == stream)
-            {
-                if let Some(TransportOut::StreamBody { bytes, .. }) = batch.next() {
-                    let whole_end =
-                        matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream);
-                    if whole_end {
-                        let _ = batch.next();
-                    }
-                    on(Event::Whole {
-                        stream,
-                        end: whole_end,
-                        head,
-                        body: bytes,
-                    });
-                    return Ok(());
-                }
-            }
-        }
-    }
-    on(Event::Head { stream, end, head });
-    Ok(())
-}
-
 impl_one! {
+    fn deliver_slab_head<'o>(stream: u64, end: bool, slab: busbar_plugin_sdk::slab::ValidatedSlab<'o>, coalesce: bool, batch: Option<&mut TransportBatch<'o>>, on: &mut dyn FnMut(Event<'_>)) { if coalesce && !end { if let Some(batch) = batch { if matches!(batch.peek(), Some(TransportOut::StreamBody { stream: s, flags: 0, .. }) if *s == stream) { if let Some(TransportOut::StreamBody { bytes, .. }) = batch.next() { let whole_end = matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); if whole_end { let _ = batch.next(); } on(Event::SlabWhole { stream, end: whole_end, slab, body: bytes }); return; } } } } on(Event::SlabHead { stream, end, slab }); }
     /// Reads one deferred answer in a single pass via `decode_unwalked_batch`: the bytes to write go to `out`, the stream events to `on`.
-    fn absorb(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, head_buf: &mut Reply, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { absorb_inner(who, answer, call, wire, head_buf, out, false, on) }
-    fn absorb_inner(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, head_buf: &mut Reply, out: &mut Vec<u8>, coalesce: bool, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; let mut flow = Flow::default(); while let Some(item) = batch.next() { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, bytes, .. } => { if stream != 0 && !bytes.is_empty() { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); } TransportOut::WireEnd { stream, how, .. } => { flow.close |= how == t::END_SHUTDOWN; on(Event::Writable(stream)); } TransportOut::StreamFull(stream) => on(Event::Full(stream)), TransportOut::StreamWritable(stream) => on(Event::Writable(stream)), TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => { if coalesce && !end && matches!(batch.peek(), Some(TransportOut::StreamBody { stream: s, flags: 0, .. }) if *s == stream) { if let Some(TransportOut::StreamBody { bytes, .. }) = batch.next() { let whole_end = matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); if whole_end { let _ = batch.next(); } on(Event::Whole { stream, end: whole_end, head, body: bytes }); continue; } } on(Event::Head { stream, end, head }); } TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, head_buf, coalesce, Some(&mut batch), on)?, TransportOut::StreamBody { stream, flags, bytes } => { let next_end = flags == 0 && !bytes.is_empty() && matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); let _reset = ResetBodyEnd(NEXT_BODY_HAS_END.with(|c| c.replace(next_end))); on(Event::Body { stream, flags, bytes }); } TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, not_processed, .. } => on(Event::Reset(stream, not_processed)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } } Ok(flow) }
+    fn absorb(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { absorb_inner(who, answer, call, wire, out, false, on) }
+    fn absorb_inner(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, coalesce: bool, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; let mut flow = Flow::default(); while let Some(item) = batch.next() { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, bytes, .. } => { if stream != 0 && !bytes.is_empty() { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); } TransportOut::WireEnd { stream, how, .. } => { flow.close |= how == t::END_SHUTDOWN; on(Event::Writable(stream)); } TransportOut::StreamFull(stream) => on(Event::Full(stream)), TransportOut::StreamWritable(stream) => on(Event::Writable(stream)), TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => { if coalesce && !end && matches!(batch.peek(), Some(TransportOut::StreamBody { stream: s, flags: 0, .. }) if *s == stream) { if let Some(TransportOut::StreamBody { bytes, .. }) = batch.next() { let whole_end = matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); if whole_end { let _ = batch.next(); } on(Event::Whole { stream, end: whole_end, head, body: bytes }); continue; } } on(Event::Head { stream, end, head }); } TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, coalesce, Some(&mut batch), on), TransportOut::StreamBody { stream, flags, bytes } => { let next_end = flags == 0 && !bytes.is_empty() && matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); let _reset = ResetBodyEnd(NEXT_BODY_HAS_END.with(|c| c.replace(next_end))); on(Event::Body { stream, flags, bytes }); } TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, not_processed, .. } => on(Event::Reset(stream, not_processed)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } } Ok(flow) }
 }
 
 impl_one! {
-    fn absorb_direct<W: FnOnce(&[std::io::IoSlice<'_>], bool) -> Result<usize, String>>(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, head_buf: &mut Reply, out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; let (mut flow, mut parts, mut nparts, mut direct, mut all_payload, mut direct_len, mut direct_stream_at) = (Flow::default(), [&[][..]; 8], 0usize, out.is_empty(), true, 0usize, None::<usize>); for item in batch { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, payload, bytes } if !bytes.is_empty() => if direct && nparts < parts.len() { if stream != 0 { direct_stream_at.get_or_insert(direct_len); } parts[nparts] = bytes; nparts += 1; direct_len += bytes.len(); all_payload &= payload; } else { if direct { if let Some(at) = direct_stream_at { flow.stream_at.get_or_insert(out.len() + at); } for p in &parts[..nparts] { append_wiped(out, p); } nparts = 0; direct = false; }; if stream != 0 { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); }, TransportOut::WirePart { .. } => {} TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN, TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => on(Event::Head { stream, end, head }), TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, head_buf, false, None, on)?, TransportOut::StreamBody { stream, flags, bytes } => on(Event::Body { stream, flags, bytes }), TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, not_processed, .. } => on(Event::Reset(stream, not_processed)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } }; if direct && nparts > 0 { let mut iov = [std::io::IoSlice::new(&[]); 8]; for (dst, &src) in iov[..nparts].iter_mut().zip(&parts[..nparts]) { *dst = std::io::IoSlice::new(src); } let written = write_slices(&iov[..nparts], all_payload)?; if let Some(k) = direct_stream_at { if written > k { flow.wrote_stream = true; } else { flow.stream_at = Some(k - written); } } let mut skip = written; for &p in &parts[..nparts] { if skip >= p.len() { skip -= p.len(); } else { append_wiped(out, &p[skip..]); skip = 0; } } } Ok(flow) }
+    fn absorb_direct<W: FnOnce(&[std::io::IoSlice<'_>], bool) -> Result<usize, String>>(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; let (mut flow, mut parts, mut nparts, mut direct, mut all_payload, mut direct_len, mut direct_stream_at) = (Flow::default(), [&[][..]; 8], 0usize, out.is_empty(), true, 0usize, None::<usize>); for item in batch { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, payload, bytes } if !bytes.is_empty() => if direct && nparts < parts.len() { if stream != 0 { direct_stream_at.get_or_insert(direct_len); } parts[nparts] = bytes; nparts += 1; direct_len += bytes.len(); all_payload &= payload; } else { if direct { if let Some(at) = direct_stream_at { flow.stream_at.get_or_insert(out.len() + at); } for p in &parts[..nparts] { append_wiped(out, p); } nparts = 0; direct = false; }; if stream != 0 { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); }, TransportOut::WirePart { .. } => {} TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN, TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => on(Event::Head { stream, end, head }), TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, false, None, on), TransportOut::StreamBody { stream, flags, bytes } => on(Event::Body { stream, flags, bytes }), TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, not_processed, .. } => on(Event::Reset(stream, not_processed)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } }; if direct && nparts > 0 { let mut iov = [std::io::IoSlice::new(&[]); 8]; for (dst, &src) in iov[..nparts].iter_mut().zip(&parts[..nparts]) { *dst = std::io::IoSlice::new(src); } let written = write_slices(&iov[..nparts], all_payload)?; if let Some(k) = direct_stream_at { if written > k { flow.wrote_stream = true; } else { flow.stream_at = Some(k - written); } } let mut skip = written; for &p in &parts[..nparts] { if skip >= p.len() { skip -= p.len(); } else { append_wiped(out, &p[skip..]); skip = 0; } } } Ok(flow) }
 }
 
 /// A request head's method and target (H_METHOD, H_PATH), read from its records.

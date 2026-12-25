@@ -329,6 +329,13 @@ impl HttpReadState {
                 }
                 self.ended |= end;
             }
+            Event::SlabHead { end, slab, .. } => {
+                let status = u32::from(slab.header().status);
+                if !(200..300).contains(&status) {
+                    self.failed_msg = Some(format!("channel upstream answered status {status}"));
+                }
+                self.ended |= end;
+            }
             // The body of a refused stream is an error page, never messages.
             Event::Body { bytes, .. } if !bytes.is_empty() && self.failed_msg.is_none() => {
                 let res = match self.framing {

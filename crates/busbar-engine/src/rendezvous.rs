@@ -2246,6 +2246,27 @@ async fn dial_http_up(
                         ended = true;
                     }
                 }
+                Event::SlabHead { end, slab, .. } => {
+                    if slab.header().status != 0 {
+                        status_code = Some(slab.header().status);
+                    }
+                    for (n, v, _) in slab.pairs() {
+                        let next_bytes = resp_header_bytes
+                            .saturating_add(n.len())
+                            .saturating_add(v.len());
+                        if resp_headers.len() >= MAX_RESP_HEADERS
+                            || next_bytes > MAX_RESP_HEADER_BYTES
+                        {
+                            overflowed = true;
+                            break;
+                        }
+                        resp_header_bytes = next_bytes;
+                        resp_headers.push((n.to_owned(), v.to_vec()));
+                    }
+                    if end {
+                        ended = true;
+                    }
+                }
                 Event::Body { bytes, .. } => {
                     if resp_body.len().saturating_add(bytes.len()) > OUT_MAX {
                         overflowed = true;
