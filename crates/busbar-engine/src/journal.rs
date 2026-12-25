@@ -236,6 +236,8 @@ impl<const LE: bool> Framed<LE> {
         pub fn text(&mut self, value: &str) -> &mut Self { self.bytes(value.as_bytes()) }
         pub fn opt_text(&mut self, value: Option<&str>) -> &mut Self { match value { None => self.num(0), Some(value) => self.num(1).text(value) } }
         pub fn clear(&mut self) { self.0.clear(); }
+        pub fn len(&self) -> usize { self.0.len() }
+        pub fn patch(&mut self, at: usize, bytes: &[u8]) { self.0[at..at + bytes.len()].copy_from_slice(bytes); }
         pub fn as_slice(&self) -> &[u8] { &self.0 }
         pub fn extend(&mut self, raw: &[u8]) { self.0.extend_from_slice(raw); }
         pub fn finish(self) -> Vec<u8> { self.0 }
@@ -436,8 +438,8 @@ pub(crate) struct Row {
 type DecodedRow = (u64, u64, [u8; 32], [u8; 32], Vec<Frame>);
 
 impl_one! {
-    /// A run of entries encoded after a head: its own head, its rows, its segment spans and its Bootstrap originals.
-    struct Run { head: Head, rows: Vec<Row>, spans: Vec<(u64, u64)>, originals: Vec<Vec<u8>> }
+    /// A run of entries encoded after a head: its own head, its rows, its segment spans, verified trim metadata, and its Bootstrap originals.
+    struct Run { head: Head, rows: Vec<Row>, spans: Vec<(u64, u64)>, trims: Vec<(u64, u64, u64, [u8; 32])>, originals: Vec<Vec<u8>> }
     #[cfg(test)]
     fn encode_segment<B: AsRef<[u8]>>(node: u64, start_seq: u64, entries: &[(Class, u64, B)], prev: [u8; 32]) -> Option<([u8; 32], Vec<u8>)> { encode_segment_into(node, start_seq, entries, prev, Vec::new()) }
     /// Packs a commit group of `>= 2` entries into one v2 `BJRN` segment frame (1 body hash + 1 header hash + 1 store row).
@@ -456,12 +458,16 @@ struct Selected {
     originals: Vec<Vec<u8>>,
     // Sorted disjoint `(start_ordinal, end_ordinal)` ranges stored as v2 segment rows at `R<start>`.
     spans: Vec<(u64, u64)>,
+    // Sorted disjoint `(start_ordinal, end_ordinal, start_seq, row_hash)` verified trim metadata for O(log N) cuts without store re-reads.
+    trims: Vec<(u64, u64, u64, [u8; 32])>,
 }
 
 impl Selected {
     impl_one! {
         fn below(&self) -> u64 { self.base.as_ref().map_or(0, |(base, _)| base.head.count) }
         fn push_span(&mut self, start: u64, end: u64) { if end > start && self.spans.last().is_none_or(|&(_, prev_e)| start > prev_e) { self.spans.push((start, end)); } }
+        fn push_trim(&mut self, trim: (u64, u64, u64, [u8; 32])) { if self.trims.last().is_none_or(|&(_, prev_e, _, _)| trim.0 > prev_e) { self.trims.push(trim); } }
+        fn trim_at(&self, through: u64) -> Option<(u64, [u8; 32])> { let idx = self.trims.partition_point(|&(_, e, _, _)| e < through); self.trims.get(idx).filter(|&&(s, e, _, _)| s <= through && through <= e).map(|&(s, _, first_seq, hash)| (first_seq.saturating_add(through - s), hash)) }
     }
 }
 
@@ -471,6 +477,8 @@ pub struct Journal {
     store: Arc<CoreStore>,
     node: u64,
     namespace: [u8; 16],
+    head_key: [u8; 33],
+    owner_key: [u8; 33],
     selected: Mutex<Selected>,
     // Serializes commits; bool tracks whether audit heads tip must be reloaded before the next commit.
     driver: tokio::sync::Mutex<bool>,
@@ -478,7 +486,7 @@ pub struct Journal {
     scratch: Mutex<Vec<Vec<u8>>>,
 }
 
-impl_one! { fn store_error(error: StoreError) -> String { format!("the journal: the store answered {error:?}") } }
+impl_one! { fn store_error(error: StoreError) -> String { format!("the journal: the store answered {error:?}") } fn fixed_key(node: u64, tag: u8, ordinal: u64) -> [u8; 33] { let mut key = [0u8; 33]; key[..16].copy_from_slice(&NAMESPACE); key[16..24].copy_from_slice(&node.to_be_bytes()); key[24] = tag; key[25..33].copy_from_slice(&ordinal.to_be_bytes()); key } }
 
 impl Journal {
     /// Opens `node`'s journal in `store`, refusing rebased journals.
@@ -488,6 +496,8 @@ impl Journal {
         }
         let journal = Self {
             namespace: partition(&NAMESPACE, &[&node.to_be_bytes()]),
+            head_key: fixed_key(node, b'H', 0),
+            owner_key: fixed_key(node, b'O', 0),
             store,
             node,
             selected: Mutex::default(),
@@ -561,7 +571,7 @@ impl Journal {
 
     impl_one! {
         /// Reads and verifies all frames from 1 through the selected head (digests, links, sequence).
-        pub async fn frames(&self) -> Result<Vec<Frame>, String> { let head = lock(&self.selected).head; let mut frames: Vec<Frame> = Vec::new(); let mut loaded_spans: Vec<(u64, u64)> = Vec::new(); let (mut prev, mut sequence, mut ordinal) = ([0u8; 32], None::<u64>, 1u64); while ordinal <= head.count { let key = self.key(b'R', ordinal); let row = self .store .read_raw(&[(self.namespace, key.as_slice())]) .await .map_err(store_error)? .pop() .flatten() .ok_or_else(|| format!("the journal's frame {ordinal} is missing"))?; let (start_seq, end_seq, seg_prev, seg_hash, unpacked) = decode_row(row.as_slice(), self.node) .ok_or_else(|| format!("the journal's frame {ordinal} does not verify"))?; if seg_prev != prev || sequence.is_some_and(|last| last.checked_add(1) != Some(start_seq)) || end_seq > head.count { return Err(format!( "the journal's frame {ordinal} does not link to the one before it" )); }; if end_seq > start_seq { loaded_spans.push((ordinal, ordinal + (end_seq - start_seq))); } ordinal = ordinal.saturating_add(end_seq - start_seq + 1); (prev, sequence) = (seg_hash, Some(end_seq)); frames.extend(unpacked); }; if frames.last().map_or(Head::default(), |last| Head { count: head.count, sequence: last.node_seq, hash: prev, }) != head { return Err("the journal's frames do not end at its head".to_owned()); } lock(&self.selected).spans = loaded_spans; Ok(frames) }
+        pub async fn frames(&self) -> Result<Vec<Frame>, String> { let head = lock(&self.selected).head; let mut frames: Vec<Frame> = Vec::new(); let mut loaded_spans: Vec<(u64, u64)> = Vec::new(); let mut loaded_trims: Vec<(u64, u64, u64, [u8; 32])> = Vec::new(); let (mut prev, mut sequence, mut ordinal) = ([0u8; 32], None::<u64>, 1u64); while ordinal <= head.count { let key = self.key(b'R', ordinal); let row = self .store .read_raw(&[(self.namespace, key.as_slice())]) .await .map_err(store_error)? .pop() .flatten() .ok_or_else(|| format!("the journal's frame {ordinal} is missing"))?; let (start_seq, end_seq, seg_prev, seg_hash, unpacked) = decode_row(row.as_slice(), self.node) .ok_or_else(|| format!("the journal's frame {ordinal} does not verify"))?; if seg_prev != prev || sequence.is_some_and(|last| last.checked_add(1) != Some(start_seq)) || end_seq > head.count { return Err(format!( "the journal's frame {ordinal} does not link to the one before it" )); }; let span_end = ordinal + (end_seq - start_seq); if end_seq > start_seq { loaded_spans.push((ordinal, span_end)); } loaded_trims.push((ordinal, span_end, start_seq, seg_hash)); ordinal = span_end.saturating_add(1); (prev, sequence) = (seg_hash, Some(end_seq)); frames.extend(unpacked); }; if frames.last().map_or(Head::default(), |last| Head { count: head.count, sequence: last.node_seq, hash: prev, }) != head { return Err("the journal's frames do not end at its head".to_owned()); } let mut sel = lock(&self.selected); sel.spans = loaded_spans; sel.trims = loaded_trims; Ok(frames) }
     }
 
     // Each `APPEND_MAX` entries after `from` are one v2 segment row when `pack`; a lone entry, or a chunk holding a Bootstrap frame, is v1 rows.
@@ -570,15 +580,15 @@ impl Journal {
         fn take_scratch(&self) -> Vec<u8> { lock(&self.scratch).pop().unwrap_or_default() }
         fn give_scratch(&self, rows: &mut Vec<Row>) { let mut spares = lock(&self.scratch); for row in rows.drain(..) { if let Some(mut v) = row.value { if spares.len() < 4 && v.capacity() >= 1024 && v.capacity() <= 256 * 1024 { v.clear(); spares.push(v); } } } }
         fn encode_run<B: AsRef<[u8]>>(&self, from: Head, entries: &[(Class, u64, B)], pack: bool) -> Option<Run> {
-            let mut run = Run { head: from, rows: Vec::new(), spans: Vec::new(), originals: Vec::new() };
+            let mut run = Run { head: from, rows: Vec::new(), spans: Vec::new(), trims: Vec::new(), originals: Vec::new() };
             for chunk in entries.chunks(APPEND_MAX) {
                 let (start, first, more) = (run.head.count.checked_add(1)?, run.head.sequence.checked_add(1)?, u64::try_from(chunk.len()).ok()?.checked_sub(1)?);
-                if pack && more > 0 && !chunk.iter().any(|(c, _, _)| *c == Class::Bootstrap) { let (hash, bytes) = encode_segment_into(self.node, first, chunk, run.head.hash, self.take_scratch())?; run.head = Head { count: start.checked_add(more)?, sequence: first.checked_add(more)?, hash }; run.spans.push((start, run.head.count)); run.rows.push(self.row(b'R', start, Some(None), Some(bytes))); continue; }
-                for (class, wall, body) in chunk { let (count, sequence) = (run.head.count.checked_add(1)?, run.head.sequence.checked_add(1)?); let (hash, bytes) = Frame::encode_linked(*class, [self.node, sequence, *wall], body.as_ref(), run.head.hash)?; if *class == Class::Bootstrap { run.originals.push(bytes.clone()); } run.head = Head { count, sequence, hash }; run.rows.push(self.row(b'R', count, Some(None), Some(bytes))); }
+                if pack && more > 0 && !chunk.iter().any(|(c, _, _)| *c == Class::Bootstrap) { let (hash, bytes) = encode_segment_into(self.node, first, chunk, run.head.hash, self.take_scratch())?; run.head = Head { count: start.checked_add(more)?, sequence: first.checked_add(more)?, hash }; run.spans.push((start, run.head.count)); run.trims.push((start, run.head.count, first, hash)); run.rows.push(self.row(b'R', start, Some(None), Some(bytes))); continue; }
+                for (class, wall, body) in chunk { let (count, sequence) = (run.head.count.checked_add(1)?, run.head.sequence.checked_add(1)?); let (hash, bytes) = Frame::encode_linked(*class, [self.node, sequence, *wall], body.as_ref(), run.head.hash)?; if *class == Class::Bootstrap { run.originals.push(bytes.clone()); } run.head = Head { count, sequence, hash }; run.trims.push((count, count, sequence, hash)); run.rows.push(self.row(b'R', count, Some(None), Some(bytes))); }
             }
             Some(run)
         }
-        fn adopt(&self, run: Run, owner: Vec<u8>) { let mut selected = lock(&self.selected); (selected.head, selected.stored, selected.owner) = (run.head, Some(run.head.encode()), Some(owner)); selected.originals.extend(run.originals); for (start, end) in run.spans { selected.push_span(start, end); } if !self.ephemeral() && selected.spans.len() >= 2 * SPANS_MAX { let n = selected.spans.len() - SPANS_MAX; selected.spans.drain(..n); } }
+        fn adopt(&self, run: Run, owner: Vec<u8>) { let mut selected = lock(&self.selected); (selected.head, selected.stored, selected.owner) = (run.head, Some(run.head.encode()), Some(owner)); selected.originals.extend(run.originals); for (start, end) in run.spans { selected.push_span(start, end); } for trim in run.trims { selected.push_trim(trim); } if !self.ephemeral() && selected.spans.len() >= 2 * SPANS_MAX { let n = selected.spans.len() - SPANS_MAX; selected.spans.drain(..n); } if !self.ephemeral() && selected.trims.len() >= 2 * SPANS_MAX { let n = selected.trims.len() - SPANS_MAX; selected.trims.drain(..n); } }
         pub(crate) async fn append<B: AsRef<[u8]>>(&self, entries: &[(Class, u64, B)], extra: &[Row]) -> Result<usize, String> {
             if entries.is_empty() || entries.len() > COMMIT_MAX { return Err(format!("the journal: an append carries 1 to {COMMIT_MAX} frames")); }
             let owner = self.owner(); let (previous, stored, held) = { let selected = lock(&self.selected); (selected.head, selected.stored.clone(), selected.owner.clone()) }; if held.as_ref().is_some_and(|held| *held != owner) { return Err("the journal is owned by another writer".to_owned()); }
@@ -612,7 +622,7 @@ impl Journal {
     }
 
     impl_one! {
-        async fn commit_mode( &self, rows: &[Row], stored: Option<Vec<u8>>, owner: Option<Vec<u8>>, self_fenced: bool, ) -> Result<bool, String> { let mut conditions = vec![ (self.namespace, self.key(b'H', 0), stored.as_deref()), (self.namespace, self.key(b'O', 0), owner.as_deref()), ]; let mut writes = Vec::with_capacity(rows.len()); for row in rows { if let Some(expected) = &row.expected { conditions.push((row.namespace, row.key.clone(), expected.as_deref())); } writes.push((row.namespace, row.key.clone(), row.value.as_deref())); } let outcome = if self_fenced { self.store .commit_raw_self_fenced(&conditions, &writes) .await .map_err(store_error)? } else { self.store .commit_raw(&conditions, &writes) .await .map_err(store_error)? }; match outcome { Outcome::Applied => Ok(true), Outcome::Conflict => Ok(false), } }
+        async fn commit_mode( &self, rows: &[Row], stored: Option<Vec<u8>>, owner: Option<Vec<u8>>, self_fenced: bool, ) -> Result<bool, String> { let outcome = if self_fenced { let mut conditions = Vec::with_capacity(rows.len() + 2); conditions.push((self.namespace, self.head_key.as_slice(), stored.as_deref())); conditions.push((self.namespace, self.owner_key.as_slice(), owner.as_deref())); let mut writes = Vec::with_capacity(rows.len()); for row in rows { if let Some(expected) = &row.expected { conditions.push((row.namespace, row.key.as_slice(), expected.as_deref())); } writes.push((row.namespace, row.key.as_slice(), row.value.as_deref())); } self.store.commit_raw_self_fenced(&conditions, &writes).await.map_err(store_error)? } else { let mut conditions = vec![ (self.namespace, self.head_key.to_vec(), stored.as_deref()), (self.namespace, self.owner_key.to_vec(), owner.as_deref()), ]; let mut writes = Vec::with_capacity(rows.len()); for row in rows { if let Some(expected) = &row.expected { conditions.push((row.namespace, row.key.clone(), expected.as_deref())); } writes.push((row.namespace, row.key.clone(), row.value.as_deref())); } self.store.commit_raw(&conditions, &writes).await.map_err(store_error)? }; match outcome { Outcome::Applied => Ok(true), Outcome::Conflict => Ok(false), } }
     }
 
     pub(crate) async fn guarded(&self, rows: &[Row]) -> Result<bool, String> {
@@ -628,35 +638,42 @@ impl Journal {
 
     // Advances Ephemeral retention base to `through` (preserving Bootstrap originals) before deleting rows below it.
     pub(crate) async fn cut(&self, through: u64, tail: Tail) -> Result<bool, String> {
-        let (count, previous, deleted, originals) = {
+        let (count, previous, deleted, originals, cached_trim) = {
             let selected = lock(&self.selected);
             (
                 selected.head.count,
                 selected.base.clone(),
                 selected.deleted,
                 selected.originals.clone(),
+                selected.trim_at(through),
             )
         };
         let below = previous.as_ref().map_or(0, |(base, _)| base.head.count);
         if !self.ephemeral() || through <= below || through > count || deleted < below {
             return self.delete_below().await.map(|()| false);
         }
-        let frame = self
-            .frames_at(through, 1)
-            .await?
-            .pop()
-            .ok_or("the journal's cut position reads nothing")?;
+        let (node_seq, hash) = match cached_trim {
+            Some(hit) => hit,
+            None => {
+                let frame = self
+                    .frames_at(through, 1)
+                    .await?
+                    .pop()
+                    .ok_or("the journal's cut position reads nothing")?;
+                (frame.node_seq, frame.hash)
+            }
+        };
         let base = Base {
             head: Head {
                 count: through,
-                sequence: frame.node_seq,
-                hash: frame.hash,
+                sequence: node_seq,
+                hash,
             },
             tail,
             kept: originals
                 .into_iter()
                 .filter(|original| {
-                    Frame::decode(original).is_some_and(|f| f.node_seq <= frame.node_seq)
+                    Frame::decode(original).is_some_and(|f| f.node_seq <= node_seq)
                 })
                 .take(KEEP_MAX)
                 .collect(),
@@ -676,7 +693,7 @@ impl Journal {
     }
 
     impl_one! {
-        pub(crate) async fn delete_below(&self) -> Result<(), String> { loop { let (base, deleted, spans) = { let selected = lock(&self.selected); (selected.below(), selected.deleted, selected.spans.clone()) }; let drop_spans = spans.partition_point(|&(_, e)| e <= base).min(APPEND_MAX); if deleted >= base && drop_spans == 0 { return Ok(()); } let mut rows = Vec::new(); for &(s, _) in &spans[..drop_spans] { rows.push(self.row(b'R', s, None, None)); } let mut to = deleted; let budget = APPEND_MAX.saturating_sub(rows.len()); if deleted < base && budget > 0 { to = base.min(deleted.saturating_add(budget as u64)); for at in deleted + 1..=to { let idx = spans.partition_point(|&(_, e)| e < at); let in_span = spans.get(idx).is_some_and(|&(s, e)| s <= at && at <= e); if !in_span { rows.push(self.row(b'R', at, None, None)); } } }; if !rows.is_empty() && !self.guarded(&rows).await? { return Err("the journal moved under its cut".to_owned()); } let mut selected = lock(&self.selected); selected.deleted = selected.deleted.max(to); if drop_spans > 0 { let n = drop_spans.min(selected.spans.len()); selected.spans.drain(..n); } } }
+        pub(crate) async fn delete_below(&self) -> Result<(), String> { loop { let (base, deleted, spans) = { let selected = lock(&self.selected); (selected.below(), selected.deleted, selected.spans.clone()) }; let drop_spans = spans.partition_point(|&(_, e)| e <= base).min(APPEND_MAX); if deleted >= base && drop_spans == 0 { return Ok(()); } let mut rows = Vec::new(); for &(s, _) in &spans[..drop_spans] { rows.push(self.row(b'R', s, None, None)); } let mut to = deleted; let budget = APPEND_MAX.saturating_sub(rows.len()); if deleted < base && budget > 0 { to = base.min(deleted.saturating_add(budget as u64)); for at in deleted + 1..=to { let idx = spans.partition_point(|&(_, e)| e < at); let in_span = spans.get(idx).is_some_and(|&(s, e)| s <= at && at <= e); if !in_span { rows.push(self.row(b'R', at, None, None)); } } }; if !rows.is_empty() && !self.guarded(&rows).await? { return Err("the journal moved under its cut".to_owned()); } let mut selected = lock(&self.selected); selected.deleted = selected.deleted.max(to); if drop_spans > 0 { let n = drop_spans.min(selected.spans.len()); selected.spans.drain(..n); } let drop_trims = selected.trims.partition_point(|&(_, e, _, _)| e <= base); if drop_trims > 0 { selected.trims.drain(..drop_trims); } } }
     }
 }
 
