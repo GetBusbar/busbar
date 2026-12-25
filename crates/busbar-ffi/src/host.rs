@@ -2257,6 +2257,7 @@ mod call_tests {
         let mut lease = OutLease::clean(vec![0u8; 4 << 10], 64 << 20).expect("a lease");
         assert!(Out::new(lease.arm(), &HOST).append(b"abc"));
         let serial = lease.serial;
+        let window = lease.raw.cap();
         ACTIVE.with_borrow_mut(|stack| {
             let at = stack.index_of(serial).expect("the lease");
             let Some(Active {
@@ -2267,7 +2268,7 @@ mod call_tests {
                 panic!("an owned block");
             };
             // Raw writes inside the lent window that the entry never reports.
-            buf[3..].fill(0xEE);
+            buf[3..window].fill(0xEE);
         });
         let (buf, len) = lease.into_buf();
         assert_eq!((&buf[..3], len), (&b"abc"[..], 3));

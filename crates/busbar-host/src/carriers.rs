@@ -1062,6 +1062,34 @@ impl Inbox {
                     self.take_inner(Event::End(stream), now);
                 }
             }
+            Event::SlabWhole {
+                stream,
+                end,
+                slab,
+                body,
+            } => {
+                self.take_inner(
+                    Event::SlabHead {
+                        stream,
+                        end: false,
+                        slab,
+                    },
+                    now,
+                );
+                if !body.is_empty() {
+                    self.take_inner(
+                        Event::Body {
+                            stream,
+                            flags: 0,
+                            bytes: body,
+                        },
+                        now,
+                    );
+                }
+                if end {
+                    self.take_inner(Event::End(stream), now);
+                }
+            }
             Event::Trailers { .. }
             | Event::Opened(_)
             | Event::Upgrade(_)
@@ -1660,7 +1688,7 @@ struct ServeConnMeta<'a> {
 }
 
 impl_one! {
-    fn try_ready_read(tcp: &ConnStream, chunk: &mut [u8], streak: &mut u8, allow: bool) -> Option<ReadStep> { if !allow || *streak >= 4 { *streak = 0; return None; } match tcp { ConnStream::Plain(s) => match s.try_read(chunk) { Ok(n) => { *streak += 1; Some(ReadStep::Read(Ok(n))) } Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => { *streak = 0; None } Err(e) => Some(ReadStep::Read(Err(e))) }, ConnStream::Tls(_) => None } }
+    fn try_ready_read(tcp: &ConnStream, chunk: &mut [u8], streak: &mut u8, allow: bool) -> Option<ReadStep> { if !allow || *streak >= 4 { *streak = 0; return None; } match tcp { ConnStream::Plain(s) => match s.try_read(chunk) { Ok(n) => { *streak += 1; Some(ReadStep::Read(Ok(n))) } Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => { *streak = 0; None } Err(e) => Some(ReadStep::Read(Err(e))) }, _ => None } }
 }
 
 /// One connection's bytes: its session begins, then every read is ingested and every request it frames answered.

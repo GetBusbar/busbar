@@ -353,7 +353,7 @@
 # unit, budget, classifier and port no production code called are gone (busbar-kernel-breaker 1736 -> 748).
 # 16a Layer A perf + codeaudit fixes (H1-H6, core export P0/P1, confirmed M/L, direct ValidatedSlab head,
 # -O3 serve_node, compiler_fence secret copy, audit trim cache, OutLease 1 KiB quantum): rows re-taken on the
-# merged tree under the core-lines rule (RC3 60347 / 60500, zero budget row raises, total 159672).
+# merged tree under the core-lines rule (RC3 60375 / 60500, zero budget row raises, total 159700).
 busbar	1807
 busbar-admin	9455
 busbar-artifact-verifier	4727
@@ -363,10 +363,10 @@ busbar-crypto	3482
 busbar-crypto-backend	1796
 busbar-engine	33340
 busbar-ffi	5328
-busbar-host	9872
+busbar-host	9900
 busbar-kernel-breaker	776
 busbar-plugin-sdk	45136
 busbar-ports	2556
 busbar-seal	41
 plugin-loader	19109
-total	159672
+total	159700
