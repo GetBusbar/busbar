@@ -1061,7 +1061,7 @@ impl_one! {
             let (orig_len, chunk_final) = (chunk.len(), is_final && msgs.is_empty());
             let holdback = if chunk_final { 0 } else { overlap };
             let meta = crate::hooks::HookMeta::output(term, client.unit.provider.as_deref().unwrap_or(""), None);
-            let (path, resp_ct, tail) = { let c = client.cold_mut(); (c.request_path.as_deref().unwrap_or(""), c.response_content_type.as_deref().unwrap_or(""), c.output_gate_tail.as_slice()) };
+            let (path, resp_ct, tail) = client.cold.as_deref().map_or(("", "", &[][..]), |c| (c.request_path.as_deref().unwrap_or(""), c.response_content_type.as_deref().unwrap_or(""), c.output_gate_tail.as_slice()));
             match hooks.gate_output_window((&attached, client.unit.group.as_deref()), (wire_format, resp_ct, path), tail, &mut chunk, (holdback, chunk_final), meta).await {
                 Ok(changed) => {
                     if changed { rewritten = true; client.unit.body_bytes = client.unit.body_bytes.saturating_sub(orig_len as u64).saturating_add(chunk.len() as u64); }
@@ -1081,7 +1081,7 @@ impl_one! {
         for (idx, (flags, payload)) in msgs.iter_mut().enumerate() {
             let msg_fin = (*flags & t::MSG_FIN) != 0 || (is_final && idx + 1 == msg_count);
             let msg_kind = transport_msg_kind(*flags);
-            let (path, resp_ct, tail) = { let c = client.cold_mut(); (c.request_path.as_deref().unwrap_or(""), c.response_content_type.as_deref().unwrap_or(""), c.output_gate_tail.as_slice()) };
+            let (path, resp_ct, tail) = client.cold.as_deref().map_or(("", "", &[][..]), |c| (c.request_path.as_deref().unwrap_or(""), c.response_content_type.as_deref().unwrap_or(""), c.output_gate_tail.as_slice()));
             let msg_ct = if msg_kind == Some(busbar_plugin_sdk::hook::MESSAGE_BINARY) { "application/octet-stream" } else if !resp_ct.is_empty() { resp_ct } else { "application/json" };
             let meta = crate::hooks::HookMeta::output(term, client.unit.provider.as_deref().unwrap_or(""), msg_kind);
             match hooks.gate_output((&attached, client.unit.group.as_deref()), (wire_format, msg_ct, path), tail, payload, msg_fin, meta).await {
