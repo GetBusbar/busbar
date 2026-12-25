@@ -1851,7 +1851,12 @@ impl Exchange for Node {
     }
 }
 
-impl_one! { type FastAdmit<'s> = (&'s Serving, &'s Route, Principal, Option<Arc<crate::authn::KeyEntry>>); }
+impl_one! {
+    /// Concrete non-generic `-O3` entry into `carriers::serve::<Node>` so the hot data-plane
+    /// state machine monomorphizes in `busbar-engine` instead of `-Oz` `busbar`.
+    #[inline(never)] pub fn serve_node(listeners: Vec<busbar_host::carriers::Listener>, node: Arc<Node>) -> Result<busbar_host::carriers::Running, busbar_host::errors::Refusal> { busbar_host::carriers::serve(listeners, node) }
+    type FastAdmit<'s> = (&'s Serving, &'s Route, Principal, Option<Arc<crate::authn::KeyEntry>>);
+}
 
 impl Node {
     /// One request's answer, through the locked steps.
