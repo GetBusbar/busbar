@@ -571,6 +571,130 @@ mod admission_and_format {
             assert_eq!(records.find(0, 1, b"c", None).await.len(), 1);
         });
     }
+
+    struct BoundStore(AdmitStore);
+
+    impl Open for BoundStore {
+        async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            AdmitStore::open(h, config).await.map(Self)
+        }
+        fn check(h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            AdmitStore::check(h, config, ends)
+        }
+        fn describe(d: &mut Describe<'_>) {
+            AdmitStore::describe(d);
+            d.secret_path("/password");
+        }
+    }
+
+    impl Store for BoundStore {
+        async fn read(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+            self.0.read(h, req).await
+        }
+        async fn scan(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+            self.0.scan(h, req).await
+        }
+        async fn commit(&self, h: &'static Host, cand: ChainBytes) -> Result<Reply, Fail> {
+            self.0.commit(h, cand).await
+        }
+        async fn clock(&self, h: &'static Host, dataset: ChainBytes) -> Result<Reply, Fail> {
+            self.0.clock(h, dataset).await
+        }
+        fn info(&self, h: &Host, out: &mut Out<'_>) -> Result<(), Fail> {
+            self.0.info(h, out)
+        }
+    }
+
+    mod bound_fx {
+        use super::*;
+        busbar_plugin_sdk::plugin!(Store, BoundStore, name: "bound-fixture-store");
+    }
+
+    struct FakeFileSecret;
+
+    impl Open for FakeFileSecret {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#);
+        }
+    }
+
+    impl busbar_plugin_sdk::Secret for FakeFileSecret {
+        async fn resolve(&self, _h: &'static Host, _r: ChainBytes) -> Result<Reply, Fail> {
+            Err(Fail::failed_because(failed::F_UNAVAILABLE, "unused"))
+        }
+    }
+
+    mod file_sec_fx {
+        use super::*;
+        busbar_plugin_sdk::plugin!(Secret, FakeFileSecret, name: "file");
+    }
+
+    #[test]
+    fn store_declaring_bindings_opens_without_unloaded_dropin_secret_when_no_module_ref() {
+        let store_img = busbar_host::admit(
+            busbar_host::Linked {
+                alias: "bound-fixture-store",
+                plugin: &bound_fx::PLUGIN,
+            },
+            0,
+        )
+        .expect("admit bound store");
+        let state = Arc::new(Mutex::new(State::default()));
+        lock_of(&CASES).insert("dropin-secret-static".into(), state);
+        let yaml = "config_version: 1\n\
+            secrets:\n  file: { module: file }\n\
+            store:\n  module: bound-fixture-store\n  settings:\n    id: \"dropin-secret-static\"\n\
+            auth:\n  chain: [anonymous]\n";
+        let settled = busbar_config::load::read(yaml).expect("settles");
+        let images = [store_img];
+        assert!(
+            !crate::store::needs_secret_bootstrap(&images, &settled),
+            "store with no Key::Module ref must not require pre-store secret bootstrap"
+        );
+        let opening = busbar_host::needs::Opening::network_only(Arc::new(settled.outbound.clone()));
+        let opened = crate::store::open_with(&images, &settled, Some(&opening))
+            .expect("store must open before drop-in secret plugins load");
+        assert!(opened.is_some());
+    }
+
+    #[test]
+    fn store_referencing_module_secret_requests_bootstrap_until_secret_admitted() {
+        let store_img = busbar_host::admit(
+            busbar_host::Linked {
+                alias: "bound-fixture-store",
+                plugin: &bound_fx::PLUGIN,
+            },
+            0,
+        )
+        .expect("admit bound store");
+        let secret_img = busbar_host::admit(
+            busbar_host::Linked {
+                alias: "file",
+                plugin: &file_sec_fx::PLUGIN,
+            },
+            1,
+        )
+        .expect("admit secret");
+        let yaml = "config_version: 1\n\
+            secrets:\n  file: { module: file }\n\
+            store:\n  module: bound-fixture-store\n  settings:\n    id: \"mod-ref\"\n    password:\n      module: file\n      settings:\n        path: \"/tmp/pw\"\n\
+            auth:\n  chain: [anonymous]\n";
+        let settled = busbar_config::load::read(yaml).expect("settles");
+        assert!(
+            crate::store::needs_secret_bootstrap(std::slice::from_ref(&store_img), &settled),
+            "store referencing unadmitted secret module must request secret bootstrap"
+        );
+        assert!(
+            !crate::store::needs_secret_bootstrap(&[store_img, secret_img], &settled),
+            "bootstrap is not needed once the referenced secret module is admitted"
+        );
+    }
 }
 
 #[test]
