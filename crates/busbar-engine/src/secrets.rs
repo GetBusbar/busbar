@@ -436,6 +436,11 @@ impl SecretCustody {
         })
     }
 
+    crate::impl_one! {
+        /// Secret module names referenced via `Key::Module` at declared binding paths of `image` in `config_json`.
+        pub fn module_binding_names(image: &Image, config_json: &str) -> Vec<String> { let Ok(items) = image.describe() else { return Vec::new(); }; let Ok(mut doc) = yaml::from_str::<Value>(config_json) else { return Vec::new(); }; let mut names = Vec::new(); for rec in Records::new(&items).flatten() { if let Some(pointer) = rec.text().ok().filter(|_| matches!(rec.tag, g::D_SECRET_PATH | g::D_REF_PATH | g::D_TRUST_PATH)) { let _ = visit_pointer(&mut doc, &parse_pointer(pointer), &mut |node| { if let Some(Key::Module { module, .. }) = parse_inline_key(node) { names.push(module); } Ok(()) }); } } names }
+    }
+
     /// Resolves offline (`env`, `file`, inline `text`) secret/ref/trust bindings without opening secret plugins.
     pub fn bind_static(image: &Image, config_json: &str) -> Result<BoundConfig, Refusal> {
         bind_config_with(image, config_json, |key, _| Ok(Self::read_static(key)))
