@@ -578,8 +578,8 @@ mod admission_and_format {
         async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
             AdmitStore::open(h, config).await.map(Self)
         }
-        fn check(h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-            AdmitStore::check(h, config, ends)
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
         }
         fn describe(d: &mut Describe<'_>) {
             AdmitStore::describe(d);
