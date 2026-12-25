@@ -172,7 +172,7 @@ fn open_reach(p: &OpenPolicy<'_>, class: u32, ep: &Endpoint) -> Result<Reach, Ne
     let global = p.outbound.allow_private
         && matches!(
             class,
-            egress::DEFAULT | egress::PROVIDER | egress::OPEN_WEB | egress::OPERATOR_INFRASTRUCTURE
+            egress::DEFAULT | egress::PROVIDER | egress::OPERATOR_INFRASTRUCTURE
         );
     match class {
         egress::OPERATOR_INFRASTRUCTURE if p.frozen.contains(ep) => Ok(if c || global {

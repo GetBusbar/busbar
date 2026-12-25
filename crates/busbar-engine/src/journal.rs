@@ -237,6 +237,7 @@ impl<const LE: bool> Framed<LE> {
         pub fn opt_text(&mut self, value: Option<&str>) -> &mut Self { match value { None => self.num(0), Some(value) => self.num(1).text(value) } }
         pub fn clear(&mut self) { self.0.clear(); }
         pub fn len(&self) -> usize { self.0.len() }
+        pub fn is_empty(&self) -> bool { self.0.is_empty() }
         pub fn patch(&mut self, at: usize, bytes: &[u8]) { self.0[at..at + bytes.len()].copy_from_slice(bytes); }
         pub fn as_slice(&self) -> &[u8] { &self.0 }
         pub fn extend(&mut self, raw: &[u8]) { self.0.extend_from_slice(raw); }
@@ -588,7 +589,7 @@ impl Journal {
             }
             Some(run)
         }
-        fn adopt(&self, run: Run, owner: Vec<u8>) { let mut selected = lock(&self.selected); (selected.head, selected.stored, selected.owner) = (run.head, Some(run.head.encode()), Some(owner)); selected.originals.extend(run.originals); for (start, end) in run.spans { selected.push_span(start, end); } for trim in run.trims { selected.push_trim(trim); } if !self.ephemeral() && selected.spans.len() >= 2 * SPANS_MAX { let n = selected.spans.len() - SPANS_MAX; selected.spans.drain(..n); } if !self.ephemeral() && selected.trims.len() >= 2 * SPANS_MAX { let n = selected.trims.len() - SPANS_MAX; selected.trims.drain(..n); } }
+        fn adopt(&self, run: Run, owner: Vec<u8>) { let mut selected = lock(&self.selected); (selected.head, selected.stored, selected.owner) = (run.head, Some(run.head.encode()), Some(owner)); selected.originals.extend(run.originals); for (start, end) in run.spans { selected.push_span(start, end); } for trim in run.trims { selected.push_trim(trim); } if !self.ephemeral() && selected.spans.len() >= 2 * SPANS_MAX { let n = selected.spans.len() - SPANS_MAX; selected.spans.drain(..n); }; if !self.ephemeral() && selected.trims.len() >= 2 * SPANS_MAX { let n = selected.trims.len() - SPANS_MAX; selected.trims.drain(..n); } }
         pub(crate) async fn append<B: AsRef<[u8]>>(&self, entries: &[(Class, u64, B)], extra: &[Row]) -> Result<usize, String> {
             if entries.is_empty() || entries.len() > COMMIT_MAX { return Err(format!("the journal: an append carries 1 to {COMMIT_MAX} frames")); }
             let owner = self.owner(); let (previous, stored, held) = { let selected = lock(&self.selected); (selected.head, selected.stored.clone(), selected.owner.clone()) }; if held.as_ref().is_some_and(|held| *held != owner) { return Err("the journal is owned by another writer".to_owned()); }

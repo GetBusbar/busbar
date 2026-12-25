@@ -1676,7 +1676,9 @@ impl<'o> ValidatedSlab<'o> {
     pub fn facts(&self) -> impl ExactSizeIterator<Item = FactSlot> + 'o {
         let len = usize::from(self.header.n_facts) * size_of::<FactSlot>();
         self.bytes[self.facts_off..self.facts_off + len]
-            .chunks_exact(size_of::<FactSlot>())
+            .as_chunks::<{ size_of::<FactSlot>() }>()
+            .0
+            .iter()
             .map(|chunk| FactSlot::read_from_prefix(chunk).expect("validated").0)
     }
 
@@ -1685,7 +1687,9 @@ impl<'o> ValidatedSlab<'o> {
         let len = usize::from(self.header.n_usage) * size_of::<UsageSlot>();
         let text = self.text;
         self.bytes[self.usage_off..self.usage_off + len]
-            .chunks_exact(size_of::<UsageSlot>())
+            .as_chunks::<{ size_of::<UsageSlot>() }>()
+            .0
+            .iter()
             .map(move |chunk| {
                 let u = UsageSlot::read_from_prefix(chunk).expect("validated").0;
                 (
@@ -1699,7 +1703,9 @@ impl<'o> ValidatedSlab<'o> {
     pub fn parts(&self) -> impl ExactSizeIterator<Item = PartSlot> + 'o {
         let len = usize::from(self.header.n_parts) * size_of::<PartSlot>();
         self.bytes[self.parts_off..self.parts_off + len]
-            .chunks_exact(size_of::<PartSlot>())
+            .as_chunks::<{ size_of::<PartSlot>() }>()
+            .0
+            .iter()
             .map(|chunk| PartSlot::read_from_prefix(chunk).expect("validated").0)
     }
 
@@ -1708,7 +1714,9 @@ impl<'o> ValidatedSlab<'o> {
         let len = usize::from(self.header.n_pairs) * size_of::<PairSlot>();
         let (text, arena) = (self.text, self.arena);
         self.bytes[self.pairs_off..self.pairs_off + len]
-            .chunks_exact(size_of::<PairSlot>())
+            .as_chunks::<{ size_of::<PairSlot>() }>()
+            .0
+            .iter()
             .map(move |chunk| {
                 let p = PairSlot::read_from_prefix(chunk).expect("validated").0;
                 let name = if !p.name.is_empty() {
@@ -1994,7 +2002,10 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         return Err(RecErr::Size);
     }
 
-    for chunk in bytes[facts_off..usage_off].chunks_exact(size_of::<FactSlot>()) {
+    for chunk in bytes[facts_off..usage_off]
+        .as_chunks::<{ size_of::<FactSlot>() }>()
+        .0
+    {
         let f = FactSlot::read_from_prefix(chunk)
             .map_err(|_| RecErr::Size)?
             .0;
@@ -2016,7 +2027,10 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         }
     }
 
-    for chunk in bytes[usage_off..parts_off].chunks_exact(size_of::<UsageSlot>()) {
+    for chunk in bytes[usage_off..parts_off]
+        .as_chunks::<{ size_of::<UsageSlot>() }>()
+        .0
+    {
         let u = UsageSlot::read_from_prefix(chunk)
             .map_err(|_| RecErr::Size)?
             .0;
@@ -2028,7 +2042,10 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
 
     let mut any_secret_part = false;
     let mut part_mask = 0u16;
-    for chunk in bytes[parts_off..pairs_off].chunks_exact(size_of::<PartSlot>()) {
+    for chunk in bytes[parts_off..pairs_off]
+        .as_chunks::<{ size_of::<PartSlot>() }>()
+        .0
+    {
         let p = PartSlot::read_from_prefix(chunk)
             .map_err(|_| RecErr::Size)?
             .0;
@@ -2044,7 +2061,10 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
     }
 
     let mut pair_flags_seen = 0u8;
-    for chunk in bytes[pairs_off..lists_end].chunks_exact(size_of::<PairSlot>()) {
+    for chunk in bytes[pairs_off..lists_end]
+        .as_chunks::<{ size_of::<PairSlot>() }>()
+        .0
+    {
         let p = PairSlot::read_from_prefix(chunk)
             .map_err(|_| RecErr::Size)?
             .0;
