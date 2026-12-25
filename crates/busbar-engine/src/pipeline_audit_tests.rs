@@ -264,26 +264,19 @@ fn serve_admitted_fast_matches_slow_path_response_and_audit_line() {
         "fast and slow paths must emit byte-for-byte identical response frames"
     );
 
-    let fast_rows = fast_node
+    let (_, fast_rows) = fast_node
         .ledger()
-        .audit_from("", 0, 10)
-        .expect("fast audit");
-    let slow_rows = slow_node
+        .records_from_scanned("", 0, 10)
+        .expect("fast records");
+    let (_, slow_rows) = slow_node
         .ledger()
-        .audit_from("", 0, 10)
-        .expect("slow audit");
+        .records_from_scanned("", 0, 10)
+        .expect("slow records");
     assert_eq!(fast_rows.len(), 1);
     assert_eq!(slow_rows.len(), 1);
     let strip_volatile = |line: &str| -> String {
         let mut out = line.to_owned();
-        for key in [
-            "\"arrived_ms\":\"",
-            "\"linked_ms\":\"",
-            "\"total_us\":\"",
-            "\"wall\":\"",
-            "\"hash\":\"",
-            "\"node\":\"",
-        ] {
+        for key in ["\"unit\":\"", "\"hash\":\""] {
             if let Some(start) = out.find(key) {
                 let val_start = start + key.len();
                 if let Some(end) = out[val_start..].find('"') {
@@ -291,11 +284,20 @@ fn serve_admitted_fast_matches_slow_path_response_and_audit_line() {
                 }
             }
         }
+        for key in ["\"arrived_at_ms\":", "\"total_us\":"] {
+            if let Some(start) = out.find(key) {
+                let val_start = start + key.len();
+                let end = out[val_start..]
+                    .find([',', '}'])
+                    .unwrap_or(out.len() - val_start);
+                out.replace_range(val_start..val_start + end, "0");
+            }
+        }
         out
     };
     assert_eq!(
         strip_volatile(&fast_rows[0].2),
         strip_volatile(&slow_rows[0].2),
-        "fast and slow paths must emit identical audit lines"
+        "fast and slow paths must emit identical audit records"
     );
 }
