@@ -218,21 +218,15 @@ async fn a_renewal_outlives_the_request_that_started_it() {
         Some(Secret("Bearer stale".into())),
     ));
     let mut missed = Vec::new();
-    for _ in 0..2 {
-        // The read blocks until the pipe is opened to write; the request does not wait for it.
-        let gone = tokio::time::timeout(Duration::from_millis(50), lease.resolve_async("m")).await;
-        assert!(gone.is_err(), "the source hangs");
-        let writer = pipe.clone();
-        tokio::task::spawn_blocking(move || {
-            drop(std::fs::OpenOptions::new().write(true).open(writer));
-        })
-        .await
-        .expect("the source answers: empty");
-        for _ in 0..200 {
-            if lease.refresh.try_lock().is_ok() && crate::lock_of(&lease.state).2 > 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+    for attempt in 0..2 {
+        // Non-regular files (such as a FIFO) must not block renewal; each failed renewal counts as a miss.
+        let resolved =
+            tokio::time::timeout(Duration::from_millis(200), lease.resolve_async("m")).await;
+        let out = resolved.expect("FIFO must not hang renewal");
+        if attempt == 0 {
+            assert!(matches!(out, Lease::Value(_)), "first miss keeps stale");
+        } else {
+            assert!(matches!(out, Lease::Revoked), "second miss revokes");
         }
         missed.push(crate::lock_of(&lease.state).2);
     }

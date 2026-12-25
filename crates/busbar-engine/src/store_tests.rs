@@ -701,6 +701,31 @@ fn an_aged_parked_claim_is_kept_while_slots_are_free() {
 }
 
 #[test]
+fn persisted_hold_tombstones_hydrate_across_restart() {
+    use super::{Op, Outcome, Scope};
+    let (store, _held) = crate::journal::fixture::store("holds-hydrate");
+    let scope = Scope::host_private("busbar.holds.v1").expect("holds scope");
+    let key = b"scim\0user-42";
+    crate::journal::fixture::run(async {
+        let outcome = store
+            .commit(&[Op::Put {
+                scope: &scope,
+                schema: "busbar.holds.v1",
+                key,
+                value: b"1",
+            }])
+            .await
+            .expect("commit hold");
+        assert_eq!(outcome, Outcome::Applied);
+    });
+    let hydrated = crate::directory::hydrate_holds(&store).expect("hydrate holds");
+    let set = crate::directory::HoldSet::default();
+    set.replace(hydrated);
+    assert!(set.holds("scim", "user-42"));
+    assert!(!set.holds("scim", "user-99"));
+}
+
+#[test]
 fn resumed_claim_with_different_effect_returns_already_claimed() {
     use super::{host_get, Op, Scope, StoreError};
     let (store, held) = crate::journal::fixture::store("resumed-claim-diff-effect");

@@ -164,6 +164,45 @@ fn a_stream_closes_once_its_credential_no_longer_stands() {
     assert!(out.0.contains(r#""reason":"unauthorized""#), "{}", out.0);
 }
 
+#[test]
+fn serve_flushes_head_immediately_before_waiting_for_events() {
+    use busbar_plugin_sdk::transport as t;
+    let rt = busbar_host::rt::current_thread().expect("rt");
+    let node = Node::default();
+    node.stop();
+    #[derive(Default)]
+    struct TraceCap {
+        events: Vec<&'static str>,
+    }
+    impl Respond for TraceCap {
+        fn emit(&mut self, flags: u32, _: u32, _: &[&[u8]]) -> Result<(), String> {
+            if flags & t::E_HEAD != 0 {
+                self.events.push("head");
+            }
+            if flags & t::E_BODY != 0 {
+                self.events.push("body");
+            }
+            Ok(())
+        }
+        async fn flush(&mut self) -> Result<(), String> {
+            self.events.push("flush");
+            Ok(())
+        }
+        fn cut(&mut self) {}
+    }
+    let mut cap = TraceCap::default();
+    rt.block_on(async {
+        let opened = crate::streams::open(&node, "/audit/stream", "", None).await;
+        let feed = opened.and_then(|a| a.stream).expect("a feed");
+        crate::streams::serve(&node, *feed, "r_head", &|| Ok(()), &mut cap).await;
+    });
+    assert!(
+        cap.events.len() >= 2 && cap.events[0] == "head" && cap.events[1] == "flush",
+        "expected immediate flush after E_HEAD, got {:?}",
+        cap.events
+    );
+}
+
 /// `v` as the JSON Schema subset the checker reads: no `x-` marks, no `format`, references into `$defs`.
 fn schema_text(v: &Value) -> String {
     if let Some(object) = v.as_object() {

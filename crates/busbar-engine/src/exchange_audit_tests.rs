@@ -249,3 +249,78 @@ fn an_upstream_key_that_is_missing_is_challenged_for() {
         b"ApiKey header=\"x-upstream-key\""
     );
 }
+
+#[test]
+fn empty_run_usage_classes_does_not_burn_run_claim() {
+    let book = crate::pipeline::WorkBook::default();
+    let run_ref = book
+        .open(Some("alice"), Some("k_orig"), Some("g_orig"), "t1")
+        .expect("open");
+    let unit = Unit {
+        key: Some("k_poll".into()),
+        group: Some("g_poll".into()),
+        money: true,
+        ..Unit::default()
+    };
+    assert!(apply_run_usage_classes(&book, Some("alice"), &run_ref, Vec::new(), &unit).is_none());
+    let classes = vec![(Cow::Borrowed("input"), 1_000)];
+    let (ru, rc) = apply_run_usage_classes(&book, Some("alice"), &run_ref, classes.clone(), &unit)
+        .expect("empty classes must not consume the run claim");
+    assert_eq!(ru.key.as_deref(), Some("k_orig"));
+    assert_eq!(rc, classes);
+}
+
+#[test]
+fn head_of_strips_conflicting_authorization_when_member_credential_attached() {
+    let member = Member {
+        scheme: "https".into(),
+        authority: "upstream.test".into(),
+        credential: Some(crate::snapshot::Secret("Bearer member-secret".into())),
+        ..Member::default()
+    };
+    let ex = UpEx {
+        method: Some("POST".into()),
+        path: Some("/v1/call".into()),
+        headers: vec![("authorization".into(), b"Bearer stale-plane".to_vec())],
+        ..UpEx::default()
+    };
+    let head = head_of(
+        std::iter::empty::<(&str, &[u8])>,
+        &[],
+        &member,
+        &ex,
+        &[],
+        &[],
+    )
+    .expect("head fits");
+    let auths: Vec<&[u8]> = Records::new(head.as_bytes())
+        .flatten()
+        .filter_map(|rec| rec.pair().ok())
+        .filter(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(
+        auths,
+        vec![b"Bearer member-secret".as_slice()],
+        "member credential must replace any plane authorization header"
+    );
+}
+
+#[test]
+fn combined_output_gate_body_and_msgs_enforce_shared_limit() {
+    let state = idle();
+    let mut client = client(&state);
+    client.output_gate_buf = Some(Vec::new());
+    let body_chunk = vec![b'a'; 10 << 20];
+    client.take(PlaneOut::Body(&body_chunk));
+    assert!(client.error.is_none(), "10 MiB body fits");
+    let msg_chunk = vec![b'b'; 7 << 20];
+    client.take(PlaneOut::Msg {
+        flags: t::MSG_TEXT,
+        bytes: &msg_chunk,
+    });
+    assert!(
+        client.error.is_some(),
+        "combined 17 MiB body + msgs must fail closed"
+    );
+}

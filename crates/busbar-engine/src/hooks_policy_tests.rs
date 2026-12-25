@@ -353,9 +353,22 @@ fn a_restriction_keeps_the_candidates_that_carry_its_tag_never_one_named_like_it
         ranked(hooks, (&["g"], None), tags).expect("ranked")
     };
     assert_eq!(of(&strict, &[&["eu"], &["eu", "gold"], &[]]), [1]);
-    assert!(of(&strict, &[&["eu"], &[]]).is_empty());
+    assert_eq!(
+        ranked(&strict, (&["g"], None), &[&["eu"], &[]])
+            .expect_err("empty restrict refuses")
+            .status,
+        503
+    );
     let loose = hooks("phase: [request], on_empty: weighted");
     assert_eq!(of(&loose, &[&["eu"], &[]]), [0, 1]);
+}
+
+#[test]
+fn empty_restrict_gate_refuses_with_503_instead_of_returning_empty_list() {
+    let strict = opened(&gate("g", "restrict", "phase: [request]")).expect("opens");
+    let err = ranked(&strict, (&["g"], None), &[&["eu"], &[]])
+        .expect_err("empty restrict without keep_on_empty must refuse");
+    assert_eq!((err.status, err.hook.as_deref()), (503, Some("g")));
 }
 
 #[test]

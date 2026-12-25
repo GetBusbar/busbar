@@ -302,100 +302,227 @@ fn a_manifest_version_with_an_empty_identifier_is_refused() {
     }
 }
 
-/// On a FIPS backend with default posture (`plugins.trust.fips_strict: false`), a first-party
-/// release without a FIPS gate claim is ADMITTED by default (non-FIPS/unverified plugins load with
-/// loud callouts rather than hard refusal).
+/// FIPS admission of busbar's own release when its seal attests no FIPS gate: a FIPS backend loads it
+/// under `fips_strict: false` and refuses it `crypto_unattested` under `fips_strict: true`.
+/// busbar-engine-fips's guard requires this test by name.
 #[test]
 fn on_a_fips_backend_an_unattested_first_party_seal_loads_by_default() {
-    use crate::release_trust::{
-        wire, KeysDoc, ReleaseKey, Role, Target, TargetsDoc, PLUGINS_ROLE, PLUGIN_TARGET,
+    let (manifest, policy) = sealed_release(None, false);
+    let open = TrustPolicy {
+        fips_strict: false,
+        ..policy
     };
+    let strict = TrustPolicy {
+        fips_strict: true,
+        ..open.clone()
+    };
+    let first_party = Ok(Verdict::Trusted {
+        publisher: FIRST_PARTY_PUBLISHER.into(),
+        first_party: true,
+    });
 
-    const LIB: &[u8] = b"\x7fELF the plugin library";
-    const NOW: u64 = 1_767_225_600;
-    const EXPIRES: u64 = 4_102_444_800;
+    let fips = FipsBackend::link();
+    assert_eq!(evaluate(SEALED_LIB, &manifest, &open), first_party);
+    let refused =
+        evaluate(SEALED_LIB, &manifest, &strict).expect_err("strict FIPS refuses the seal");
+    assert_eq!(
+        refused.kind,
+        RejectKind::CryptoUnattested,
+        "{}",
+        refused.reason
+    );
 
-    let root = SigningKey::from_bytes(&[1u8; 32]);
-    let signer = SigningKey::from_bytes(&[2u8; 32]);
-    let root_pub = ReleaseKey::Ed25519(root.verifying_key());
-    let signer_pub = ReleaseKey::Ed25519(signer.verifying_key());
-    let root_id = wire::key_id(&root_pub);
-    let signer_id = wire::key_id(&signer_pub);
+    // The refusal is the FIPS backend's: without one the same strict policy loads the same seal.
+    drop(fips);
+    assert_eq!(evaluate(SEALED_LIB, &manifest, &strict), first_party);
+}
 
-    let mut manifest = Manifest {
+const SEALED_LIB: &[u8] = b"\x7fELF the plugin library";
+
+fn first_party_manifest() -> Manifest {
+    Manifest {
         name: "busbar-store-alpha".into(),
         alias: "alpha".into(),
         kind: "store".into(),
         version: "1.6.0".into(),
         publisher: FIRST_PARTY_PUBLISHER.into(),
         abi_version: 1,
-        sha256: sha256_hex(LIB),
+        sha256: sha256_hex(SEALED_LIB),
         ..Manifest::default()
-    };
-    let manifest_bytes = canonical_manifest_bytes(&manifest);
-    let manifest_sha = sha256_hex(&manifest_bytes);
+    }
+}
 
-    let keys_doc = KeysDoc {
+/// A P-256 release key: first-party plugins are signed with P-256.
+struct P256Signer(busbar_crypto::ecdsa_p256::KeyPair);
+
+impl P256Signer {
+    fn new() -> Self {
+        let pkcs8 = busbar_crypto::ecdsa_p256::generate_pkcs8().expect("a P-256 test key");
+        Self(busbar_crypto::ecdsa_p256::from_pkcs8(&pkcs8).expect("the key just generated"))
+    }
+
+    fn release_key(&self) -> ReleaseKey {
+        ReleaseKey::P256(self.0.public_key())
+    }
+
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        self.0.sign_asn1(message).expect("a P-256 test signature")
+    }
+}
+
+/// A P-256 release chain (root, keys document, release manifest) carrying the gate claim and digest
+/// revocation asked for. Returns the sealed manifest and the policy that trusts its root.
+fn sealed_release(
+    attest: Option<crate::release_trust::Attest>,
+    revoked: bool,
+) -> (Manifest, TrustPolicy) {
+    use crate::release_trust::{
+        wire, KeysDoc, Role, Target, TargetsDoc, PLUGINS_ROLE, PLUGIN_TARGET,
+    };
+    let root = P256Signer::new();
+    let signer = P256Signer::new();
+    let root_key = root.release_key();
+    let signing_key = signer.release_key();
+    let signer_id = wire::key_id(&signing_key);
+    let expires = wire::parse_time("2100-01-01T00:00:00Z").expect("test expiry is valid");
+    let mut manifest = first_party_manifest();
+    let canonical = canonical_manifest_bytes(&manifest);
+    let mut keys = KeysDoc {
         version: 1,
-        expires: EXPIRES,
-        keys: BTreeMap::from([(signer_id.clone(), signer_pub)]),
-        roles: BTreeMap::from([(
-            PLUGINS_ROLE.to_owned(),
+        expires,
+        keys: [(signer_id.clone(), signing_key)].into_iter().collect(),
+        roles: [(
+            PLUGINS_ROLE.into(),
             Role {
                 keyids: vec![signer_id.clone()],
                 threshold: 1,
             },
-        )]),
+        )]
+        .into_iter()
+        .collect(),
         ..KeysDoc::default()
     };
-    let keys_val = wire::keys_signed(&keys_doc);
-    let keys_sig = root
-        .sign(&wire::canonical(&keys_val).unwrap())
-        .to_bytes()
-        .to_vec();
-    let keys_env = wire::write_envelope(&keys_val, &[(root_id, keys_sig)]).unwrap();
-
-    let targets_doc = TargetsDoc {
-        role: PLUGINS_ROLE.to_owned(),
+    if revoked {
+        keys.revoked_digests
+            .insert(sha256_hex(&canonical), "pulled for a defect".into());
+    }
+    let targets = TargetsDoc {
+        role: PLUGINS_ROLE.into(),
         version: 1,
-        expires: EXPIRES,
+        expires,
         targets: vec![Target {
             name: manifest.name.clone(),
             version: manifest.version.clone(),
-            target: PLUGIN_TARGET.to_owned(),
-            sha256: manifest_sha,
-            length: manifest_bytes.len() as u64,
-            attest: None,
+            target: PLUGIN_TARGET.into(),
+            sha256: sha256_hex(&canonical),
+            length: canonical.len() as u64,
+            attest,
         }],
     };
-    let targets_val = wire::targets_signed(&targets_doc);
-    let targets_sig = signer
-        .sign(&wire::canonical(&targets_val).unwrap())
-        .to_bytes()
-        .to_vec();
-    let targets_env = wire::write_envelope(&targets_val, &[(signer_id, targets_sig)]).unwrap();
-
-    manifest.signature = wire::write_seal(&keys_env, &targets_env).unwrap();
-
+    let keys_payload = wire::keys_signed(&keys);
+    let keys_bytes = wire::canonical(&keys_payload).expect("test keys canonicalize");
+    let keys_envelope = wire::write_envelope(
+        &keys_payload,
+        &[(wire::key_id(&root_key), root.sign(&keys_bytes))],
+    )
+    .expect("test root envelope encodes");
+    let targets_payload = wire::targets_signed(&targets);
+    let targets_bytes = wire::canonical(&targets_payload).expect("test targets canonicalize");
+    let targets_envelope = wire::write_envelope(
+        &targets_payload,
+        &[(signer_id, signer.sign(&targets_bytes))],
+    )
+    .expect("test signer envelope encodes");
+    manifest.signature =
+        wire::write_seal(&keys_envelope, &targets_envelope).expect("test seal encodes");
     let policy = TrustPolicy {
-        first_party_keys: vec![FirstPartyKey::unnamed(root.verifying_key())],
-        release_clock: Some(NOW),
-        allow_untrusted: true,
+        first_party_keys: vec![FirstPartyKey {
+            id: "busbar-plugins-root".into(),
+            key: root.release_key(),
+        }],
         ..TrustPolicy::default()
     };
-    let expected = Verdict::Trusted {
+    (manifest, policy)
+}
+
+fn attest(backend: &str, gates: &[&str]) -> crate::release_trust::Attest {
+    crate::release_trust::Attest {
+        backend: backend.into(),
+        gates: gates
+            .iter()
+            .map(|g| {
+                (
+                    g.to_string(),
+                    "0123456789abcdef0123456789abcdef01234567".to_string(),
+                )
+            })
+            .collect(),
+    }
+}
+
+fn on_fips(manifest: &Manifest, policy: &TrustPolicy) -> Result<Verdict, Rejected> {
+    let _fips = FipsBackend::link();
+    evaluate(SEALED_LIB, manifest, policy)
+}
+
+fn trusted_first_party() -> Verdict {
+    Verdict::Trusted {
         publisher: FIRST_PARTY_PUBLISHER.into(),
         first_party: true,
-    };
+    }
+}
 
-    let judged = {
-        let _fips = FipsBackend::link();
-        evaluate(LIB, &manifest, &policy)
-    };
-    assert_eq!(
-        judged,
-        Ok(expected.clone()),
-        "default FIPS posture admits unattested first-party plugins with callouts"
+fn strictly(policy: &TrustPolicy) -> TrustPolicy {
+    TrustPolicy {
+        fips_strict: true,
+        ..policy.clone()
+    }
+}
+
+#[test]
+fn on_a_fips_backend_a_release_attesting_both_gates_for_it_loads_as_first_party() {
+    let (m, policy) = sealed_release(
+        Some(attest("fips", &["crypto-graph", "fips-verify"])),
+        false,
     );
-    assert_eq!(evaluate(LIB, &manifest, &policy), Ok(expected));
+    assert_eq!(on_fips(&m, &policy), Ok(trusted_first_party()));
+    assert_eq!(on_fips(&m, &strictly(&policy)), Ok(trusted_first_party()));
+    assert_eq!(evaluate(SEALED_LIB, &m, &policy), Ok(trusted_first_party()));
+}
+
+#[test]
+fn on_a_fips_backend_a_release_missing_a_gate_or_attesting_another_backend_loads_by_default() {
+    for claim in [
+        attest("fips", &["crypto-graph"]),
+        attest("fips", &["fips-verify", "extra-gate"]),
+        attest("software", &["crypto-graph", "fips-verify"]),
+    ] {
+        let (m, policy) = sealed_release(Some(claim.clone()), false);
+        let open = TrustPolicy {
+            allow_untrusted: true,
+            ..policy
+        };
+        assert_eq!(
+            on_fips(&m, &open),
+            Ok(trusted_first_party()),
+            "{claim:?}: fips_strict=false admits unattested releases with callouts"
+        );
+        assert_eq!(evaluate(SEALED_LIB, &m, &open), Ok(trusted_first_party()));
+        let refused = on_fips(&m, &strictly(&open)).expect_err("fips_strict=true refuses it");
+        assert_eq!(refused.kind, RejectKind::CryptoUnattested, "{claim:?}");
+    }
+}
+
+#[test]
+fn a_revoked_attested_release_keeps_its_revoked_refusal_on_a_fips_backend() {
+    let (m, policy) = sealed_release(Some(attest("fips", &["crypto-graph", "fips-verify"])), true);
+    for policy in [strictly(&policy), policy] {
+        let refused = on_fips(&m, &policy).expect_err("refused");
+        assert_eq!(refused.kind, RejectKind::Revoked, "{}", refused.reason);
+        assert!(
+            refused.reason.contains("(digest-revoked)"),
+            "the reason names the audit code: {}",
+            refused.reason
+        );
+    }
 }

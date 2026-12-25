@@ -41,6 +41,18 @@ fn only_https_loopback_http_and_reverse_domain_schemes_are_safe_redirects() {
 }
 
 #[test]
+fn localhost_loopback_redirect_uris_are_allowed_for_local_clients() {
+    for safe in [
+        "http://localhost/callback",
+        "http://localhost:53682/callback",
+        "http://LOCALHOST:8080/cb",
+    ] {
+        assert!(policy::safe_redirect(safe), "{safe}");
+    }
+    assert!(!policy::safe_redirect("http://localhost.evil.example/cb"));
+}
+
+#[test]
 fn a_name_drawn_like_this_deployments_is_an_impersonation() {
     for name in [
         "busbar",

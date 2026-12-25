@@ -109,6 +109,7 @@ fn caller_connections_refuse_a_missing_setting_by_name() {
             None,
             Vec::new(),
             std::collections::BTreeSet::new(),
+            None,
         )
         .expect_err("refused")
     };

@@ -1104,3 +1104,235 @@ fn committed_requests_keep_metadata_when_taken_batch_is_returned() {
     assert!(crate::journal::fixture::run(ledger.flush()));
     assert_committed_requests(&ledger, 2);
 }
+
+fn bind_test_notary(ledger: &Ledger) {
+    let deployment = super::super::keyset::ephemeral().expect("deployment key");
+    let notary = DelegatedSigner::generate().expect("notary key");
+    approve_signer(&deployment).expect("approve deployment");
+    approve_signer(&notary).expect("approve notary");
+    let cert = {
+        let mut state = ledger.state();
+        let (cert, line) = state
+            .chain
+            .link_cert(&deployment, &notary, ledger.node, 1_000)
+            .expect("cert");
+        state.chain.push(line);
+        cert
+    };
+    let keys = Notary {
+        deployment,
+        notary,
+        cert,
+        every_ms: 100,
+        host: "test-host".to_owned(),
+        registry: None,
+    };
+    assert!(ledger.notary.set(keys).is_ok());
+}
+
+#[test]
+fn durable_chain_retains_spans_past_lines_max_and_anchors_early_range() {
+    let (ledger, _held) = kept("p0-3-durable-spans");
+    bind_test_notary(&ledger);
+    for _ in 0..(LINES_MAX + 10) {
+        link(&ledger);
+        ledger.stamp();
+    }
+    assert!(
+        ledger.state().chain.spans.len() >= LINES_MAX + 10,
+        "durable chain must not evict spans at LINES_MAX"
+    );
+    let page = crate::journal::fixture::run(ledger.audit_range("from=1&to=2")).expect("range");
+    assert!(page.contains(r#""complete":true"#), "{page}");
+    assert!(page.contains(r#""incomplete":false"#), "{page}");
+    assert!(!page.contains(r#""anchor":null"#), "{page}");
+}
+
+#[test]
+fn audit_range_fetches_cover_from_durable_journal_and_rejects_unanchored_future_stamp() {
+    let (ledger, _held) = kept("p0-3-cover-journal");
+    bind_test_notary(&ledger);
+    // Lines 2..=5 stamped in one page (line 1 is the cert).
+    for _ in 0..4 {
+        link(&ledger);
+    }
+    ledger.stamp();
+    // Push enough lines to evict lines 1..=5 from the RAM ring.
+    for _ in 0..(RING + 5) {
+        link(&ledger);
+    }
+    ledger.stamp();
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    let page = crate::journal::fixture::run(ledger.audit_range("from=1&to=2")).expect("range");
+    assert!(
+        !page.contains(r#""cover":[]"#),
+        "missing cover lines 3..=5 must be fetched from durable journal: {page}"
+    );
+    assert!(page.contains(r#""complete":true"#), "{page}");
+    assert!(!page.contains(r#""anchor":null"#), "{page}");
+
+    // If a future stamp starts past `last` without retrievable cover continuity, it must not anchor.
+    {
+        let mut state = ledger.state();
+        state.chain.spans.retain(|&(_, from, _)| from > 2);
+        state.chain.stamps.retain(|s| s.from > 2);
+        // Simulate a non-retrievable gap by making the remaining future stamp start beyond RING from 2.
+        state.chain.spans.retain(|&(_, _, to)| to > 2 + RING);
+        state.chain.stamps.retain(|s| s.to > 2 + RING);
+    }
+    let unanchored =
+        crate::journal::fixture::run(ledger.audit_range("from=1&to=2")).expect("range");
+    assert!(
+        unanchored.contains(r#""anchor":null"#),
+        "future stamp without uninterrupted cover continuity must not anchor: {unanchored}"
+    );
+    assert!(unanchored.contains(r#""incomplete":true"#), "{unanchored}");
+    assert!(unanchored.contains(r#""complete":false"#), "{unanchored}");
+}
+
+#[test]
+fn metered_unit_retained_at_durable_journal_ceiling_and_metered_once() {
+    let (ledger, _held) = kept("p1-1-metered-ceiling");
+    ledger.set_notary_live_for_test(true);
+    {
+        let chunk: Arc<[u8]> = Arc::from(vec![0u8; 32 * 1024]);
+        let mut state = ledger.state();
+        while !state.chain.full(1, chunk.len() + HEADER) {
+            assert_ne!(
+                state
+                    .chain
+                    .journal(Arc::clone(&chunk), 0, PendingHead::None),
+                0
+            );
+        }
+        let rem = HELD_MOST
+            .1
+            .saturating_sub(
+                state
+                    .chain
+                    .taken
+                    .1
+                    .saturating_add(state.chain.pending_bytes),
+            )
+            .saturating_sub(HEADER);
+        if rem > 0 {
+            assert_ne!(
+                state
+                    .chain
+                    .journal(Arc::from(vec![0u8; rem]), 0, PendingHead::None),
+                0
+            );
+        }
+        ledger.note_room(&state.chain);
+    }
+    ledger.seal(Unit {
+        instance: "llm".into(),
+        key: Some("vk_metered".into()),
+        money: true,
+        status: 200,
+        classes: vec![("input".into(), 1_000_000)],
+        ..Unit::default()
+    });
+    ledger.flush_intake();
+    {
+        let state = ledger.state();
+        assert_eq!(state.chain.dropped, 0, "metered unit must not be dropped");
+        assert_eq!(state.chain.seq, 0, "journal is full so not linked yet");
+        assert!(
+            state.live_meter.is_empty(),
+            "metered unit must not be billed before its audit link succeeds"
+        );
+    }
+    assert_eq!(ledger.intake_len.load(Ordering::Acquire), 1);
+
+    // Free journal capacity and retry intake.
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    ledger.flush_intake();
+    assert_eq!(ledger.intake_len.load(Ordering::Acquire), 0);
+    {
+        let state = ledger.state();
+        assert_eq!(state.chain.seq, 1, "retained metered unit is now linked");
+        let total: u128 = state
+            .live_meter
+            .iter()
+            .filter(|(c, _)| {
+                matches!(&c.counter, crate::audit::money::Counter::Unit(u) if u == "input")
+            })
+            .map(|(_, v)| *v)
+            .sum();
+        assert_eq!(total, 1_000_000, "metered exactly once");
+    }
+    // A second flush_intake must not double-meter.
+    ledger.flush_intake();
+    let total: u128 = ledger
+        .state()
+        .live_meter
+        .iter()
+        .filter(
+            |(c, _)| matches!(&c.counter, crate::audit::money::Counter::Unit(u) if u == "input"),
+        )
+        .map(|(_, v)| *v)
+        .sum();
+    assert_eq!(total, 1_000_000, "retry must not double-meter");
+}
+
+#[test]
+fn plane_rows_drained_is_side_effect_free_and_drain_journal_checks_refusals() {
+    let (ledger, _held) = kept("p1-2-shutdown-ready");
+    ledger.set_notary_live_for_test(true);
+    ledger.seal(Unit {
+        instance: "llm".into(),
+        status: 200,
+        ..Unit::default()
+    });
+    assert!(ledger.plane_rows_drained());
+    assert_eq!(
+        ledger.intake_len.load(Ordering::Acquire),
+        1,
+        "plane_rows_drained must be side-effect-free and not flush intake"
+    );
+    // Outstanding deferred durability refusals and pending journal frames must fail drain_journal.
+    {
+        let filler: Arc<[u8]> = Arc::from([]);
+        let mut state = ledger.state();
+        let full = (0..HELD_MOST.0).map(|_| (Class::Transaction, 0, Arc::clone(&filler)));
+        state.chain.pending.extend(full);
+        state.chain.pending_bytes = bytes_of(&state.chain.pending);
+        ledger.note_room(&state.chain);
+    }
+    ledger.seal(Unit {
+        instance: "llm".into(),
+        status: 503,
+        end: End::Refused("durability_unavailable"),
+        ..Unit::default()
+    });
+    assert!(
+        ledger.drain_journal().is_err(),
+        "drain_journal must fail when refusals or journal frames remain unpersisted"
+    );
+}
+
+#[test]
+fn rowless_dropped_refusals_are_counted_in_audit_drain_dropped() {
+    let (ledger, _held) = kept("p2-5-rowless-dropped");
+    ledger.set_notary_live_for_test(true);
+    {
+        let filler: Arc<[u8]> = Arc::from([]);
+        let mut state = ledger.state();
+        let full = (0..HELD_MOST.0).map(|_| (Class::Transaction, 0, Arc::clone(&filler)));
+        state.chain.pending.extend(full);
+        state.chain.pending_bytes = bytes_of(&state.chain.pending);
+        ledger.note_room(&state.chain);
+    }
+    ledger.seal(Unit {
+        instance: "llm".into(),
+        status: 429,
+        end: End::Refused("rate_limited"),
+        ..Unit::default()
+    });
+    let drain = ledger.audit_drain();
+    assert!(
+        drain.contains(r#""dropped":1}"#),
+        "rowless refusal drop must be reflected in audit_drain.dropped: {drain}"
+    );
+}

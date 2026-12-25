@@ -80,7 +80,7 @@ fn issue_1873_same_protocol_headers_query_and_upstream_x_request_id_repro() {
         ..UpEx::default()
     };
     let none: [(&str, &[u8]); 0] = [];
-    let req = head_of(|| none.iter().copied(), &[], &member, &ex, &[]).expect("fits");
+    let req = head_of(|| none.iter().copied(), &[], &member, &ex, &[], &[]).expect("fits");
     let ver = head_vals(req.as_bytes(), "anthropic-version");
     assert_eq!(ver, [b"2024-10-22".as_slice()]);
     let beta = head_vals(req.as_bytes(), "anthropic-beta");
@@ -101,7 +101,8 @@ fn issue_1873_same_protocol_headers_query_and_upstream_x_request_id_repro() {
         path: Some("/chat/completions?api-version=2024-10-21".into()),
         ..UpEx::default()
     };
-    let azure_req = head_of(|| none.iter().copied(), &[], &azure, &azure_ex, &[]).expect("fits");
+    let azure_req =
+        head_of(|| none.iter().copied(), &[], &azure, &azure_ex, &[], &[]).expect("fits");
     let path = Records::new(azure_req.as_bytes())
         .flatten()
         .find(|rec| rec.tag == g::H_PATH)
