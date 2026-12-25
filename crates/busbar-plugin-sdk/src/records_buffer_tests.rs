@@ -528,3 +528,34 @@ fn the_next_chaining_state_is_a_secret() {
     assert!(reply.secret, "wiped on drop");
     assert_eq!(crate::secure::copied_bytes(), b"chaining-state".len());
 }
+
+#[test]
+fn fenced_copy_and_shift_front_cover_all_lengths_and_overlaps() {
+    for n in 0..=96usize {
+        let src: Vec<u8> = (0..n).map(|i| (i.wrapping_mul(37) ^ 0x5A) as u8).collect();
+        let mut dst = vec![0xFFu8; n + 4];
+        crate::secure::reset_copied_bytes();
+        crate::secure::copy_bytes(&mut dst[..n], &src);
+        assert_eq!(&dst[..n], src.as_slice(), "copy_bytes mismatch at len={n}");
+        assert!(dst[n..].iter().all(|&b| b == 0xFF), "guard bytes touched");
+        assert_eq!(crate::secure::copied_bytes(), n);
+    }
+    for head in [0usize, 1, 3, 7, 8, 9, 15, 16, 24, 31, 32, 37] {
+        for len in 0..=80usize {
+            let end = head + len;
+            let orig: Vec<u8> = (0..end + 4)
+                .map(|i| (i.wrapping_mul(13) ^ 0xA5) as u8)
+                .collect();
+            let mut buf = orig.clone();
+            crate::secure::reset_copied_bytes();
+            crate::secure::shift_front(&mut buf, head, end);
+            assert_eq!(
+                &buf[..len],
+                &orig[head..end],
+                "shift_front mismatch head={head} len={len}"
+            );
+            assert_eq!(&buf[end..], &orig[end..], "tail beyond end touched");
+            assert_eq!(crate::secure::copied_bytes(), len);
+        }
+    }
+}

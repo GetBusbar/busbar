@@ -529,4 +529,68 @@ mod chains {
         drop(opened());
         assert_eq!(OPENS.get(), before + 1);
     }
+
+    #[test]
+    fn fenced_ffi_secret_copy_and_shift_cover_all_lengths_and_overlaps() {
+        for n in 0..=96usize {
+            let src: Vec<u8> = (0..n).map(|i| (i.wrapping_mul(29) ^ 0x3C) as u8).collect();
+            let mut dst = vec![0xEEu8; n + 4];
+            crate::raw::reset_secret_copied_bytes();
+            crate::raw::copy_secret_bytes(&mut dst[..n], &src);
+            assert_eq!(&dst[..n], src.as_slice(), "copy_secret_bytes len={n}");
+            assert!(dst[n..].iter().all(|&b| b == 0xEE));
+            assert_eq!(crate::raw::secret_copied_bytes(), n);
+
+            let mut lease = OutLease::new(vec![0u8; 256], 256).expect("lease");
+            crate::raw::reset_secret_copied_bytes();
+            assert!(Out::new(lease.arm(), &HOST).append_secret(&src));
+            assert_eq!(crate::raw::secret_copied_bytes(), n);
+            let (buf, len) = lease.into_buf();
+            assert_eq!((len, &buf[..n]), (n, src.as_slice()));
+        }
+        for prefix in [0usize, 1, 5, 7, 8, 9, 16, 24, 32, 37] {
+            for rest in 0..=72usize {
+                let payload: Vec<u8> = (0..rest)
+                    .map(|i| (i.wrapping_mul(17) ^ 0x6B) as u8)
+                    .collect();
+                let mut lease = OutLease::new(vec![0u8; 256], 256).expect("lease");
+                {
+                    let mut out = Out::new(lease.arm(), &HOST);
+                    let pad = vec![0xAAu8; prefix];
+                    assert!(out.append_secret(&pad));
+                    assert!(out.append_secret(&payload));
+                    out.drop_reserved_prefix(prefix);
+                }
+                let (buf, len) = lease.into_buf();
+                assert_eq!(len, rest, "prefix={prefix} rest={rest}");
+                assert_eq!(
+                    &buf[..rest],
+                    payload.as_slice(),
+                    "prefix={prefix} rest={rest}"
+                );
+                assert!(buf[rest..].iter().all(|&b| b == 0), "discarded tail wiped");
+            }
+        }
+    }
+
+    #[test]
+    fn out_lease_exposes_1kib_then_2kib_then_4kib_within_class0_and_wipes_exposed() {
+        let mut lease = OutLease::new(vec![0u8; 4 << 10], 64 << 10).expect("lease");
+        assert_eq!(lease.raw.cap(), 1024);
+        let grown_before = grows_on_this_thread();
+        assert!(grow(lease.arm(), 1200));
+        assert_eq!(lease.raw.cap(), 2048);
+        assert_eq!(grows_on_this_thread(), grown_before, "same 4 KiB block");
+        assert!(grow(lease.arm(), 2500));
+        assert_eq!(lease.raw.cap(), 4096);
+        assert_eq!(
+            grows_on_this_thread(),
+            grown_before,
+            "still same 4 KiB block"
+        );
+        assert!(Out::new(lease.arm(), &HOST).append(b"abc"));
+        let (buf, len) = lease.into_buf();
+        assert_eq!((buf.len(), len, &buf[..3]), (4096, 3, &b"abc"[..]));
+        assert!(buf[3..].iter().all(|&b| b == 0), "every exposed byte wiped");
+    }
 }

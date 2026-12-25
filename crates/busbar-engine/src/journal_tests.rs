@@ -285,3 +285,38 @@ fn tail_reads_verified_suffix_and_frames_at_probes_evicted_spans() {
     assert!(whole_all);
     assert_eq!(all.len(), 1_024);
 }
+
+#[test]
+fn cached_trim_metadata_matches_frames_at_for_segments_and_singles() {
+    let (store, _held) = fixture::store("journal-trim-cache-parity");
+    let journal = fixture::run(Journal::open(Arc::clone(&store), 13)).expect("open");
+    let batch: Vec<(Class, u64, [u8; 8])> = (0..300u64)
+        .map(|n| (Class::Transaction, n, n.to_be_bytes()))
+        .collect();
+    assert_eq!(fixture::run(journal.append(&batch, &[])), Ok(300));
+    let single = [(Class::Transaction, 301, 301u64.to_be_bytes())];
+    assert_eq!(fixture::run(journal.append(&single, &[])), Ok(1));
+
+    for pos in [1u64, 128, 256, 257, 300, 301] {
+        let from_store = fixture::run(journal.frames_at(pos, 1))
+            .expect("frames_at")
+            .pop()
+            .expect("frame");
+        let cached = lock(&journal.selected).trim_at(pos);
+        assert_eq!(cached, Some((from_store.node_seq, from_store.hash)));
+    }
+
+    // Reopen + `frames()` rebuilds trim metadata identically.
+    let reopened = fixture::run(Journal::open(store, 13)).expect("reopen");
+    assert_eq!(fixture::run(reopened.frames()).expect("frames").len(), 301);
+    for pos in [1u64, 256, 257, 300, 301] {
+        let from_store = fixture::run(reopened.frames_at(pos, 1))
+            .expect("frames_at")
+            .pop()
+            .expect("frame");
+        assert_eq!(
+            lock(&reopened.selected).trim_at(pos),
+            Some((from_store.node_seq, from_store.hash))
+        );
+    }
+}
