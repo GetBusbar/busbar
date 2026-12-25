@@ -277,7 +277,16 @@ impl_one! {
 
 const INTAKE_BLOCK_CAP: usize = 64;
 const INTAKE_SPARE_BLOCKS: usize = 1;
-const PLANE_ROWS_MAX: usize = 4096;
+/// Where new requests start to wait for the audit writer, in plane rows held in memory.
+const PLANE_PACE_AT: usize = 4096;
+/// Where they are refused. Every request of a full default inbound cap can pass the wait at once, one row each, and not reach it.
+const PLANE_SHUT_AT: usize = PLANE_PACE_AT + crate::pipeline::INBOUND_MAX;
+/// The most held: as much room again, so requests already running still leave their rows. A row past it fails its request closed.
+const PLANE_ROWS_MAX: usize = PLANE_SHUT_AT + crate::pipeline::INBOUND_MAX;
+/// The longest a new request waits, and how often it looks, in milliseconds.
+const PLANE_PACE_MS: (u64, u64) = (2_000, 25);
+/// The most rows of one journal commit.
+const PLANE_COMMIT_ROWS: usize = 256;
 impl_one! {
     type EraCache = (Option<(u64, [u8; 20])>, Option<(u64, String)>, u64, String);
     type MeterUnit<'a> = (&'a Sealed, &'a [(String, u64)], Option<(u64, [u8; 20])>, u64);
@@ -314,6 +323,13 @@ struct PlaneDrainGuard<'a> {
     queue: &'a PlaneAudit,
     rows: Vec<PlaneRow>,
     done: usize,
+}
+
+impl<'a> PlaneDrainGuard<'a> {
+    impl_one! {
+        /// Takes the oldest queued rows, at most `most`; `None` when none wait. What is not `done` when it drops goes back in front.
+        fn take(queue: &'a PlaneAudit, most: usize) -> Option<Self> { let mut q = lock(&queue.0); let n = q.queued.len().min(most); if n == 0 { return None; } q.active_drains += 1; q.in_flight_rows += n; let rows = q.queued.drain(..n).collect(); Some(Self { queue, rows, done: 0 }) }
+    }
 }
 
 impl Drop for PlaneDrainGuard<'_> {
@@ -421,7 +437,7 @@ pub struct Ledger {
     active_instances: RwLock<Option<Vec<String>>>,
     drained: Mutex<Option<std::sync::mpsc::Receiver<Result<(), String>>>>,
     intake: IntakeShards,
-    plane_audit: PlaneAudit,
+    plane_audit: Arc<PlaneAudit>,
     intake_len: AtomicUsize,
     // Serialized journal bytes still in intake, including detached blocks.
     intake_bytes: AtomicUsize,
@@ -881,6 +897,10 @@ impl Ledger {
         pub(super) fn has_pending_money(&self) -> bool { !self.state().pending.is_empty() }
         pub(super) fn log_pending_unbilled(&self) { for (cell, delta) in &self.state().pending { crate::pipeline::warn(&format!("BUSBAR-8036: node_{:016x}'s pending money cell {cell:?} (delta {delta}) is unbilled", self.node)); } }
         pub(crate) fn try_reserve_plane_row(&self) -> Result<bool, ()> { if !self.notary_live.load(Ordering::Acquire) || !self.journal_has_store() { return Ok(false); } try_add_plane_slots(&self.plane_audit.2, 1).then_some(true).ok_or(()) }
+        /// Whether so many plane rows wait that a new request should wait too. At `PLANE_SHUT_AT` it should not: admission refuses it at once.
+        pub(crate) fn plane_rows_crowded(&self) -> bool { (PLANE_PACE_AT..PLANE_SHUT_AT).contains(&self.plane_audit.2.load(Ordering::Acquire)) && self.notary_live.load(Ordering::Acquire) && self.journal_has_store() }
+        /// Holds a request that has reserved nothing yet until the writer has made room, for a bounded time.
+        pub(crate) async fn pace_plane_rows(&self) { let (most, look) = (std::time::Duration::from_millis(PLANE_PACE_MS.0), std::time::Duration::from_millis(PLANE_PACE_MS.1)); let (began, drained) = (std::time::Instant::now(), Arc::clone(&lock(&self.plane_audit.0).drained_notify)); while self.plane_rows_crowded() && began.elapsed() < most { let _ = busbar_host::carriers::within(look, drained.notified()).await; } }
         pub(crate) fn release_plane_slots(&self, n: usize) { sub_plane_slots(&self.plane_audit.2, n); }
         pub(crate) fn record_plane_audit_overflow(&self, n: usize) { if n > 0 { let mut q = lock(&self.plane_audit.0); q.unpersisted_overflow = q.unpersisted_overflow.saturating_add(n); } }
         fn queued_journal(&self) -> usize { self.intake_len.load(Ordering::Acquire).saturating_add(self.chain_rows.load(Ordering::Acquire)) }
@@ -909,7 +929,7 @@ impl Ledger {
     pub(crate) fn admit_for_route(&self, scope: (Option<&str>, Option<&str>, Option<&str>), candidates_override: Option<&[&str]>, arrived_ms: Option<u64>, opts: (bool, bool), charges: Option<&[String]>, already_reserved: usize) -> Result<Hold<'_>, Refused> { self.admit_core(scope, candidates_override, arrived_ms, opts, charges, already_reserved) }
     fn admit_core( &self, (group, instance, member_set): (Option<&str>, Option<&str>, Option<&str>), candidates_override: Option<&[&str]>, arrived_ms: Option<u64>, (money, defer_est): (bool, bool), charges: Option<&[String]>, already_reserved: usize, ) -> Result<Hold<'_>, Refused> { let mut hold = Hold { ledger: self, held: Vec::new(), reserved: Vec::new(), pinned: Vec::new(), admit_sec: 0, floor: 0, attached: false, pricing: None, charges: None, admitted: Vec::new(), plane_reserved: 0, journal_reserved: false, }; let fail = |metric, text, disabled, stalled, unpriced| { Err(Refused { metric, text, retry_s: None, disabled, stalled, unit_budget: false, unpriced, }) }; if money { if self.money_terminal.load(Ordering::Acquire) { return fail(Metric::Budget, "money writer stopped; billing durability unavailable".into(), false, true, false); }
             if self.latch.is_stalled() { return fail(Metric::Budget, "money has not been committed within the stall limit".into(), false, true, false); } }
-        if already_reserved == 0 && self.plane_audit.2.load(Ordering::Acquire) >= PLANE_ROWS_MAX && self.notary_live.load(Ordering::Acquire) && self.journal_has_store() { return fail( Metric::Requests, "plane audit evidence queue is at capacity; durability unavailable".into(), false, true, false, ); }
+        if already_reserved == 0 && self.plane_audit.2.load(Ordering::Acquire) >= PLANE_SHUT_AT && self.notary_live.load(Ordering::Acquire) && self.journal_has_store() { return fail( Metric::Requests, "plane audit evidence queue is at capacity; durability unavailable".into(), false, true, false, ); }
         let reserve = self.notary_live.load(Ordering::Acquire) && self.wal.get().is_some(); if self.journal_shut() || (reserve && !self.reserve_journal()) { return fail(Metric::Requests, "audit journal is at capacity; durability unavailable".into(), false, true, false); } hold.journal_reserved = reserve; if group.is_none() { return Ok(hold); } hold.charges = charges.map(<[String]>::to_vec); let tree = self.tree(); let groups = chain(&tree.groups, group); if let Some(missing) = group.filter(|_| groups.is_empty()) { return fail( Metric::Budget, format!("Your quota configuration is incomplete (group '{missing}' is not configured). Please contact your administrator."), false, false, false, ); }
             if let Some(g) = groups.iter().find(|g| tree.frozen.contains(&g.name)) { return fail( Metric::Requests, format!("Your API key does not currently have access to this resource (group '{}' is disabled).", g.name), true, false, false, ); }
             if groups.iter().all(|g| g.limits.is_empty()) { return Ok(hold); } let snap_g = read(&self.pricing); let (staged, book, mut state) = ( money.then(|| lock(&self.staged)), money.then(|| read(&self.prices)), self.state(), ); if money { let ts = arrived_ms.filter(|&t| t != 0).map_or_else(now_ms, |t| t.min(now_ms())); self.last_admit_ms.fetch_max(ts, Ordering::AcqRel); }; let snap = Arc::clone(&snap_g); drop(snap_g); let chain = groups; let wall_now = now_ms() / 1000; let now = effective_win_now(arrived_ms, wall_now); hold.admit_sec = now;
@@ -1100,50 +1120,10 @@ impl Ledger {
         /// Returns `(ok, persisted_count)`: `ok` is `true` when the batch succeeded (or queue was empty).
         pub(super) async fn drain_intake_step(&self) -> (bool, usize) { self.flush_intake(); self.drain_plane_queued_step().await }
         pub(super) async fn drain_plane_step(&self) -> (bool, usize) { let empty = lock(&self.plane_audit.0).queued.is_empty(); if empty { self.flush_intake_blocks(1); } self.drain_plane_queued_step().await }
-    }
-
-    async fn drain_plane_queued_step(&self) -> (bool, usize) {
-        const PLANE_BATCH: usize = 256;
-        if self.plane_audit.2.load(Ordering::Acquire) == 0 {
-            return (true, 0);
-        }
-        let rows = {
-            let mut q = lock(&self.plane_audit.0);
-            let take = q.queued.len().min(PLANE_BATCH);
-            let rows: Vec<PlaneRow> = q.queued.drain(..take).collect();
-            if !rows.is_empty() {
-                q.active_drains += 1;
-                q.in_flight_rows += rows.len();
-            }
-            rows
-        };
-        if rows.is_empty() {
-            return (true, 0);
-        }
-        let mut guard = PlaneDrainGuard {
-            queue: &self.plane_audit,
-            rows,
-            done: 0,
-        };
-        let (persisted, err) = {
-            let batch: Vec<(AdminRow<'_>, Option<u64>)> = guard
-                .rows
-                .iter()
-                .map(|r| (plane_row(r), Some(r.6)))
-                .collect();
-            self.try_admin_ops_batch_async(&batch).await
-        };
-        guard.done = persisted;
-        if let Some(why) = err {
-            busbar_host::say!(2, " WARN busbar: plane audit persist deferred: {why}");
-            return (false, guard.done);
-        }
-        (true, guard.done)
-    }
-
-    impl_one! {
+        /// The writer commits what is queued, and what joins the queue meanwhile. It owns the rows it takes, so a dropped caller loses and repeats none.
+        async fn drain_plane_queued_step(&self) -> (bool, usize) { if lock(&self.plane_audit.0).queued.is_empty() { return (true, 0); } let (done, err) = self.journal.drain_plane_rows(&self.plane_audit).await; if let Some(why) = &err { busbar_host::say!(2, " WARN busbar: plane audit persist deferred: {why}"); } (err.is_none(), done) }
         pub(super) async fn drain_plane_rows_async(&self) -> Result<(), String> { loop { self.flush_intake(); let (has_queued, notify) = { let q = lock(&self.plane_audit.0); (!q.queued.is_empty(), Arc::clone(&q.drained_notify)) }; if has_queued { let (ok, _) = self.drain_intake_step().await; if !ok { return Err("plane audit drain failed".to_owned()); } continue; } let notified = notify.notified(); tokio::pin!(notified); notified.as_mut().enable(); { let q = lock(&self.plane_audit.0); if !q.queued.is_empty() { continue; }; if q.active_drains == 0 { return Ok(()); } } notified.await; } }
-        pub(super) fn try_drain_plane_rows(&self) -> Result<(), String> { const PLANE_BATCH: usize = 256; self.flush_intake(); loop { let rows: Vec<PlaneRow> = { let mut q = lock(&self.plane_audit.0); let take = q.queued.len().min(PLANE_BATCH); let rows: Vec<PlaneRow> = q.queued.drain(..take).collect(); if !rows.is_empty() { q.active_drains += 1; q.in_flight_rows += rows.len(); } rows }; if !rows.is_empty() { let mut guard = PlaneDrainGuard { queue: &self.plane_audit, rows, done: 0 }; while guard.done < guard.rows.len() { let row = &guard.rows[guard.done]; self.try_admin_op(&plane_row(row), Some(row.6))?; guard.done += 1; } continue; } let mut q = lock(&self.plane_audit.0); if q.active_drains == 0 { return Ok(()); } while q.active_drains > 0 { q = self.plane_audit.1.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner); } } }
+        pub(super) fn try_drain_plane_rows(&self) -> Result<(), String> { self.flush_intake(); loop { if let Some(mut guard) = PlaneDrainGuard::take(&self.plane_audit, PLANE_COMMIT_ROWS) { while guard.done < guard.rows.len() { let row = &guard.rows[guard.done]; self.try_admin_op(&plane_row(row), Some(row.6))?; guard.done += 1; } continue; } let mut q = lock(&self.plane_audit.0); if q.active_drains == 0 { return Ok(()); } while q.active_drains > 0 { q = self.plane_audit.1.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner); } } }
     }
 
     impl_one! {
