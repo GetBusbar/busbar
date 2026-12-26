@@ -1388,7 +1388,7 @@ pub struct HookOutcome {
     pub order: Vec<u32>,
     pub restrict: Vec<Box<str>>,
     pub message: Option<String>,
-    pub rewrite: Option<Vec<u8>>,
+    pub rewrite: Option<SecureVec>,
 }
 
 /// One `D_METRIC` a hook image declares (`kind`: `MX_*`; `keys` are its label keys, in order).
@@ -1506,7 +1506,7 @@ impl Hook {
             let reject_status = (v.verb == h::VERB_REJECT).then(|| v.reject_status.filter(|s| (400..=499).contains(s)).unwrap_or(403));
             Ok(HookOutcome { verb: v.verb, reject_status, order: v.order, restrict: v.restrict, message: v.message.map(scrub_text), rewrite: v.rewrite })
         }
-        async fn call_sync_blocking(&self, point: u32, view_bytes: &[u8]) -> Result<HookOutcome, String> { if view_bytes.len() <= 64 * 1024 { return self.call_sync(point, view_bytes); } let Ok(rt) = tokio::runtime::Handle::try_current() else { return self.call_sync(point, view_bytes); }; let (inst, metrics, view) = (Arc::clone(self.proxy.instance()), self.metrics.clone(), view_bytes.to_vec()); rt.spawn_blocking(move || { let proxy = HookProxy::bind(inst).ok_or_else(|| "hook proxy unavailable".to_owned())?; let mut buf = Plane::buffer(); let answer = proxy.on(&mut buf, point, &view).map_err(|e| format!("hook '{}' on() fault: {e:?}", proxy.instance().name))?; Self::decode_outcome_for(&proxy, metrics.as_deref(), point, &answer) }).await.map_err(|e| format!("hook blocking task failed: {e}"))? }
+        async fn call_sync_blocking(&self, point: u32, view_bytes: &[u8]) -> Result<HookOutcome, String> { if view_bytes.len() <= 64 * 1024 { return self.call_sync(point, view_bytes); } let Ok(rt) = tokio::runtime::Handle::try_current() else { return self.call_sync(point, view_bytes); }; let (inst, metrics, view) = (Arc::clone(self.proxy.instance()), self.metrics.clone(), SecureVec::from(view_bytes)); rt.spawn_blocking(move || { let proxy = HookProxy::bind(inst).ok_or_else(|| "hook proxy unavailable".to_owned())?; let mut buf = Plane::buffer(); let answer = proxy.on(&mut buf, point, &view).map_err(|e| format!("hook '{}' on() fault: {e:?}", proxy.instance().name))?; Self::decode_outcome_for(&proxy, metrics.as_deref(), point, &answer) }).await.map_err(|e| format!("hook blocking task failed: {e}"))? }
         /// Zero-spawn sync hot-path call (`M_ON`).
         pub fn call_sync(&self, point: u32, view_bytes: &[u8]) -> Result<HookOutcome, String> { let mut buf = Plane::buffer(); let answer = self.proxy.on(&mut buf, point, view_bytes).map_err(|e| format!("hook '{}' on() fault: {e:?}", self.proxy.instance().name))?; self.decode_outcome(point, &answer) }
         /// Calls `M_ON` synchronously when `!is_io`, or `M_ON_IO` asynchronously with `timeout`.
