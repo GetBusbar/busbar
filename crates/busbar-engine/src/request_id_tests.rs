@@ -170,7 +170,7 @@ fn upstream_x_request_id_is_preserved_and_falls_back_to_unit_id_when_absent() {
     let state = Cell::new(crate::pipeline::AsyncState::Idle);
     let mut client = ToClient::new(crate::pipeline::DynOut::new(&sink, &state));
     client.unit.request_id = 0x44;
-    client.cold_mut().output_gate_buf = Some(Vec::new());
+    client.cold_mut().output_gate_buf = Some(SecureVec::new());
     client.take(PlaneOut::Respond { status: 200 });
     client.take(PlaneOut::Header("x-request-id", b"req_gated"));
     client.emit_gated(b"chunk", false).expect("emit gated head");

@@ -2472,7 +2472,7 @@ fn what_an_upstream_said_is_not_lost_to_the_write_that_fails_after_it() {
         let (more, events) = up.read_events().await.expect("the events come first");
         assert!(more, "the failure is still to be told");
         assert!(
-            matches!(&events[..], [UpEvent::Body { bytes, .. }] if bytes == b"the last words"),
+            matches!(&events[..], [UpEvent::Body { bytes, .. }] if bytes.as_slice() == b"the last words"),
             "{events:?}"
         );
         assert!(up.read_events().await.is_err(), "then the failure");

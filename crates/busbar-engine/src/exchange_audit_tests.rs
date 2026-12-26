@@ -101,7 +101,7 @@ fn a_dropped_answer_leaves_only_the_bytes_that_were_sent() {
 
     let mut cut = client(&state);
     cut.began = true;
-    cut.cold_mut().output_gate_buf = Some(Vec::new());
+    cut.cold_mut().output_gate_buf = Some(SecureVec::new());
     cut.unit.body_bytes = 7;
     cut.take(PlaneOut::Body(b"held"));
     cut.clear_pending_response();
@@ -112,7 +112,7 @@ fn a_dropped_answer_leaves_only_the_bytes_that_were_sent() {
 fn a_gated_body_past_its_bound_fails_the_answer() {
     let state = idle();
     let mut gated = client(&state);
-    gated.cold_mut().output_gate_buf = Some(Vec::new());
+    gated.cold_mut().output_gate_buf = Some(SecureVec::new());
     gated.take(PlaneOut::Body(&vec![0u8; MAX_OUTPUT_GATE_BYTES]));
     assert!(gated.error.is_none(), "the bound itself fits");
     gated.take(PlaneOut::Body(b"x"));
@@ -122,7 +122,7 @@ fn a_gated_body_past_its_bound_fails_the_answer() {
     );
 
     let mut framed = client(&state);
-    framed.cold_mut().output_gate_buf = Some(Vec::new());
+    framed.cold_mut().output_gate_buf = Some(SecureVec::new());
     let piece = vec![0u8; MAX_OUTPUT_GATE_BYTES / 2];
     for _ in 0..2 {
         framed.take(PlaneOut::Msg {
@@ -140,14 +140,14 @@ fn a_gated_body_past_its_bound_fails_the_answer() {
 
 #[test]
 fn an_output_tail_keeps_its_last_bytes_and_no_more() {
-    let mut tail = b"abc".to_vec();
+    let mut tail = SecureVec::from(b"abc".as_slice());
     push_output_tail(&mut tail, b"de", 4);
-    assert_eq!(tail, b"bcde");
+    assert_eq!(tail.as_slice(), b"bcde");
     push_output_tail(&mut tail, b"0123456789", 4);
-    assert_eq!(tail, b"6789");
+    assert_eq!(tail.as_slice(), b"6789");
     push_output_tail(&mut tail, b"", 4);
     push_output_tail(&mut tail, b"zz", 0);
-    assert_eq!(tail, b"6789");
+    assert_eq!(tail.as_slice(), b"6789");
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn head_of_strips_conflicting_authorization_when_member_credential_attached() {
 fn combined_output_gate_body_and_msgs_enforce_shared_limit() {
     let state = idle();
     let mut client = client(&state);
-    client.cold_mut().output_gate_buf = Some(Vec::new());
+    client.cold_mut().output_gate_buf = Some(SecureVec::new());
     let body_chunk = vec![b'a'; 10 << 20];
     client.take(PlaneOut::Body(&body_chunk));
     assert!(client.error.is_none(), "10 MiB body fits");
@@ -1011,5 +1011,35 @@ fn relay_up_chunks_wipe_on_write_failure_and_drop() {
         busbar_plugin_sdk::secure::wipe_counts().1 - before,
         2,
         "failed and remaining Relay.up_chunks must wipe on drop"
+    );
+}
+
+#[test]
+fn push_output_tail_and_holdback_truncate_wipe_evicted_bytes() {
+    let mut tail = SecureVec::new();
+    push_output_tail(&mut tail, b"FIRST-SECRET-PREFIX", 16);
+    push_output_tail(&mut tail, b"SECOND-KEEP", 16);
+    assert_eq!(tail.as_slice(), b"REFIXSECOND-KEEP");
+    let live = tail.live_range();
+    assert!(
+        tail.allocation()[..live.start].iter().all(|&b| b == 0),
+        "consumed prefix bytes in output_gate_tail must be wiped"
+    );
+    assert!(
+        tail.allocation()[live.end..].iter().all(|&b| b == 0),
+        "unused tail bytes in output_gate_tail must remain zeroed"
+    );
+
+    // Holdback split via copy + truncate wipes the moved suffix in the original allocation.
+    let mut chunk = SecureVec::from(b"released-part|held-overlap-secret".as_slice());
+    let release_len = b"released-part|".len();
+    let held = SecureVec::from(&chunk[release_len..]);
+    chunk.truncate(release_len);
+    assert_eq!(chunk.as_slice(), b"released-part|");
+    assert_eq!(held.as_slice(), b"held-overlap-secret");
+    let chunk_live = chunk.live_range();
+    assert!(
+        chunk.allocation()[chunk_live.end..].iter().all(|&b| b == 0),
+        "truncated suffix bytes after holdback split must be wiped in spare capacity"
     );
 }
