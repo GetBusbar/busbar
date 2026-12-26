@@ -54,6 +54,8 @@ const UNPROVEN_TARGET_GRANT: u64 = 1_200;
 const UNPROVEN_MAX_DATAGRAM: usize = 600;
 const UNPROVEN_PER_SECOND: usize = 20;
 const BUDGET_TICK: Duration = Duration::from_millis(200);
+/// The datagrams of one leg taken in a row before the call looks at its standing and its timers again.
+const DRAIN_MOST: usize = 16;
 
 static GLOBAL_DATAGRAM_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
     let sem = tokio::sync::Semaphore::new(MAX_DATAGRAM_ASSOCIATIONS_GLOBAL);
@@ -785,6 +787,8 @@ impl DatagramLeg {
     }
 
     impl_one! {
+        /// Takes in the datagram read into `buf` and those that had arrived with it, in order, [`DRAIN_MOST`] at most.
+        async fn on_arrived(&mut self, (mut n, mut from): (usize, SocketAddr), buf: &mut [u8], events: &mut Vec<LegEvent>) { for left in (0..DRAIN_MOST).rev() { let _ = self.on_udp(from, &buf[..n], events).await; if left == 0 || self.closed { return; } match self.socket.try_recv_from(buf) { Ok(next) => (n, from) = next, Err(_) => return, } } }
         /// At [`MAX_PATHS`], forgets the oldest path only ever heard from (never proven, bound, secured or asked for), so
         /// unproven senders cannot hold every slot; what the transport answers to its going.
         fn reclaim_path(&mut self) -> Result<Vec<Action>, String> { let Some(at) = reclaimable(&self.paths) else { return Ok(Vec::new()); }; let gone = self.paths.remove(at); self.path_event_actions(gone.id, t::PATH_GONE, &gone.addr.to_string()) }
@@ -1437,6 +1441,7 @@ async fn drive_held_call(mut call: HeldCall) {
     (turn.plane_unused, turn.plane_slots) =
         call.hold.as_mut().map_or((0, 0), |h| h.take_plane_slots());
     let mut budget_at = Instant::now();
+    let mut timer = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
     'call: loop {
         // Once a tick, never once a datagram.
         if budget_due(&mut budget_at, Instant::now())
@@ -1663,7 +1668,10 @@ async fn drive_held_call(mut call: HeldCall) {
             let rem = Duration::from_nanos(wake.saturating_sub(vt::mono()));
             deadline = deadline.min(now + rem);
         }
-        let sleep_dur = deadline.saturating_duration_since(now);
+        let due = tokio::time::Instant::from_std(deadline);
+        if timer.deadline() != due {
+            timer.as_mut().reset(due);
+        }
         let mut leg_events = Vec::new();
         tokio::select! {
             // Liveness first: the standing cut and the timer (bound-path silence, deadlines) are never starved by
@@ -1674,20 +1682,20 @@ async fn drive_held_call(mut call: HeldCall) {
                 call.unit.end = End::Failed;
                 break;
             }
-            () = tokio::time::sleep(sleep_dur) => {
+            () = &mut timer => {
                 let _ = call.caller_leg.on_timer(&mut leg_events).await;
                 if let Some(p_leg) = provider_leg.as_mut() {
                     let _ = p_leg.on_timer(&mut leg_events).await;
                 }
             }
             res = call.caller_leg.socket.recv_from(&mut udp_c) => {
-                if let Ok((n, from)) = res {
-                    let _ = call.caller_leg.on_udp(from, &udp_c[..n], &mut leg_events).await;
+                if let Ok(first) = res {
+                    let _ = call.caller_leg.on_arrived(first, &mut udp_c, &mut leg_events).await;
                 }
             }
             res = recv_opt_leg(&mut provider_leg, &mut udp_p) => {
-                if let (Ok((n, from)), Some(p_leg)) = (res, provider_leg.as_mut()) {
-                    let _ = p_leg.on_udp(from, &udp_p[..n], &mut leg_events).await;
+                if let (Ok(first), Some(p_leg)) = (res, provider_leg.as_mut()) {
+                    let _ = p_leg.on_arrived(first, &mut udp_p, &mut leg_events).await;
                 }
             }
         }
