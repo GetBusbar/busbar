@@ -1105,3 +1105,471 @@ fn a_staged_exchange_wipes_its_body_chunks_and_headers() {
     drop(SendBody::Lent(b"the caller's own"));
     assert_eq!(busbar_plugin_sdk::secure::wipe_counts().1 - before, 1);
 }
+
+/// An upstream that states one event per line: `head`, `body:<bytes>`, `last:<bytes>` (a body and the end), `end`, and
+/// `fail`, which the session refuses as malformed.
+mod line_transport {
+    use busbar_plugin_sdk::fail::{failed, refused, Fail};
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag as g, Out, Reply, U32Rec, Writer};
+    use busbar_plugin_sdk::transport::{self as tp, ConnInfo};
+    use busbar_plugin_sdk::types::{Bytes, Slice};
+    use busbar_plugin_sdk::Transport;
+
+    pub struct Lines;
+
+    fn full<T>(_: T) -> Fail {
+        Fail::failed(failed::F_LIMIT)
+    }
+
+    impl Open for Lines {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Lines)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(tp::M_BEGIN | tp::M_INGEST | tp::M_EMIT | tp::M_OFFER)
+                .facts(tp::FB_CLIENT)
+                .schema(r#"{"type":"object"}"#);
+        }
+    }
+
+    impl Transport for Lines {
+        type Session = Vec<u8>;
+
+        fn begin(
+            &self,
+            _h: &Host,
+            _conn: &ConnInfo<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<Vec<u8>, Fail> {
+            let session = tp::SessionRec {
+                flags: 0,
+                stream_window: 0,
+                conn_window: 0,
+                _r: 0,
+            };
+            out.put_pod(tp::tag::SESSION, &session).map_err(full)?;
+            Ok(Vec::new())
+        }
+
+        fn ingest(
+            &self,
+            _h: &Host,
+            held: &mut Vec<u8>,
+            bytes: Bytes<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            let taken = U32Rec {
+                value: u32::try_from(bytes.get().len()).unwrap_or(u32::MAX),
+                _r: 0,
+            };
+            out.put_pod(tp::tag::TAKEN, &taken).map_err(full)?;
+            held.extend_from_slice(bytes.get());
+            while let Some(at) = held.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = held.drain(..=at).collect();
+                let line = &line[..at];
+                if line == b"fail" {
+                    return Err(full(()));
+                }
+                if line == b"head" {
+                    let mut head = Reply::new();
+                    let ok = U32Rec { value: 200, _r: 0 };
+                    head.put_pod(g::H_STATUS, &ok).map_err(full)?;
+                    let of = tp::StreamHead {
+                        stream: 1,
+                        flags: 0,
+                        _r: 0,
+                    };
+                    out.put_pod_tail(tp::tag::STREAM_HEAD, &of, head.as_bytes())
+                        .map_err(full)?;
+                }
+                let last = line.strip_prefix(b"last:");
+                if let Some(body) = last.or(line.strip_prefix(b"body:")) {
+                    let of = tp::StreamBody {
+                        stream: 1,
+                        flags: 0,
+                        _r: 0,
+                    };
+                    out.put_pod_tail(tp::tag::STREAM_BODY, &of, body)
+                        .map_err(full)?;
+                }
+                if last.is_some() || line == b"end" {
+                    out.put_pod(tp::tag::STREAM_END, &tp::StreamFlow { stream: 1 })
+                        .map_err(full)?;
+                }
+            }
+            Ok(())
+        }
+
+        fn emit(
+            &self,
+            _h: &Host,
+            _held: &mut Vec<u8>,
+            stream: u64,
+            pieces: u32,
+            _arg: u32,
+            _credit: u64,
+            _parts: Slice<'_, Bytes<'_>>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            if pieces & tp::E_HEAD != 0 && stream == 0 {
+                out.put_pod(tp::tag::STREAM_OPENED, &tp::StreamFlow { stream: 1 })
+                    .map_err(full)?;
+                let part = tp::WirePart {
+                    stream: 1,
+                    class: tp::WIRE_CONTROL,
+                    _r: 0,
+                };
+                out.put_pod_tail(tp::tag::WIRE_PART, &part, b"ask\n")
+                    .map_err(full)?;
+            }
+            if pieces & tp::E_END != 0 {
+                let end = tp::WireEnd {
+                    stream: 1,
+                    how: tp::END_FLUSH,
+                    arg: tp::END_NO_BODY,
+                };
+                out.put_pod(tp::tag::WIRE_END, &end).map_err(full)?;
+            }
+            Ok(())
+        }
+
+        fn offer(&self, _h: &Host, role: u32, out: &mut Out<'_>) -> Result<(), Fail> {
+            match role {
+                tp::ROLE_CLIENT => out.put_text(tp::tag::ALPN, "http/1.1").map_err(full),
+                _ => Err(Fail::refused(refused::R_UNSUPPORTED)),
+            }
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Transport, Lines, name: "engine-line-transport");
+}
+
+/// A plane whose route says when it ends its answer: with the first body, with the upstream, or before any upstream.
+mod ending_plane {
+    use std::cell::{Cell, RefCell};
+
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plane::{self as p, tag as pt, PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag as g, Out, Writer};
+    use busbar_plugin_sdk::types::Bytes;
+    use busbar_plugin_sdk::Plane;
+
+    /// Ends its answer with the first body and keeps its session.
+    pub const EARLY: u32 = 1;
+    /// Ends its answer and its session with the upstream's end.
+    pub const CLOSES: u32 = 2;
+    /// Answers its request itself, whole, and stays for a signal.
+    pub const STAYS: u32 = 3;
+
+    type OnBody = Box<dyn Fn(&[u8])>;
+
+    thread_local! {
+        /// Runs as the plane states a body, with that body.
+        pub static ON_BODY: RefCell<Option<OnBody>> = const { RefCell::new(None) };
+        /// The sessions whose `end` ran.
+        pub static ENDS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    pub struct EndingPlane;
+
+    fn answer(out: &mut Out<'_>, body: &[u8]) -> Result<(), Fail> {
+        ON_BODY.with_borrow(|hook| {
+            if let Some(hook) = hook {
+                hook(body);
+            }
+        });
+        Ok(out.put(pt::BODY, body)?)
+    }
+
+    fn respond(out: &mut Out<'_>) -> Result<(), Fail> {
+        let ok = p::Respond {
+            status: 200,
+            flags: 0,
+        };
+        Ok(out.put_pod(pt::RESPOND, &ok)?)
+    }
+
+    impl Open for EndingPlane {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(EndingPlane)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(p::M_REQUEST | p::M_UPSTREAM | p::M_PIECE | p::M_END)
+                .schema(r#"{"type":"object"}"#)
+                .item_text(pt::D_ROOT_TERM, "inline");
+        }
+    }
+
+    impl Plane for EndingPlane {
+        type Session = u32;
+
+        fn request(
+            &self,
+            _h: &Host,
+            req: &PlaneReq<'_>,
+            _body: Bytes<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<u32, Fail> {
+            if req.route == STAYS {
+                respond(out)?;
+                answer(out, b"whole")?;
+                out.put(pt::END, b"")?;
+                let stay = p::DetachRec {
+                    ttl_s: 1,
+                    flags: 0,
+                    _r: 0,
+                };
+                out.put_pod_tail(pt::DETACH, &stay, b"ending-stays")?;
+            } else {
+                out.put_pod(pt::FORWARD, &p::Forward { flags: 0, _r: 0 })?;
+                out.put_fact_text(p::W_MEMBER, "pool")?;
+            }
+            Ok(req.route)
+        }
+
+        fn upstream(
+            &self,
+            _h: &Host,
+            _route: &mut u32,
+            _target: &Target<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            out.put_text(g::H_METHOD, "GET")?;
+            out.put_text(g::H_PATH, "/x")?;
+            Ok(out.put(pt::UP_END, b"")?)
+        }
+
+        fn piece(
+            &self,
+            _h: &Host,
+            route: &mut u32,
+            from: u32,
+            _exchange: u32,
+            flags: u32,
+            bytes: Bytes<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            if from != p::FROM_UPSTREAM || flags & p::P_ERROR != 0 {
+                return Ok(());
+            }
+            if flags & p::P_HEAD != 0 {
+                respond(out)?;
+            }
+            if flags & p::P_BODY != 0 {
+                let body = p::split_head_body(flags, bytes.get());
+                answer(out, body.map_or(bytes.get(), |(_, body)| body))?;
+                if *route == EARLY {
+                    out.put(pt::END, b"")?;
+                }
+            }
+            if flags & p::P_END != 0 && *route == CLOSES {
+                out.put(pt::END, b"")?;
+                out.put(pt::FINISH_CLOSED, b"")?;
+                out.mark_session_closed();
+            }
+            Ok(())
+        }
+
+        fn end(&self, _h: &Host, _route: u32, _out: &mut Out<'_>) -> Result<(), Fail> {
+            ENDS.set(ENDS.get() + 1);
+            Ok(())
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Plane, EndingPlane, name: "engine-ending-plane");
+}
+
+/// What one caller was sent, piece by piece, and whether its answer was cut.
+#[derive(Default)]
+struct Heard {
+    emits: Vec<(u32, Vec<Vec<u8>>)>,
+    /// How many sessions had ended when `E_END` was sent.
+    ends_before: Option<u32>,
+    cut: bool,
+}
+
+impl Heard {
+    fn ended(&self) -> bool {
+        self.emits.iter().any(|(pieces, _)| pieces & t::E_END != 0)
+    }
+}
+
+/// A caller that tells the upstream once a body reached it.
+struct Listening(Heard, std::sync::mpsc::Sender<()>);
+
+impl Respond for Listening {
+    fn emit(&mut self, pieces: u32, _arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+        let parts = parts.iter().map(|part| part.to_vec()).collect();
+        self.0.emits.push((pieces, parts));
+        if pieces & t::E_END != 0 {
+            self.0.ends_before = Some(ending_plane::ENDS.get());
+        }
+        if pieces & t::E_BODY != 0 {
+            let _ = self.1.send(());
+        }
+        Ok(())
+    }
+    async fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cut(&mut self) {
+        self.0.cut = true;
+    }
+}
+
+/// Runs one exchange on `route` against an upstream that writes `first`, then `then` once the caller has a body. `slow`
+/// takes the loop that serves planned exchanges; `revoke_at` revokes the caller's key as the plane states that body.
+fn heard(
+    route: u32,
+    [first, then]: [&'static [u8]; 2],
+    slow: bool,
+    revoke_at: Option<&'static [u8]>,
+) -> Heard {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut serving = super::tests::inline_pool(listener.local_addr().expect("address").port());
+    let (has_body, body_heard) = std::sync::mpsc::channel();
+    let upstream = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().expect("accept");
+        let mut sock = BufReader::new(sock);
+        let _ = sock.read_line(&mut String::new());
+        let _ = sock.get_mut().write_all(first);
+        let _ = body_heard.recv_timeout(Duration::from_secs(5));
+        let _ = sock.get_mut().write_all(then);
+    });
+    let linked = busbar_host::Linked {
+        alias: "engine-line-transport",
+        plugin: &line_transport::PLUGIN,
+    };
+    let image = busbar_host::admit(linked, 0).expect("admit transport");
+    let transport = busbar_host::kinds::Transport::open(&image, "line-tr").expect("transport");
+    let linked = busbar_host::Linked {
+        alias: "engine-ending-plane",
+        plugin: &ending_plane::PLUGIN,
+    };
+    let image = busbar_host::admit(linked, 0).expect("admit plane");
+    let accept = busbar_host::egress::Accept::default();
+    let plane = Plane::open(&image, "ending-pl", b"{}", None, accept).expect("plane");
+    serving = Serving::new(serving.snapshot, plane, Arc::new(transport));
+    serving.has_send_hooks = slow;
+
+    let keys = crate::authn::Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok());
+    let keys = Arc::new(keys);
+    let mint = crate::authn::Mint {
+        grants: vec![("allowed_inline".into(), r#"["pool"]"#.into())],
+        ..Default::default()
+    };
+    let (key, token) = keys.mint(mint).expect("mints");
+    let (_, _, held) = keys.verified(&token).expect("verifies");
+    if let Some(at) = revoke_at {
+        let (keys, id) = (Arc::clone(&keys), key.id.clone());
+        ending_plane::ON_BODY.set(Some(Box::new(move |body| {
+            if body == at {
+                keys.revoke(&id).expect("revokes").expect("known key");
+            }
+        })));
+    }
+    ending_plane::ENDS.set(0);
+
+    let ledger = Ledger::default();
+    let meter = Meter {
+        key: Some(&key.id),
+        keys: Some(&keys),
+        held: Some((&held, &[])),
+        ..meter(&ledger)
+    };
+    let grants = Grants::stated([("allowed_inline", vec!["pool".to_owned()])]);
+    let route = Route {
+        id: route,
+        scope: if route == ending_plane::STAYS {
+            0
+        } else {
+            p::SCOPE_WALK
+        },
+        ..Route::default()
+    };
+    let mut head = Reply::new();
+    head.put_text(g::H_METHOD, "GET").expect("method");
+    head.put_text(g::H_PATH, "/x").expect("path");
+    let request = Request {
+        head: head.as_bytes().to_vec(),
+        ..Request::default()
+    };
+    let mut out = Listening(Heard::default(), has_body);
+    let rt = busbar_host::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let caller = (&grants, Some("alice"), &[][..]);
+        let served = Box::pin(run(&serving, &route, &request, 1, caller, meter, &mut out));
+        tokio::time::timeout(Duration::from_secs(20), served)
+            .await
+            .expect("the exchange ends");
+    });
+    ending_plane::ON_BODY.set(None);
+    let Listening(heard, waits) = out;
+    drop(waits);
+    // An exchange that asked no upstream leaves it accepting: let it go.
+    let _ = std::net::TcpStream::connect(("127.0.0.1", serving.snapshot.members[0].port));
+    drop((rt, serving));
+    upstream.join().expect("its connection was let go");
+    heard
+}
+
+/// The caller's `E_END` is a statement that the whole answer stands: a session that goes on past it may still refuse to,
+/// so it goes out after the session's own end, not as soon as the plane says it.
+#[test]
+fn an_answer_ends_only_once_its_session_did() {
+    for slow in [false, true] {
+        let upstream = [&b"head\nbody:hi\n"[..], b"end\n"];
+        let heard = heard(ending_plane::EARLY, upstream, slow, None);
+        assert_eq!(heard.ends_before, Some(1), "slow {slow}: {:?}", heard.emits);
+        assert!(!heard.cut);
+    }
+}
+
+/// An answer the plane ended before its upstream failed is cut, never ended cleanly.
+#[test]
+fn an_upstream_that_fails_after_the_planes_end_ends_no_answer() {
+    for slow in [false, true] {
+        let upstream = [&b"head\nbody:hi\n"[..], b"fail\n"];
+        let heard = heard(ending_plane::EARLY, upstream, slow, None);
+        assert!(!heard.ended(), "slow {slow}: {:?}", heard.emits);
+        assert!(heard.cut);
+    }
+}
+
+/// A key revoked while its answer is made gets no clean end, on an upstream's answer or on one that stays detached.
+#[test]
+fn a_revoked_key_gets_no_end() {
+    let upstream = [&b"head\nbody:hi\n"[..], b"end\n"];
+    let answered = heard(ending_plane::EARLY, upstream, true, Some(b"hi"));
+    assert!(!answered.ended() && answered.cut, "{:?}", answered.emits);
+
+    let detached = heard(ending_plane::STAYS, [b"", b""], false, Some(b"whole"));
+    assert!(!detached.ended() && detached.cut, "{:?}", detached.emits);
+}
+
+/// The last body and the end go out in one piece once nothing is left that can fail the answer.
+#[test]
+fn the_last_body_carries_the_end() {
+    for slow in [false, true] {
+        let upstream = [&b"head\nbody:hi\n"[..], b"last:yo\n"];
+        let heard = heard(ending_plane::CLOSES, upstream, slow, None);
+        let (pieces, parts) = heard.emits.last().expect("an answer");
+        assert_eq!(*pieces, t::E_BODY | t::E_END, "slow {slow}");
+        assert_eq!(parts[0], b"yo");
+        assert!(!heard.cut);
+    }
+}
