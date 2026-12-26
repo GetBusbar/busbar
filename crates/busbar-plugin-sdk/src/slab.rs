@@ -523,6 +523,101 @@ const INLINE_PARTS: usize = 8;
 #[cfg(feature = "answer-slab")]
 const INLINE_PAIRS: usize = 16;
 
+/// One entry of a [`SlabBuilder`] list, and the value its unused inline slots hold.
+#[cfg(feature = "answer-slab")]
+trait Entry: Copy {
+    const BLANK: Self;
+}
+
+#[cfg(feature = "answer-slab")]
+impl Entry for FactEntry<'_> {
+    const BLANK: Self = Self {
+        key: 0,
+        val: FactVal::U64(0),
+    };
+}
+
+#[cfg(feature = "answer-slab")]
+impl Entry for UsageEntry<'_> {
+    const BLANK: Self = Self {
+        name: "",
+        micros: 0,
+    };
+}
+
+#[cfg(feature = "answer-slab")]
+impl Entry for PartEntry<'_> {
+    const BLANK: Self = Self {
+        stream: 0,
+        cls: 0,
+        flags: 0,
+        raw_off: 0,
+        raw_len: 0,
+        bytes: &[],
+        secret: false,
+        has_span: false,
+    };
+}
+
+#[cfg(feature = "answer-slab")]
+impl Entry for PairEntry<'_> {
+    const BLANK: Self = Self {
+        name: "",
+        value: &[],
+        known_id: 0,
+        flags: 0,
+    };
+}
+
+/// One list of a [`SlabBuilder`]: up to `N` entries inline, the rest in `spill`. The inline slots are
+/// written at the first push, so an operation pays only for the lists it states.
+#[cfg(feature = "answer-slab")]
+struct Entries<T, const N: usize> {
+    inline: Option<[T; N]>,
+    len: usize,
+    spill: Vec<T>,
+}
+
+#[cfg(feature = "answer-slab")]
+impl<T: Entry, const N: usize> Entries<T, N> {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            inline: None,
+            len: 0,
+            spill: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, entry: T) {
+        let slots = match &mut self.inline {
+            Some(slots) => slots,
+            unwritten => unwritten.insert(const { [T::BLANK; N] }),
+        };
+        if let Some(slot) = slots.get_mut(self.len) {
+            *slot = entry;
+            self.len += 1;
+        } else {
+            self.spill.push(entry);
+        }
+    }
+
+    #[inline]
+    fn count(&self) -> Result<usize, Full> {
+        self.len.checked_add(self.spill.len()).ok_or(Full)
+    }
+
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        let inline = match &self.inline {
+            Some(slots) => &slots[..self.len],
+            None => &[],
+        };
+        inline.iter().chain(&self.spill)
+    }
+}
+
 /// Zero-allocation (inline stack-backed) plugin-side builder for `tag::ANSWER_SLAB`.
 ///
 /// Gated behind feature `answer-slab` so "stamping follows use": only plugins that enable the
@@ -540,18 +635,10 @@ pub struct SlabBuilder<'a> {
     path: &'a str,
     body: &'a [u8],
     body_secret: bool,
-    facts: [FactEntry<'a>; INLINE_FACTS],
-    facts_len: usize,
-    facts_spill: Vec<FactEntry<'a>>,
-    usage: [UsageEntry<'a>; INLINE_USAGE],
-    usage_len: usize,
-    usage_spill: Vec<UsageEntry<'a>>,
-    parts: [PartEntry<'a>; INLINE_PARTS],
-    parts_len: usize,
-    parts_spill: Vec<PartEntry<'a>>,
-    pairs: [PairEntry<'a>; INLINE_PAIRS],
-    pairs_len: usize,
-    pairs_spill: Vec<PairEntry<'a>>,
+    facts: Entries<FactEntry<'a>, INLINE_FACTS>,
+    usage: Entries<UsageEntry<'a>, INLINE_USAGE>,
+    parts: Entries<PartEntry<'a>, INLINE_PARTS>,
+    pairs: Entries<PairEntry<'a>, INLINE_PAIRS>,
     ext_count: u16,
     ext_bytes: &'a [u8],
     ext_secret: bool,
@@ -576,38 +663,10 @@ impl<'a> SlabBuilder<'a> {
             path: "",
             body: &[],
             body_secret: false,
-            facts: [FactEntry {
-                key: 0,
-                val: FactVal::U64(0),
-            }; INLINE_FACTS],
-            facts_len: 0,
-            facts_spill: Vec::new(),
-            usage: [UsageEntry {
-                name: "",
-                micros: 0,
-            }; INLINE_USAGE],
-            usage_len: 0,
-            usage_spill: Vec::new(),
-            parts: [PartEntry {
-                stream: 0,
-                cls: 0,
-                flags: 0,
-                raw_off: 0,
-                raw_len: 0,
-                bytes: &[],
-                secret: false,
-                has_span: false,
-            }; INLINE_PARTS],
-            parts_len: 0,
-            parts_spill: Vec::new(),
-            pairs: [PairEntry {
-                name: "",
-                value: &[],
-                known_id: 0,
-                flags: 0,
-            }; INLINE_PAIRS],
-            pairs_len: 0,
-            pairs_spill: Vec::new(),
+            facts: Entries::new(),
+            usage: Entries::new(),
+            parts: Entries::new(),
+            pairs: Entries::new(),
             ext_count: 0,
             ext_bytes: &[],
             ext_secret: false,
@@ -739,24 +798,14 @@ impl<'a> SlabBuilder<'a> {
         if let FactVal::Text(s) = e.val {
             self.add_len(0, s.len());
         }
-        if let Some(s) = self.facts.get_mut(self.facts_len) {
-            *s = e;
-            self.facts_len += 1;
-        } else {
-            self.facts_spill.push(e);
-        }
+        self.facts.push(e);
         self
     }
 
     #[inline]
     fn push_usage(&mut self, e: UsageEntry<'a>) -> &mut Self {
         self.add_len(0, e.name.len());
-        if let Some(s) = self.usage.get_mut(self.usage_len) {
-            *s = e;
-            self.usage_len += 1;
-        } else {
-            self.usage_spill.push(e);
-        }
+        self.usage.push(e);
         self
     }
 
@@ -765,12 +814,7 @@ impl<'a> SlabBuilder<'a> {
         if e.has_span {
             self.add_len(if e.secret { 2 } else { 1 }, e.bytes.len());
         }
-        if let Some(s) = self.parts.get_mut(self.parts_len) {
-            *s = e;
-            self.parts_len += 1;
-        } else {
-            self.parts_spill.push(e);
-        }
+        self.parts.push(e);
         self
     }
 
@@ -787,12 +831,7 @@ impl<'a> SlabBuilder<'a> {
             1
         };
         self.add_len(slot, e.value.len());
-        if let Some(s) = self.pairs.get_mut(self.pairs_len) {
-            *s = e;
-            self.pairs_len += 1;
-        } else {
-            self.pairs_spill.push(e);
-        }
+        self.pairs.push(e);
         self
     }
 
@@ -1047,22 +1086,10 @@ impl<'a> SlabBuilder<'a> {
 
     /// Writes this slab atomically into any `RawWrite` sink (host `Out`, `Reply`, `Fixed`, etc.).
     pub(crate) fn finish_raw<W: RawWrite + ?Sized>(&self, out: &mut W) -> Result<(), Full> {
-        let n_facts = self
-            .facts_len
-            .checked_add(self.facts_spill.len())
-            .ok_or(Full)?;
-        let n_usage = self
-            .usage_len
-            .checked_add(self.usage_spill.len())
-            .ok_or(Full)?;
-        let n_parts = self
-            .parts_len
-            .checked_add(self.parts_spill.len())
-            .ok_or(Full)?;
-        let n_pairs = self
-            .pairs_len
-            .checked_add(self.pairs_spill.len())
-            .ok_or(Full)?;
+        let n_facts = self.facts.count()?;
+        let n_usage = self.usage.count()?;
+        let n_parts = self.parts.count()?;
+        let n_pairs = self.pairs.count()?;
         let extra_method_ext = usize::from(self.custom_method.is_some());
         let total_ext_count = usize::from(self.ext_count)
             .checked_add(extra_method_ext)
@@ -1072,11 +1099,6 @@ impl<'a> SlabBuilder<'a> {
         let np = u16::try_from(n_parts).map_err(|_| Full)?;
         let nr = u16::try_from(n_pairs).map_err(|_| Full)?;
         let ne = u16::try_from(total_ext_count).map_err(|_| Full)?;
-
-        let facts_iter = || self.facts[..self.facts_len].iter().chain(&self.facts_spill);
-        let usage_iter = || self.usage[..self.usage_len].iter().chain(&self.usage_spill);
-        let parts_iter = || self.parts[..self.parts_len].iter().chain(&self.parts_spill);
-        let pairs_iter = || self.pairs[..self.pairs_len].iter().chain(&self.pairs_spill);
 
         if self.len_overflow {
             return Err(Full);
@@ -1191,22 +1213,17 @@ impl<'a> SlabBuilder<'a> {
             len: usize,
         }
         impl<W: RawWrite + ?Sized> Stage<'_, W> {
+            /// Stages `bytes` when they fit in the room left; otherwise they go straight to `out`, after
+            /// what is staged.
             #[inline]
             fn push(&mut self, bytes: &[u8]) {
-                if bytes.is_empty() {
-                    return;
-                }
-                if self.len + bytes.len() <= self.buf.len() {
-                    self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-                    self.len += bytes.len();
+                let end = self.len.saturating_add(bytes.len());
+                if let Some(free) = self.buf.get_mut(self.len..end) {
+                    free.copy_from_slice(bytes);
+                    self.len = end;
                 } else {
                     self.flush();
-                    if bytes.len() <= self.buf.len() {
-                        self.buf[..bytes.len()].copy_from_slice(bytes);
-                        self.len = bytes.len();
-                    } else {
-                        self.out.append(bytes);
-                    }
+                    self.out.append(bytes);
                 }
             }
             #[inline]
@@ -1232,7 +1249,7 @@ impl<'a> SlabBuilder<'a> {
         } else {
             0
         };
-        for f in facts_iter() {
+        for f in self.facts.iter() {
             let slot = match f.val {
                 FactVal::U64(v) => FactSlot {
                     key: f.key,
@@ -1254,7 +1271,7 @@ impl<'a> SlabBuilder<'a> {
             };
             stage.push(slot.as_bytes());
         }
-        for u in usage_iter() {
+        for u in self.usage.iter() {
             let sp = Span {
                 off: t_off,
                 len: u.name.len() as u32,
@@ -1279,7 +1296,7 @@ impl<'a> SlabBuilder<'a> {
         } else {
             secret_at as u32
         };
-        for p in parts_iter() {
+        for p in self.parts.iter() {
             let sp = if !p.has_span {
                 Span {
                     off: p.raw_off,
@@ -1310,7 +1327,7 @@ impl<'a> SlabBuilder<'a> {
                 .as_bytes(),
             );
         }
-        for p in pairs_iter() {
+        for p in self.pairs.iter() {
             let ns = if p.name.is_empty() {
                 Span::EMPTY
             } else {
@@ -1367,20 +1384,21 @@ impl<'a> SlabBuilder<'a> {
             stage.flush();
             stage.out.append_secret(self.path.as_bytes());
         }
-        for f in facts_iter() {
-            if let FactVal::Text(s) = f.val {
-                stage.push(s.as_bytes());
+        // A list with no public byte is not walked for one (`list_lens` counted them as they were pushed).
+        if self.list_lens[0] != 0 {
+            for f in self.facts.iter() {
+                if let FactVal::Text(s) = f.val {
+                    stage.push(s.as_bytes());
+                }
             }
-        }
-        for u in usage_iter() {
-            stage.push(u.name.as_bytes());
-        }
-        for p in pairs_iter() {
-            if !p.name.is_empty() {
+            for u in self.usage.iter() {
+                stage.push(u.name.as_bytes());
+            }
+            for p in self.pairs.iter() {
                 stage.push(p.name.as_bytes());
-            }
-            if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 != 0 {
-                stage.push(p.value);
+                if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 != 0 {
+                    stage.push(p.value);
+                }
             }
         }
 
@@ -1388,28 +1406,31 @@ impl<'a> SlabBuilder<'a> {
         if has_body && !self.body_secret {
             stage.push(self.body);
         }
-        for p in parts_iter() {
-            if p.has_span && !p.secret {
-                stage.push(p.bytes);
+        if self.list_lens[1] != 0 {
+            for p in self.parts.iter() {
+                if p.has_span && !p.secret {
+                    stage.push(p.bytes);
+                }
             }
-        }
-        for p in pairs_iter() {
-            if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 == 0 {
-                stage.push(p.value);
+            for p in self.pairs.iter() {
+                if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 == 0 {
+                    stage.push(p.value);
+                }
             }
         }
         stage.flush();
 
-        // Secret region `[secret_at..arena_len)`: written exclusively via `append_secret`.
+        // Secret region `[secret_at..arena_len)`: written exclusively via `append_secret`, an empty secret
+        // too, which is what marks a `Reply` as holding custody bytes.
         if has_body && self.body_secret {
             stage.out.append_secret(self.body);
         }
-        for p in parts_iter() {
+        for p in self.parts.iter() {
             if p.has_span && p.secret {
                 stage.out.append_secret(p.bytes);
             }
         }
-        for p in pairs_iter() {
+        for p in self.pairs.iter() {
             if p.flags & pair_flags::PUBLIC == 0 {
                 stage.out.append_secret(p.value);
             }
@@ -1586,7 +1607,8 @@ pub struct ValidatedSlab<'o> {
     header: AnswerSlab,
     text: &'o str,
     arena: &'o [u8],
-    facts_off: usize,
+    /// [`Self::pairs_bound`] of a transport slab, summed while its pairs were checked.
+    pairs_bound: usize,
     usage_off: usize,
     parts_off: usize,
     pairs_off: usize,
@@ -1675,7 +1697,8 @@ impl<'o> ValidatedSlab<'o> {
     #[inline]
     pub fn facts(&self) -> impl ExactSizeIterator<Item = FactSlot> + 'o {
         let len = usize::from(self.header.n_facts) * size_of::<FactSlot>();
-        self.bytes[self.facts_off..self.facts_off + len]
+        let facts_off = self.header.lists_at as usize;
+        self.bytes[facts_off..facts_off + len]
             .as_chunks::<{ size_of::<FactSlot>() }>()
             .0
             .iter()
@@ -1729,11 +1752,32 @@ impl<'o> ValidatedSlab<'o> {
                 (name, value, p)
             })
     }
+
+    /// The most bytes this slab's pairs take as `PAIR` records: `24 + name + value` each, saturating. A
+    /// transport slab's was summed by its validation; only transport heads are encoded, so a plane
+    /// slab's is walked for here.
+    #[inline]
+    pub fn pairs_bound(&self) -> usize {
+        if op::is_transport(self.header.op) {
+            return self.pairs_bound;
+        }
+        self.pairs().fold(0, |n, (name, value, _)| {
+            add_pair_bound(n, name.len(), value.len())
+        })
+    }
+}
+
+/// `n` and the most bytes one `PAIR` record of these lengths takes.
+#[inline]
+const fn add_pair_bound(n: usize, name_len: usize, value_len: usize) -> usize {
+    n.saturating_add(24)
+        .saturating_add(name_len)
+        .saturating_add(value_len)
 }
 
 /// Safe byte upper bound for encoding `slab` as head records via [`encode_slab_head_into`].
 pub fn slab_head_encoded_bound(slab: ValidatedSlab<'_>) -> usize {
-    let mut n = 32usize;
+    let mut n = 32usize.saturating_add(slab.pairs_bound());
     if let Some(m) = slab.method_str() {
         n = n.saturating_add(16).saturating_add(m.len());
     }
@@ -1746,12 +1790,6 @@ pub fn slab_head_encoded_bound(slab: ValidatedSlab<'_>) -> usize {
                 .saturating_add(16)
                 .saturating_add(Span::unpack_u64(f.value).len as usize);
         }
-    }
-    for (name, val, _) in slab.pairs() {
-        n = n
-            .saturating_add(24)
-            .saturating_add(name.len())
-            .saturating_add(val.len());
     }
     n
 }
@@ -1896,6 +1934,34 @@ fn check_msg_flags(f: u32) -> Result<(), RecErr> {
     }
 }
 
+/// Whether the padding `bytes[from..to]` is all zero, compared as `u64` words. Every pad lies behind the
+/// 88-byte header, so the word it ends in is there to load whole; a short pad is that word's last bytes.
+#[inline]
+fn zero_pad(bytes: &[u8], from: usize, to: usize) -> bool {
+    let len = to - from;
+    if len == 0 {
+        return true;
+    }
+    let Some(last) = bytes[..to].last_chunk::<8>() else {
+        return false;
+    };
+    let last = u64::from_le_bytes(*last);
+    if len < 8 {
+        return last >> (64 - 8 * len) == 0;
+    }
+    let words = bytes[from..to].as_chunks::<8>().0;
+    last == 0 && words.iter().all(|word| u64::from_le_bytes(*word) == 0)
+}
+
+/// The slots of one list, `bytes[from..to]`; an empty list is not looked at.
+#[inline]
+fn list_slots<const N: usize>(bytes: &[u8], from: usize, to: usize) -> &[[u8; N]] {
+    if from == to {
+        return &[];
+    }
+    bytes[from..to].as_chunks::<N>().0
+}
+
 /// Single-pass host validator for `tag::ANSWER_SLAB` payload bytes.
 ///
 /// Validates header version/reserved/op/flags, all slot bounds and zero padding, single-pass UTF-8
@@ -1934,18 +2000,14 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         .checked_mul(size_of::<PairSlot>())
         .ok_or(RecErr::Size)?;
 
-    let facts_off = lists_at;
-    let usage_off = facts_off.checked_add(facts_bytes).ok_or(RecErr::Size)?;
+    let usage_off = lists_at.checked_add(facts_bytes).ok_or(RecErr::Size)?;
     let parts_off = usage_off.checked_add(usage_bytes).ok_or(RecErr::Size)?;
     let pairs_off = parts_off.checked_add(parts_bytes).ok_or(RecErr::Size)?;
     let lists_end = pairs_off.checked_add(pairs_bytes).ok_or(RecErr::Size)?;
     if lists_end > arena_at || arena_at > bytes.len() {
         return Err(RecErr::Size);
     }
-    if bytes[size_of::<AnswerSlab>()..lists_at]
-        .iter()
-        .any(|&b| b != 0)
-        || bytes[lists_end..arena_at].iter().any(|&b| b != 0)
+    if !zero_pad(bytes, size_of::<AnswerSlab>(), lists_at) || !zero_pad(bytes, lists_end, arena_at)
     {
         return Err(RecErr::Reserved);
     }
@@ -1967,7 +2029,7 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         if ext_at < arena_end || !ext_at.is_multiple_of(8) || ext_at > bytes.len() {
             return Err(RecErr::Size);
         }
-        if bytes[arena_end..ext_at].iter().any(|&b| b != 0) {
+        if !zero_pad(bytes, arena_end, ext_at) {
             return Err(RecErr::Reserved);
         }
     }
@@ -2002,14 +2064,12 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         return Err(RecErr::Size);
     }
 
-    for chunk in bytes[facts_off..usage_off]
-        .as_chunks::<{ size_of::<FactSlot>() }>()
-        .0
-    {
+    let transport = op::is_transport(h.op);
+    for chunk in list_slots::<{ size_of::<FactSlot>() }>(bytes, lists_at, usage_off) {
         let f = FactSlot::read_from_prefix(chunk)
             .map_err(|_| RecErr::Size)?
             .0;
-        if op::is_transport(h.op) {
+        if transport {
             if f.kind != fact_kind::TEXT
                 || (f.key != u32::from(g::H_SCHEME) && f.key != u32::from(g::H_AUTHORITY))
             {
@@ -2027,10 +2087,7 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         }
     }
 
-    for chunk in bytes[usage_off..parts_off]
-        .as_chunks::<{ size_of::<UsageSlot>() }>()
-        .0
-    {
+    for chunk in list_slots::<{ size_of::<UsageSlot>() }>(bytes, usage_off, parts_off) {
         let u = UsageSlot::read_from_prefix(chunk)
             .map_err(|_| RecErr::Size)?
             .0;
@@ -2042,10 +2099,7 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
 
     let mut any_secret_part = false;
     let mut part_mask = 0u16;
-    for chunk in bytes[parts_off..pairs_off]
-        .as_chunks::<{ size_of::<PartSlot>() }>()
-        .0
-    {
+    for chunk in list_slots::<{ size_of::<PartSlot>() }>(bytes, parts_off, pairs_off) {
         let p = PartSlot::read_from_prefix(chunk)
             .map_err(|_| RecErr::Size)?
             .0;
@@ -2060,15 +2114,15 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         return Err(RecErr::Size);
     }
 
-    let mut pair_flags_seen = 0u8;
-    for chunk in bytes[pairs_off..lists_end]
-        .as_chunks::<{ size_of::<PairSlot>() }>()
-        .0
-    {
+    let (mut pair_flags_seen, mut pairs_bound) = (0u8, 0usize);
+    for chunk in list_slots::<{ size_of::<PairSlot>() }>(bytes, pairs_off, lists_end) {
         let p = PairSlot::read_from_prefix(chunk)
             .map_err(|_| RecErr::Size)?
             .0;
-        check_pair(&h, &p, text)?;
+        let name_len = check_pair(&h, &p, text)?;
+        if transport {
+            pairs_bound = add_pair_bound(pairs_bound, name_len, p.value.len as usize);
+        }
         pair_flags_seen |= if p.flags & pair_flags::UPSTREAM != 0 {
             1
         } else {
@@ -2119,7 +2173,7 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         header: h,
         text,
         arena,
-        facts_off,
+        pairs_bound,
         usage_off,
         parts_off,
         pairs_off,
@@ -2359,7 +2413,8 @@ fn check_part(h: &AnswerSlab, p: &PartSlot) -> Result<bool, RecErr> {
     Ok(touches_secret)
 }
 
-fn check_pair(h: &AnswerSlab, p: &PairSlot, text: &str) -> Result<(), RecErr> {
+/// Checks one pair slot; the length of the name it states (its own, or its known id's) is the answer.
+fn check_pair(h: &AnswerSlab, p: &PairSlot, text: &str) -> Result<usize, RecErr> {
     if p.flags & !pair_flags::ALL != 0 {
         return Err(RecErr::Size);
     }
@@ -2414,7 +2469,7 @@ fn check_pair(h: &AnswerSlab, p: &PairSlot, text: &str) -> Result<(), RecErr> {
     } else if p.value.len > 0 && p.value.off < h.secret_at {
         return Err(RecErr::Size);
     }
-    Ok(())
+    Ok(name.len())
 }
 
 #[cfg(test)]

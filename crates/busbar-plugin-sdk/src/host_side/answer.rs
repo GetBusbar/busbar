@@ -214,8 +214,17 @@ impl<'o> Unwalked<'o> {
         self,
         decode: impl FnOnce(Records<'o>) -> Result<T, FaultReason>,
     ) -> Result<T, Refusal> {
-        let recs = Records::new(self.whole.get(self.at..).unwrap_or(&[]));
-        match decode(recs) {
+        self.judged(decode(self.records()))
+    }
+
+    /// The records the walk meets (an opener's leading `TOKEN` is already behind them).
+    pub(crate) fn records(&self) -> Records<'o> {
+        Records::new(self.whole.get(self.at..).unwrap_or(&[]))
+    }
+
+    /// A decoder's verdict on the whole of [`Self::records`], as [`Self::walk`] answers it.
+    pub(crate) fn judged<T>(&self, decoded: Result<T, FaultReason>) -> Result<T, Refusal> {
+        match decoded {
             Ok(done) => {
                 // Test builds re-walk: a decoder that passed a record the envelope refuses is a bug here.
                 debug_assert_eq!(

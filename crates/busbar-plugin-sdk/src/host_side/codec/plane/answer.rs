@@ -760,11 +760,15 @@ fn decode_plane_slab<'o>(
             sink(PlaneOut::UpOriginPath);
         }
     }
-    for (name, val, pair) in slab.pairs() {
-        let is_up = pair.flags & pair_flags::UPSTREAM != 0
-            || (upstream && pair.flags & pair_flags::TRAILER == 0);
-        if is_up {
-            sink(PlaneOut::Header(name, val));
+    // A walk that would hand over nothing is not made: the validator saw which directions and message
+    // classes the slots state.
+    if upstream || slab.has_upstream_pair() {
+        for (name, val, pair) in slab.pairs() {
+            let is_up = pair.flags & pair_flags::UPSTREAM != 0
+                || (upstream && pair.flags & pair_flags::TRAILER == 0);
+            if is_up {
+                sink(PlaneOut::Header(name, val));
+            }
         }
     }
     if f & sf::UP_BODY_UNCHANGED != 0 {
@@ -775,12 +779,14 @@ fn decode_plane_slab<'o>(
     if f & sf::UP_OPEN != 0 {
         sink(PlaneOut::UpOpen);
     }
-    for part in slab.parts() {
-        if part.cls == part_cls::PLANE_UP_MSG {
-            sink(PlaneOut::UpMsg {
-                flags: part.flags,
-                bytes: slab.bytes_span(part.bytes),
-            });
+    if pmask & (1u16 << part_cls::PLANE_UP_MSG) != 0 {
+        for part in slab.parts() {
+            if part.cls == part_cls::PLANE_UP_MSG {
+                sink(PlaneOut::UpMsg {
+                    flags: part.flags,
+                    bytes: slab.bytes_span(part.bytes),
+                });
+            }
         }
     }
     if f & sf::UP_END != 0 {
@@ -793,7 +799,7 @@ fn decode_plane_slab<'o>(
     if f & sf::RESPOND != 0 {
         sink(PlaneOut::Respond { status: hdr.status });
     }
-    if !upstream {
+    if !upstream && slab.has_non_upstream_pair() {
         for (name, val, pair) in slab.pairs() {
             if pair.flags & (pair_flags::UPSTREAM | pair_flags::TRAILER) == 0 {
                 sink(PlaneOut::Header(name, val));
@@ -805,12 +811,14 @@ fn decode_plane_slab<'o>(
     } else if f & sf::BODY != 0 {
         sink(PlaneOut::Body(slab.bytes_span(hdr.body)));
     }
-    for part in slab.parts() {
-        if part.cls == part_cls::PLANE_MSG {
-            sink(PlaneOut::Msg {
-                flags: part.flags,
-                bytes: slab.bytes_span(part.bytes),
-            });
+    if pmask & (1u16 << part_cls::PLANE_MSG) != 0 {
+        for part in slab.parts() {
+            if part.cls == part_cls::PLANE_MSG {
+                sink(PlaneOut::Msg {
+                    flags: part.flags,
+                    bytes: slab.bytes_span(part.bytes),
+                });
+            }
         }
     }
     if f & sf::TRAILERS != 0 {
