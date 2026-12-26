@@ -400,6 +400,7 @@ impl Signer {
         token.push('.');
         push_base64url(&mut token, &signature);
         if token.len() > DELEGATE_MAX {
+            drop(crate::snapshot::Secret(token));
             return Err(TOO_LARGE);
         }
         Ok((id, token))
