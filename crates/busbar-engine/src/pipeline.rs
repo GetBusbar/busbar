@@ -58,10 +58,11 @@ const PIECE: usize = 64 * 1024;
 
 use crate::trust::cached_wall_ms as lane_now_ms;
 
-/// Cache-line-isolated `AtomicUsize` (eliminates false sharing on hot counters like `Node::inflight`).
+/// Cache-line-isolated `AtomicUsize` (eliminates false sharing on hot counters like `Node::inflight` and the audit intake's).
 #[repr(align(128))]
 #[derive(Debug, Default)]
-struct AlignedAtomicUsize(AtomicUsize);
+pub(crate) struct AlignedAtomicUsize(AtomicUsize);
+impl_one! { impl std::ops::Deref for AlignedAtomicUsize { type Target = AtomicUsize; fn deref(&self) -> &AtomicUsize { &self.0 } } }
 
 #[repr(align(128))]
 #[derive(Debug, Default)]
