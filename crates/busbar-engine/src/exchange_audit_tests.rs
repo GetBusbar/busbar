@@ -1043,3 +1043,25 @@ fn push_output_tail_and_holdback_truncate_wipe_evicted_bytes() {
         "truncated suffix bytes after holdback split must be wiped in spare capacity"
     );
 }
+
+/// A `Connection` option the first pass did not know of drops a field on the second, shorter one: what the first pass
+/// wrote past it is wiped, not left in the scratch.
+#[test]
+fn the_head_scratch_keeps_nothing_of_a_field_its_second_pass_drops() {
+    let secret = [b'S'; 200];
+    let mut head = Reply::new();
+    head.put_pair(g::PAIR, "x-session", &secret).expect("pair");
+    head.put_pair(g::PAIR, "connection", b"x-session")
+        .expect("pair");
+    let mut scratch = [0u8; 1024];
+    let len = encode_upstream_head(Records::new(head.as_bytes()), 200, &mut scratch);
+    let kept: Vec<u16> = Records::new(&scratch[..len])
+        .flatten()
+        .map(|rec| rec.tag)
+        .collect();
+    assert_eq!(kept, [g::H_STATUS], "the nominated field is dropped");
+    assert!(
+        scratch[len..].iter().all(|&b| b == 0),
+        "the first pass left the dropped field in the scratch"
+    );
+}
