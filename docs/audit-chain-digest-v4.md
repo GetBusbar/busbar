@@ -16,8 +16,7 @@ unique. Nodes share one store, and a monotonic reading compares only against rea
 that took it, so `node` — which node sealed the record — follows `mono` directly (the fixed record's
 WHEN is "wall + monotonic, node"). Relative to `v2`, `v4` drops `currency`, adds those two number fields and the two per-hook fields
 `hooks[].head` and `hooks[].failed`, and renames or reorders nothing; the signature domain is
-unchanged. No `v1` or `v3` page is published. A `v2` record is checked by
-[`audit-chain-digest-v2.md`](audit-chain-digest-v2.md). Every record in a range body names the
+unchanged. No `v1` or `v3` page is published. Every record in a range body names the
 recipe it was sealed under in its own `recipe` member, so a window that straddles the change says
 which page checks which record.
 

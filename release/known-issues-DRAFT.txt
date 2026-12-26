@@ -1,2 +1,0 @@
-# Known issues for the engine rc (D-RC-WAIVER). One line per entry of ci/known-failures.txt, same order. ci/known-failures.txt is empty (true green), so there are no known issues to list.
-# <test id> TAB [category, USER-VISIBLE if a QA user can hit it] one-line reason. Owners correct their clusters; the owner signs the final release/known-issues-<tag>.txt.
