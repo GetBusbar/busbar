@@ -328,16 +328,11 @@ pub mod method {
 
     #[inline]
     pub const fn as_str(id: u16) -> Option<&'static str> {
-        match id {
-            GET => Some("GET"),
-            POST => Some("POST"),
-            PUT => Some("PUT"),
-            DELETE => Some("DELETE"),
-            PATCH => Some("PATCH"),
-            HEAD => Some("HEAD"),
-            OPTIONS => Some("OPTIONS"),
-            CONNECT => Some("CONNECT"),
-            TRACE => Some("TRACE"),
+        const NAMES: [&str; 9] = [
+            "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE",
+        ];
+        match (id as usize).checked_sub(1) {
+            Some(idx) if idx < NAMES.len() => Some(NAMES[idx]),
             _ => None,
         }
     }
@@ -354,30 +349,33 @@ pub mod known_header {
 
     #[inline]
     pub const fn as_str(id: u16) -> Option<&'static str> {
-        match id {
-            HOST => Some("host"),
-            CONTENT_TYPE => Some("content-type"),
-            CONTENT_LENGTH => Some("content-length"),
-            TRANSFER_ENCODING => Some("transfer-encoding"),
-            CONNECTION => Some("connection"),
-            ACCEPT => Some("accept"),
-            ACCEPT_ENCODING => Some("accept-encoding"),
-            DATE => Some("date"),
-            SERVER => Some("server"),
-            VARY => Some("vary"),
-            CACHE_CONTROL => Some("cache-control"),
-            RETRY_AFTER => Some("retry-after"),
-            X_REQUEST_ID => Some("x-request-id"),
-            X_CONTENT_TYPE_OPTIONS => Some("x-content-type-options"),
-            STRICT_TRANSPORT_SECURITY => Some("strict-transport-security"),
-            X_BUSBAR_ROUTE_POLICY => Some("x-busbar-route-policy"),
-            X_BUSBAR_ROUTE_TARGET => Some("x-busbar-route-target"),
-            AUTHORIZATION => Some("authorization"),
-            COOKIE => Some("cookie"),
-            SET_COOKIE => Some("set-cookie"),
-            USER_AGENT => Some("user-agent"),
-            LOCATION => Some("location"),
-            CONTENT_ENCODING => Some("content-encoding"),
+        const NAMES: [&str; 23] = [
+            "host",
+            "content-type",
+            "content-length",
+            "transfer-encoding",
+            "connection",
+            "accept",
+            "accept-encoding",
+            "date",
+            "server",
+            "vary",
+            "cache-control",
+            "retry-after",
+            "x-request-id",
+            "x-content-type-options",
+            "strict-transport-security",
+            "x-busbar-route-policy",
+            "x-busbar-route-target",
+            "authorization",
+            "cookie",
+            "set-cookie",
+            "user-agent",
+            "location",
+            "content-encoding",
+        ];
+        match (id as usize).checked_sub(1) {
+            Some(idx) if idx < NAMES.len() => Some(NAMES[idx]),
             _ => None,
         }
     }
@@ -433,33 +431,8 @@ pub mod known_header {
 /// Strict allowlist of non-secret public HTTP headers permitted below `secret_at` (Q24 custody).
 #[inline]
 pub fn is_public_header(name: &str) -> bool {
-    let b = name.as_bytes();
-    let Some(&first) = b.first() else {
-        return false;
-    };
-    match (b.len(), first | 0x20) {
-        (4, b'd') => name.eq_ignore_ascii_case("date"),
-        (4, b'v') => name.eq_ignore_ascii_case("vary"),
-        (4, b'h') => name.eq_ignore_ascii_case("host"),
-        (6, b's') => name.eq_ignore_ascii_case("server"),
-        (6, b'a') => name.eq_ignore_ascii_case("accept"),
-        (10, b'c') => name.eq_ignore_ascii_case("connection"),
-        (11, b'r') => name.eq_ignore_ascii_case("retry-after"),
-        (12, b'c') => name.eq_ignore_ascii_case("content-type"),
-        (12, b'x') => name.eq_ignore_ascii_case("x-request-id"),
-        (13, b'c') => name.eq_ignore_ascii_case("cache-control"),
-        (14, b'c') => name.eq_ignore_ascii_case("content-length"),
-        (15, b'a') => name.eq_ignore_ascii_case("accept-encoding"),
-        (17, b't') => name.eq_ignore_ascii_case("transfer-encoding"),
-        (25, b's') => name.eq_ignore_ascii_case("strict-transport-security"),
-        (n, b'x') if n >= 16 => {
-            b[..12].eq_ignore_ascii_case(b"x-ratelimit-")
-                || name.eq_ignore_ascii_case("x-busbar-route-policy")
-                || name.eq_ignore_ascii_case("x-busbar-route-target")
-                || name.eq_ignore_ascii_case("x-content-type-options")
-        }
-        _ => false,
-    }
+    known_header::is_public(known_header::from_str(name))
+        || (name.len() >= 16 && name.as_bytes()[..12].eq_ignore_ascii_case(b"x-ratelimit-"))
 }
 
 #[cfg(feature = "answer-slab")]
@@ -644,6 +617,7 @@ pub struct SlabBuilder<'a> {
     ext_secret: bool,
     // `[text_len, bin_len, sec_len]` accumulated across pushed facts, usage, parts, and pairs.
     list_lens: [usize; 3],
+    has_secret_entry: bool,
     len_overflow: bool,
 }
 
@@ -671,6 +645,7 @@ impl<'a> SlabBuilder<'a> {
             ext_bytes: &[],
             ext_secret: false,
             list_lens: [0; 3],
+            has_secret_entry: false,
             len_overflow: false,
         }
     }
@@ -745,44 +720,41 @@ impl<'a> SlabBuilder<'a> {
     }
 
     #[inline]
-    pub fn body(&mut self, bytes: &'a [u8]) -> &mut Self {
+    fn set_body(&mut self, bytes: &'a [u8], secret: bool, flag: u32) -> &mut Self {
         self.body = bytes;
-        self.body_secret = false;
-        self.flags |= if op::is_transport(self.op) {
+        self.body_secret = secret;
+        self.flags |= flag;
+        self
+    }
+
+    #[inline]
+    pub fn body(&mut self, bytes: &'a [u8]) -> &mut Self {
+        let f = if op::is_transport(self.op) {
             flags::T_BODY
         } else {
             flags::BODY
         };
-        self
+        self.set_body(bytes, false, f)
     }
 
     #[inline]
     pub fn body_secret(&mut self, bytes: &'a [u8]) -> &mut Self {
-        self.body = bytes;
-        self.body_secret = true;
-        self.flags |= flags::BODY_SECRET
-            | if op::is_transport(self.op) {
-                flags::T_BODY
-            } else {
-                flags::BODY
-            };
-        self
+        let f = if op::is_transport(self.op) {
+            flags::T_BODY
+        } else {
+            flags::BODY
+        };
+        self.set_body(bytes, true, flags::BODY_SECRET | f)
     }
 
     #[inline]
     pub fn up_body(&mut self, bytes: &'a [u8]) -> &mut Self {
-        self.body = bytes;
-        self.body_secret = false;
-        self.flags |= flags::UP_BODY;
-        self
+        self.set_body(bytes, false, flags::UP_BODY)
     }
 
     #[inline]
     pub fn up_body_secret(&mut self, bytes: &'a [u8]) -> &mut Self {
-        self.body = bytes;
-        self.body_secret = true;
-        self.flags |= flags::UP_BODY | flags::BODY_SECRET;
-        self
+        self.set_body(bytes, true, flags::UP_BODY | flags::BODY_SECRET)
     }
 
     #[inline]
@@ -812,6 +784,7 @@ impl<'a> SlabBuilder<'a> {
     #[inline]
     fn push_part(&mut self, e: PartEntry<'a>) -> &mut Self {
         if e.has_span {
+            self.has_secret_entry |= e.secret;
             self.add_len(if e.secret { 2 } else { 1 }, e.bytes.len());
         }
         self.parts.push(e);
@@ -824,6 +797,7 @@ impl<'a> SlabBuilder<'a> {
             self.add_len(0, e.name.len());
         }
         let slot = if e.flags & pair_flags::PUBLIC == 0 {
+            self.has_secret_entry = true;
             2
         } else if e.flags & pair_flags::UTF8 != 0 {
             0
@@ -857,6 +831,29 @@ impl<'a> SlabBuilder<'a> {
     }
 
     #[inline]
+    fn push_pair_with(
+        &mut self,
+        name: &'a str,
+        known_id: u16,
+        value: &'a [u8],
+        extra_flags: u16,
+        public: bool,
+    ) -> &mut Self {
+        let mut f = extra_flags & !pair_flags::PUBLIC;
+        if public {
+            f |= pair_flags::PUBLIC;
+        } else {
+            f &= !pair_flags::UTF8;
+        }
+        self.push_pair(PairEntry {
+            name: if known_id != 0 { "" } else { name },
+            value,
+            known_id,
+            flags: f,
+        })
+    }
+
+    #[inline]
     pub fn pair(&mut self, name: &'a str, value: &'a [u8], extra_flags: u16) -> &mut Self {
         let known_id = known_header::from_str(name);
         let public = if known_id != known_header::NONE {
@@ -864,84 +861,54 @@ impl<'a> SlabBuilder<'a> {
         } else {
             is_public_header(name)
         };
-        let mut f = extra_flags & !pair_flags::PUBLIC;
-        if public {
-            f |= pair_flags::PUBLIC;
-        } else {
-            f &= !pair_flags::UTF8;
-        }
-        self.push_pair(PairEntry {
-            name: if known_id != 0 { "" } else { name },
-            value,
-            known_id,
-            flags: f,
-        })
+        self.push_pair_with(name, known_id, value, extra_flags, public)
     }
 
     #[inline]
     pub fn pair_known(&mut self, known_id: u16, value: &'a [u8], extra_flags: u16) -> &mut Self {
-        let public = known_header::is_public(known_id);
-        let mut f = extra_flags & !pair_flags::PUBLIC;
-        if public {
-            f |= pair_flags::PUBLIC;
-        } else {
-            f &= !pair_flags::UTF8;
-        }
-        self.push_pair(PairEntry {
-            name: "",
-            value,
+        self.push_pair_with(
+            "",
             known_id,
-            flags: f,
-        })
+            value,
+            extra_flags,
+            known_header::is_public(known_id),
+        )
     }
 
     #[inline]
     pub fn pair_secret(&mut self, name: &'a str, value: &'a [u8], extra_flags: u16) -> &mut Self {
         let known_id = known_header::from_str(name);
-        let f = extra_flags & !(pair_flags::PUBLIC | pair_flags::UTF8);
-        self.push_pair(PairEntry {
-            name: if known_id != 0 { "" } else { name },
-            value,
-            known_id,
-            flags: f,
-        })
+        self.push_pair_with(name, known_id, value, extra_flags, false)
     }
 
     #[inline]
-    pub fn wire_control(&mut self, stream: u64, bytes: &'a [u8]) -> &mut Self {
+    fn part_bytes(
+        &mut self,
+        stream: u64,
+        cls: u32,
+        flags: u32,
+        bytes: &'a [u8],
+        secret: bool,
+    ) -> &mut Self {
         self.push_part(PartEntry {
             stream,
-            cls: part_cls::WIRE_CONTROL,
-            flags: 0,
+            cls,
+            flags,
             raw_off: 0,
             raw_len: 0,
             bytes,
-            secret: true,
+            secret,
             has_span: true,
         })
     }
 
     #[inline]
-    pub fn wire_payload(&mut self, stream: u64, bytes: &'a [u8]) -> &mut Self {
+    fn part_meta(&mut self, stream: u64, cls: u32, flags: u32, off: u32, len: u32) -> &mut Self {
         self.push_part(PartEntry {
             stream,
-            cls: part_cls::WIRE_PAYLOAD,
-            flags: 0,
-            raw_off: 0,
-            raw_len: 0,
-            bytes,
-            secret: false,
-            has_span: true,
-        })
-    }
-
-    #[inline]
-    pub fn wire_sealed(&mut self, stream: u64, slot: u32, offset: u32, len: u32) -> &mut Self {
-        self.push_part(PartEntry {
-            stream,
-            cls: part_cls::WIRE_SEALED,
-            flags: slot,
-            raw_off: offset,
+            cls,
+            flags,
+            raw_off: off,
             raw_len: len,
             bytes: &[],
             secret: false,
@@ -950,31 +917,28 @@ impl<'a> SlabBuilder<'a> {
     }
 
     #[inline]
+    pub fn wire_control(&mut self, stream: u64, bytes: &'a [u8]) -> &mut Self {
+        self.part_bytes(stream, part_cls::WIRE_CONTROL, 0, bytes, true)
+    }
+
+    #[inline]
+    pub fn wire_payload(&mut self, stream: u64, bytes: &'a [u8]) -> &mut Self {
+        self.part_bytes(stream, part_cls::WIRE_PAYLOAD, 0, bytes, false)
+    }
+
+    #[inline]
+    pub fn wire_sealed(&mut self, stream: u64, slot: u32, offset: u32, len: u32) -> &mut Self {
+        self.part_meta(stream, part_cls::WIRE_SEALED, slot, offset, len)
+    }
+
+    #[inline]
     pub fn wire_end(&mut self, stream: u64, how: u32, arg: u32) -> &mut Self {
-        self.push_part(PartEntry {
-            stream,
-            cls: part_cls::WIRE_END,
-            flags: 0,
-            raw_off: how,
-            raw_len: arg,
-            bytes: &[],
-            secret: false,
-            has_span: false,
-        })
+        self.part_meta(stream, part_cls::WIRE_END, 0, how, arg)
     }
 
     #[inline]
     pub fn stream_body(&mut self, stream: u64, msg_flags: u32, bytes: &'a [u8]) -> &mut Self {
-        self.push_part(PartEntry {
-            stream,
-            cls: part_cls::STREAM_BODY,
-            flags: msg_flags,
-            raw_off: 0,
-            raw_len: 0,
-            bytes,
-            secret: false,
-            has_span: true,
-        })
+        self.part_bytes(stream, part_cls::STREAM_BODY, msg_flags, bytes, false)
     }
 
     #[inline]
@@ -988,76 +952,32 @@ impl<'a> SlabBuilder<'a> {
         if secret {
             self.flags |= flags::BODY_SECRET;
         }
-        self.push_part(PartEntry {
-            stream,
-            cls: part_cls::STREAM_BODY,
-            flags: msg_flags,
-            raw_off: 0,
-            raw_len: 0,
-            bytes,
-            secret,
-            has_span: true,
-        })
+        self.part_bytes(stream, part_cls::STREAM_BODY, msg_flags, bytes, secret)
     }
 
     #[inline]
     pub fn stream_end(&mut self, stream: u64) -> &mut Self {
-        self.push_part(PartEntry {
-            stream,
-            cls: part_cls::STREAM_END,
-            flags: 0,
-            raw_off: 0,
-            raw_len: 0,
-            bytes: &[],
-            secret: false,
-            has_span: false,
-        })
+        self.part_meta(stream, part_cls::STREAM_END, 0, 0, 0)
     }
 
     #[inline]
     pub fn stream_opened(&mut self, stream: u64) -> &mut Self {
-        self.push_part(PartEntry {
-            stream,
-            cls: part_cls::STREAM_OPENED,
-            flags: 0,
-            raw_off: 0,
-            raw_len: 0,
-            bytes: &[],
-            secret: false,
-            has_span: false,
-        })
+        self.part_meta(stream, part_cls::STREAM_OPENED, 0, 0, 0)
     }
 
     #[inline]
     pub fn stream_reset(&mut self, stream: u64, code: u32, reset_flags: u32) -> &mut Self {
-        self.push_part(PartEntry {
-            stream,
-            cls: part_cls::STREAM_RESET,
-            flags: reset_flags,
-            raw_off: code,
-            raw_len: 0,
-            bytes: &[],
-            secret: false,
-            has_span: false,
-        })
+        self.part_meta(stream, part_cls::STREAM_RESET, reset_flags, code, 0)
     }
 
     #[inline]
     pub fn plane_msg(&mut self, upstream: bool, msg_flags: u32, bytes: &'a [u8]) -> &mut Self {
-        self.push_part(PartEntry {
-            stream: 0,
-            cls: if upstream {
-                part_cls::PLANE_UP_MSG
-            } else {
-                part_cls::PLANE_MSG
-            },
-            flags: msg_flags,
-            raw_off: 0,
-            raw_len: 0,
-            bytes,
-            secret: false,
-            has_span: true,
-        })
+        let cls = if upstream {
+            part_cls::PLANE_UP_MSG
+        } else {
+            part_cls::PLANE_MSG
+        };
+        self.part_bytes(0, cls, msg_flags, bytes, false)
     }
 
     /// Attaches rare fallback framed records (`ext_at`). Automatically scans record tags with
@@ -1206,15 +1126,100 @@ impl<'a> SlabBuilder<'a> {
             len: u32::try_from(slab_len).map_err(|_| Full)?,
         };
 
-        // Pass 2: single reservation + batched non-secret staging (all secrets strictly via `append_secret`).
+        const ZEROS: [u8; 8] = [0u8; 8];
+        #[inline]
+        fn part_span(p: &PartEntry<'_>, b_off: &mut u32, s_off: &mut u32) -> Span {
+            if !p.has_span {
+                Span {
+                    off: p.raw_off,
+                    len: p.raw_len,
+                }
+            } else if p.secret {
+                let s = Span {
+                    off: *s_off,
+                    len: p.bytes.len() as u32,
+                };
+                *s_off += s.len;
+                s
+            } else {
+                let s = Span {
+                    off: *b_off,
+                    len: p.bytes.len() as u32,
+                };
+                *b_off += s.len;
+                s
+            }
+        }
+
+        let mut hdr_buf = [0u8; size_of::<RecHead>() + size_of::<AnswerSlab>()];
+        hdr_buf[..size_of::<RecHead>()].copy_from_slice(rec_head.as_bytes());
+        hdr_buf[size_of::<RecHead>()..].copy_from_slice(head.as_bytes());
+
+        out.room(total_wire)?;
+        // Shape 1: header + optional body (no lists, path, or ext); skip 512 B stage and all list loops.
+        if lists_bytes == 0 && ne == 0 && self.flags & flags::HAS_PATH == 0 {
+            out.append(&hdr_buf);
+            if has_body {
+                if self.body_secret {
+                    out.append_secret(self.body);
+                } else if !self.body.is_empty() {
+                    out.append(self.body);
+                }
+            }
+            if padded_slab > slab_len {
+                out.append(&ZEROS[..padded_slab - slab_len]);
+            }
+            return Ok(());
+        }
+        // Shape 2: header + parts only (transport emit / parts-only ingest); skip 512 B stage and non-part loops.
+        if n_facts == 0
+            && n_usage == 0
+            && n_pairs == 0
+            && ne == 0
+            && !has_body
+            && self.flags & flags::HAS_PATH == 0
+        {
+            out.append(&hdr_buf);
+            let (mut b_off, mut s_off) = (0u32, secret_at as u32);
+            for p in self.parts.iter() {
+                let bytes = part_span(p, &mut b_off, &mut s_off);
+                out.append(
+                    PartSlot {
+                        bytes,
+                        stream: p.stream,
+                        cls: p.cls,
+                        flags: p.flags,
+                    }
+                    .as_bytes(),
+                );
+            }
+            if bin_len != 0 {
+                for p in self.parts.iter() {
+                    if p.has_span && !p.secret && !p.bytes.is_empty() {
+                        out.append(p.bytes);
+                    }
+                }
+            }
+            if self.has_secret_entry {
+                for p in self.parts.iter() {
+                    if p.has_span && p.secret {
+                        out.append_secret(p.bytes);
+                    }
+                }
+            }
+            if padded_slab > slab_len {
+                out.append(&ZEROS[..padded_slab - slab_len]);
+            }
+            return Ok(());
+        }
+
+        // Shape 3: general path with batched non-secret staging (all secrets strictly via `append_secret`).
         struct Stage<'w, W: RawWrite + ?Sized> {
             out: &'w mut W,
             buf: [u8; 512],
             len: usize,
         }
         impl<W: RawWrite + ?Sized> Stage<'_, W> {
-            /// Stages `bytes` when they fit in the room left; otherwise they go straight to `out`, after
-            /// what is staged.
             #[inline]
             fn push(&mut self, bytes: &[u8]) {
                 let end = self.len.saturating_add(bytes.len());
@@ -1235,55 +1240,53 @@ impl<'a> SlabBuilder<'a> {
             }
         }
 
-        out.room(total_wire)?;
         let mut stage = Stage {
             out,
             buf: [0u8; 512],
             len: 0,
         };
-        stage.push(rec_head.as_bytes());
-        stage.push(head.as_bytes());
+        stage.push(&hdr_buf);
 
-        let mut t_off = if self.flags & flags::HAS_PATH != 0 {
-            self.path.len() as u32
-        } else {
-            0
-        };
-        for f in self.facts.iter() {
-            let slot = match f.val {
-                FactVal::U64(v) => FactSlot {
-                    key: f.key,
-                    kind: fact_kind::U64,
-                    value: v,
-                },
-                FactVal::Text(s) => {
-                    let sp = Span {
-                        off: t_off,
-                        len: s.len() as u32,
-                    };
-                    t_off += sp.len;
-                    FactSlot {
+        let mut t_off = path_len as u32;
+        if n_facts != 0 {
+            for f in self.facts.iter() {
+                let slot = match f.val {
+                    FactVal::U64(v) => FactSlot {
                         key: f.key,
-                        kind: fact_kind::TEXT,
-                        value: sp.pack_u64(),
+                        kind: fact_kind::U64,
+                        value: v,
+                    },
+                    FactVal::Text(s) => {
+                        let sp = Span {
+                            off: t_off,
+                            len: s.len() as u32,
+                        };
+                        t_off += sp.len;
+                        FactSlot {
+                            key: f.key,
+                            kind: fact_kind::TEXT,
+                            value: sp.pack_u64(),
+                        }
                     }
-                }
-            };
-            stage.push(slot.as_bytes());
+                };
+                stage.push(slot.as_bytes());
+            }
         }
-        for u in self.usage.iter() {
-            let sp = Span {
-                off: t_off,
-                len: u.name.len() as u32,
-            };
-            t_off += sp.len;
-            stage.push(
-                UsageSlot {
-                    name: sp,
-                    micros: u.micros,
-                }
-                .as_bytes(),
-            );
+        if n_usage != 0 {
+            for u in self.usage.iter() {
+                let sp = Span {
+                    off: t_off,
+                    len: u.name.len() as u32,
+                };
+                t_off += sp.len;
+                stage.push(
+                    UsageSlot {
+                        name: sp,
+                        micros: u.micros,
+                    }
+                    .as_bytes(),
+                );
+            }
         }
 
         let mut b_off = if has_body && !self.body_secret {
@@ -1296,86 +1299,66 @@ impl<'a> SlabBuilder<'a> {
         } else {
             secret_at as u32
         };
-        for p in self.parts.iter() {
-            let sp = if !p.has_span {
-                Span {
-                    off: p.raw_off,
-                    len: p.raw_len,
-                }
-            } else if p.secret {
-                let s = Span {
-                    off: s_off,
-                    len: p.bytes.len() as u32,
-                };
-                s_off += s.len;
-                s
-            } else {
-                let s = Span {
-                    off: b_off,
-                    len: p.bytes.len() as u32,
-                };
-                b_off += s.len;
-                s
-            };
-            stage.push(
-                PartSlot {
-                    bytes: sp,
-                    stream: p.stream,
-                    cls: p.cls,
-                    flags: p.flags,
-                }
-                .as_bytes(),
-            );
+        if n_parts != 0 {
+            for p in self.parts.iter() {
+                let bytes = part_span(p, &mut b_off, &mut s_off);
+                stage.push(
+                    PartSlot {
+                        bytes,
+                        stream: p.stream,
+                        cls: p.cls,
+                        flags: p.flags,
+                    }
+                    .as_bytes(),
+                );
+            }
         }
-        for p in self.pairs.iter() {
-            let ns = if p.name.is_empty() {
-                Span::EMPTY
-            } else {
-                let s = Span {
-                    off: t_off,
-                    len: p.name.len() as u32,
-                };
-                t_off += s.len;
-                s
-            };
-            let vs = if p.flags & pair_flags::PUBLIC != 0 {
-                if p.flags & pair_flags::UTF8 != 0 {
+        if n_pairs != 0 {
+            for p in self.pairs.iter() {
+                let ns = if p.name.is_empty() {
+                    Span::EMPTY
+                } else {
                     let s = Span {
                         off: t_off,
-                        len: p.value.len() as u32,
+                        len: p.name.len() as u32,
                     };
                     t_off += s.len;
                     s
-                } else {
+                };
+                let vs = if p.flags & pair_flags::PUBLIC != 0 {
+                    let off = if p.flags & pair_flags::UTF8 != 0 {
+                        &mut t_off
+                    } else {
+                        &mut b_off
+                    };
                     let s = Span {
-                        off: b_off,
+                        off: *off,
                         len: p.value.len() as u32,
                     };
-                    b_off += s.len;
+                    *off += s.len;
                     s
-                }
-            } else {
-                let s = Span {
-                    off: s_off,
-                    len: p.value.len() as u32,
+                } else {
+                    let s = Span {
+                        off: s_off,
+                        len: p.value.len() as u32,
+                    };
+                    s_off += s.len;
+                    s
                 };
-                s_off += s.len;
-                s
-            };
-            stage.push(
-                PairSlot {
-                    name: ns,
-                    value: vs,
-                    known_id: p.known_id,
-                    flags: p.flags,
-                }
-                .as_bytes(),
-            );
+                stage.push(
+                    PairSlot {
+                        name: ns,
+                        value: vs,
+                        known_id: p.known_id,
+                        flags: p.flags,
+                    }
+                    .as_bytes(),
+                );
+            }
         }
 
-        let zeros = [0u8; 8];
         if arena_at > lists_end {
-            stage.push(&zeros[..arena_at - lists_end]);
+            stage.push(&ZEROS[..arena_at - lists_end]);
         }
 
         // Text region `[0..text_len)`. Request paths may carry query credentials (`?key=`),
@@ -1384,20 +1367,25 @@ impl<'a> SlabBuilder<'a> {
             stage.flush();
             stage.out.append_secret(self.path.as_bytes());
         }
-        // A list with no public byte is not walked for one (`list_lens` counted them as they were pushed).
         if self.list_lens[0] != 0 {
-            for f in self.facts.iter() {
-                if let FactVal::Text(s) = f.val {
-                    stage.push(s.as_bytes());
+            if n_facts != 0 {
+                for f in self.facts.iter() {
+                    if let FactVal::Text(s) = f.val {
+                        stage.push(s.as_bytes());
+                    }
                 }
             }
-            for u in self.usage.iter() {
-                stage.push(u.name.as_bytes());
+            if n_usage != 0 {
+                for u in self.usage.iter() {
+                    stage.push(u.name.as_bytes());
+                }
             }
-            for p in self.pairs.iter() {
-                stage.push(p.name.as_bytes());
-                if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 != 0 {
-                    stage.push(p.value);
+            if n_pairs != 0 {
+                for p in self.pairs.iter() {
+                    stage.push(p.name.as_bytes());
+                    if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 != 0 {
+                        stage.push(p.value);
+                    }
                 }
             }
         }
@@ -1407,14 +1395,18 @@ impl<'a> SlabBuilder<'a> {
             stage.push(self.body);
         }
         if self.list_lens[1] != 0 {
-            for p in self.parts.iter() {
-                if p.has_span && !p.secret {
-                    stage.push(p.bytes);
+            if n_parts != 0 {
+                for p in self.parts.iter() {
+                    if p.has_span && !p.secret {
+                        stage.push(p.bytes);
+                    }
                 }
             }
-            for p in self.pairs.iter() {
-                if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 == 0 {
-                    stage.push(p.value);
+            if n_pairs != 0 {
+                for p in self.pairs.iter() {
+                    if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 == 0 {
+                        stage.push(p.value);
+                    }
                 }
             }
         }
@@ -1425,21 +1417,27 @@ impl<'a> SlabBuilder<'a> {
         if has_body && self.body_secret {
             stage.out.append_secret(self.body);
         }
-        for p in self.parts.iter() {
-            if p.has_span && p.secret {
-                stage.out.append_secret(p.bytes);
+        if self.has_secret_entry {
+            if n_parts != 0 {
+                for p in self.parts.iter() {
+                    if p.has_span && p.secret {
+                        stage.out.append_secret(p.bytes);
+                    }
+                }
             }
-        }
-        for p in self.pairs.iter() {
-            if p.flags & pair_flags::PUBLIC == 0 {
-                stage.out.append_secret(p.value);
+            if n_pairs != 0 {
+                for p in self.pairs.iter() {
+                    if p.flags & pair_flags::PUBLIC == 0 {
+                        stage.out.append_secret(p.value);
+                    }
+                }
             }
         }
 
         // Optional `ext_at` tail.
         if ne > 0 {
             if ext_at > arena_end {
-                stage.push(&zeros[..ext_at - arena_end]);
+                stage.push(&ZEROS[..ext_at - arena_end]);
             }
             if let Some(m) = self.custom_method {
                 let m_len = u32::try_from(m.len()).map_err(|_| Full)?;
@@ -1454,7 +1452,7 @@ impl<'a> SlabBuilder<'a> {
                 );
                 stage.push(m.as_bytes());
                 if m_pad > 0 {
-                    stage.push(&zeros[..m_pad]);
+                    stage.push(&ZEROS[..m_pad]);
                 }
             }
             stage.flush();
@@ -1468,7 +1466,7 @@ impl<'a> SlabBuilder<'a> {
         }
 
         if padded_slab > slab_len {
-            stage.out.append(&zeros[..padded_slab - slab_len]);
+            stage.out.append(&ZEROS[..padded_slab - slab_len]);
         }
         Ok(())
     }
@@ -1616,6 +1614,7 @@ pub struct ValidatedSlab<'o> {
     ext_tail_off: usize,
     part_mask: u16,
     pair_flags_seen: u8,
+    fact_flags: u8,
 }
 
 impl<'o> ValidatedSlab<'o> {
@@ -1625,13 +1624,28 @@ impl<'o> ValidatedSlab<'o> {
     }
 
     #[inline]
+    pub const fn fact_flags(&self) -> u8 {
+        self.fact_flags
+    }
+
+    #[inline]
     pub const fn has_upstream_pair(&self) -> bool {
         self.pair_flags_seen & 1 != 0
     }
 
     #[inline]
     pub const fn has_non_upstream_pair(&self) -> bool {
+        self.pair_flags_seen & 6 != 0
+    }
+
+    #[inline]
+    pub const fn has_client_header_pair(&self) -> bool {
         self.pair_flags_seen & 2 != 0
+    }
+
+    #[inline]
+    pub const fn has_trailer_pair(&self) -> bool {
+        self.pair_flags_seen & 4 != 0
     }
     #[inline]
     pub const fn header(&self) -> &AnswerSlab {
@@ -2065,6 +2079,7 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
     }
 
     let transport = op::is_transport(h.op);
+    let mut fact_flags = 0u8;
     for chunk in list_slots::<{ size_of::<FactSlot>() }>(bytes, lists_at, usage_off) {
         let f = FactSlot::read_from_prefix(chunk)
             .map_err(|_| RecErr::Size)?
@@ -2084,6 +2099,19 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
                 let _ = check_text_span(Span::unpack_u64(f.value), text, h.text_len)?;
             }
             _ => return Err(RecErr::Size),
+        }
+        if (crate::fail::fact::PJ_MEMBER..=crate::fail::fact::PJ_TEXT_COMPLETE).contains(&f.key)
+            || matches!(
+                f.key,
+                crate::plane::W_PROVIDER
+                    | crate::plane::F_MEMBER_REFUSAL
+                    | crate::plane::F_ASK_PENDING
+                    | crate::plane::W_NEEDS
+            )
+        {
+            fact_flags |= 2;
+        } else if (0x100..0x200).contains(&f.key) {
+            fact_flags |= 1;
         }
     }
 
@@ -2125,6 +2153,8 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         }
         pair_flags_seen |= if p.flags & pair_flags::UPSTREAM != 0 {
             1
+        } else if p.flags & pair_flags::TRAILER != 0 {
+            4
         } else {
             2
         };
@@ -2181,6 +2211,7 @@ pub fn validate_slab(bytes: &[u8]) -> Result<ValidatedSlab<'_>, RecErr> {
         ext_tail_off,
         part_mask,
         pair_flags_seen,
+        fact_flags,
     })
 }
 
@@ -2206,109 +2237,58 @@ fn check_header_rules(h: &AnswerSlab) -> Result<(), RecErr> {
     }
 
     if op::is_plane(h.op) {
-        let has_status = f & RESPOND != 0;
-        if has_status {
-            if !(100..=599).contains(&h.status) {
-                return Err(RecErr::Size);
-            }
-        } else if h.status != 0 {
-            return Err(RecErr::Size);
-        }
-        if f & BODY != 0 && f & UP_BODY != 0 {
-            return Err(RecErr::Size);
-        }
-        if f & BODY != 0 && f & CL_BODY_UNCHANGED != 0 {
-            return Err(RecErr::Size);
-        }
-        if f & UP_BODY != 0 && f & UP_BODY_UNCHANGED != 0 {
-            return Err(RecErr::Size);
-        }
-        if f & UP_OPEN != 0 && f & UP_BODY_UNCHANGED != 0 {
-            return Err(RecErr::Size);
-        }
-        if f & FWD_STREAM != 0 && f & FORWARD == 0 {
-            return Err(RecErr::Size);
-        }
-        if f & UP_ORIGIN_PATH != 0 && f & HAS_PATH == 0 {
-            return Err(RecErr::Size);
-        }
-        if f & TRAILERS != 0 && f & END == 0 {
-            return Err(RecErr::Size);
-        }
+        let status_bad = if f & RESPOND != 0 {
+            !(100..=599).contains(&h.status)
+        } else {
+            h.status != 0
+        };
+        let conflict = (f & BODY != 0 && f & (UP_BODY | CL_BODY_UNCHANGED) != 0)
+            || (f & (UP_BODY | UP_OPEN) != 0 && f & UP_BODY_UNCHANGED != 0)
+            || (f & FWD_STREAM != 0 && f & FORWARD == 0)
+            || (f & UP_ORIGIN_PATH != 0 && f & HAS_PATH == 0)
+            || (f & TRAILERS != 0 && f & END == 0);
         let client = f & (RESPOND | BODY | CL_BODY_UNCHANGED | TRAILERS | END) != 0;
         let up = f
             & (UP_BODY | UP_BODY_UNCHANGED | UP_END | UP_OPEN | UP_CUT | UP_ORIGIN_PATH | HAS_PATH)
             != 0
             || h.method_id != method::NONE;
-        if f & FORWARD != 0 && client {
-            return Err(RecErr::Size);
-        }
-        if f & FINISH_CLOSED != 0 && (f & (FORWARD | HAS_WAKE_AT) != 0 || up) {
-            return Err(RecErr::Size);
-        }
-        if h.op == op::PLANE_END && (h.n_pairs > 0 || h.n_parts > 0) {
-            return Err(RecErr::Size);
-        }
-        if h.op == op::PLANE_RENDER
-            && (f & RESPOND == 0
-                || f & END == 0
-                || h.n_facts > 0
-                || h.n_usage > 0
-                || h.n_parts > 0
-                || h.n_ext > 0)
+        let op_bad = (h.op == op::PLANE_END && (h.n_pairs > 0 || h.n_parts > 0))
+            || (h.op == op::PLANE_RENDER
+                && (f & (RESPOND | END) != RESPOND | END
+                    || (h.n_facts | h.n_usage | h.n_parts | h.n_ext) != 0));
+        if status_bad
+            || conflict
+            || (f & FORWARD != 0 && client)
+            || (f & FINISH_CLOSED != 0 && (f & (FORWARD | HAS_WAKE_AT) != 0 || up))
+            || op_bad
         {
             return Err(RecErr::Size);
         }
     } else {
-        if h.n_usage > 0 {
-            return Err(RecErr::Size);
-        }
-        if f & T_CLOSE_GRACEFUL != 0 && f & T_CLOSE_ABORT != 0 {
-            return Err(RecErr::Size);
-        }
-        if f & T_SESSION_MULTIPLEX != 0 && f & T_SESSION == 0 {
-            return Err(RecErr::Size);
-        }
-        if f & T_END_STREAM != 0 && (f & T_HEAD == 0 || f & (T_BODY | T_STREAM_END) != 0) {
-            return Err(RecErr::Size);
-        }
-        if f & T_HEAD != 0 {
-            if h.status != 0 && !(100..=599).contains(&h.status) {
-                return Err(RecErr::Size);
-            }
-        } else if f & HAS_PATH != 0
-            || h.status != 0
-            || h.method_id != method::NONE
-            || h.n_pairs > 0
-            || h.n_facts > 0
+        let bad_head = if f & T_HEAD != 0 {
+            h.status != 0 && !(100..=599).contains(&h.status)
+        } else {
+            f & HAS_PATH != 0
+                || h.status != 0
+                || h.method_id != method::NONE
+                || (h.n_pairs | h.n_facts) != 0
+        };
+        let bad_begin = h.op == op::TRANSPORT_BEGIN
+            && (f & T_SESSION == 0
+                || (h.stream as u32 != 0, (h.stream >> 32) as u32 != 0)
+                    != (f & T_SESSION_MULTIPLEX != 0, f & T_SESSION_MULTIPLEX != 0));
+        if h.n_usage > 0
+            || (f & (T_CLOSE_GRACEFUL | T_CLOSE_ABORT) == T_CLOSE_GRACEFUL | T_CLOSE_ABORT)
+            || (f & T_SESSION_MULTIPLEX != 0 && f & T_SESSION == 0)
+            || (f & T_END_STREAM != 0 && (f & T_HEAD == 0 || f & (T_BODY | T_STREAM_END) != 0))
+            || bad_head
+            || (f & T_STREAM_BUSY != 0
+                && (f != T_STREAM_BUSY
+                    || (h.n_parts | h.n_pairs | h.n_facts | h.n_usage | h.n_ext) != 0))
+            || bad_begin
+            || (matches!(h.op, op::TRANSPORT_INGEST | op::TRANSPORT_TIMER) && f & T_TAKEN == 0)
+            || (h.op == op::TRANSPORT_TIMER && h.taken != 0)
         {
-            return Err(RecErr::Size);
-        }
-        if f & T_STREAM_BUSY != 0
-            && (f != T_STREAM_BUSY
-                || h.n_parts > 0
-                || h.n_pairs > 0
-                || h.n_facts > 0
-                || h.n_usage > 0
-                || h.n_ext > 0)
-        {
-            return Err(RecErr::Size);
-        }
-        if h.op == op::TRANSPORT_BEGIN {
-            if f & T_SESSION == 0 {
-                return Err(RecErr::Size);
-            }
-            let sw = h.stream as u32;
-            let cw = (h.stream >> 32) as u32;
-            let mux = f & T_SESSION_MULTIPLEX != 0;
-            if (sw != 0, cw != 0) != (mux, mux) {
-                return Err(RecErr::Size);
-            }
-        }
-        if matches!(h.op, op::TRANSPORT_INGEST | op::TRANSPORT_TIMER) && f & T_TAKEN == 0 {
-            return Err(RecErr::Size);
-        }
-        if h.op == op::TRANSPORT_TIMER && h.taken != 0 {
             return Err(RecErr::Size);
         }
     }
