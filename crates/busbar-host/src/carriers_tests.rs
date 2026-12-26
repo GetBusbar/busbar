@@ -2888,3 +2888,52 @@ fn credit_of_interleaved_streams_is_summed_per_stream_in_the_order_they_came() {
     }
     assert_eq!(inbox.credits, [(1, 9), (3, 7)]);
 }
+
+#[test]
+fn a_transport_that_never_stops_asking_for_its_timer_cannot_hold_a_closed_upstream() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, mut peer) = scripted_upstream_as(Some("h2c")).await;
+        up.send(b"", b"").await.expect("the request is sent");
+        let frames = "QP0\n".repeat(20_000);
+        peer.write_all(frames.as_bytes()).await.expect("write");
+        peer.shutdown().await.expect("the peer closes its side");
+        let mut reads = 0;
+        while up.read(&mut |_| {}).await.unwrap_or(false) {
+            reads += 1;
+            assert!(reads < 20_000, "the close ends the connection");
+        }
+        assert!(up.closed);
+    });
+}
+
+#[test]
+fn each_full_http2_stream_goes_on_with_its_own_window() {
+    let limits = ConnLimits::default();
+    let (third, early, first) = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        peer.send("H1\nB1 full\nE1\nH3\nB3 full\nE3\n").await;
+        assert!(peer.sees("head 1 200").await && peer.sees("head 3 200").await);
+        peer.send("W3\n").await;
+        let third = peer.sees("body 3 after").await && peer.sees("end 3").await;
+        let early = peer.sees_in("body 1 after", 100).await;
+        peer.send("W1\n").await;
+        (third, early, peer.sees("end 1").await)
+    });
+    assert!(third, "the stream with a window goes on");
+    assert!(!early, "the other still waits for its own");
+    assert!(first, "and goes on once it has it");
+}
+
+#[test]
+fn a_reset_http2_stream_leaves_the_others_waiting_for_their_own_window() {
+    let limits = ConnLimits::default();
+    let whole = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        peer.send("H1\nB1 full\nE1\nH3\nB3 full\nE3\n").await;
+        assert!(peer.sees("head 1 200").await && peer.sees("head 3 200").await);
+        peer.send("R1\n").await;
+        assert!(!peer.sees_in("body 3 after", 100).await);
+        peer.send("W3\n").await;
+        peer.sees("end 3").await
+    });
+    assert!(whole, "a reset wakes nobody else and loses nobody");
+}
