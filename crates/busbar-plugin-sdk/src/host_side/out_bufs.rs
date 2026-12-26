@@ -388,9 +388,28 @@ impl BufQueues {
         }
     }
     /// Acquires a buffer sized up front for at least `initial` bytes (clamped to `[CLASSES[0], max_out]`).
+    /// Requests above `CLASSES[1]` (64 KiB) are sized in 16 KiB steps instead of jumping straight to
+    /// the unretained 1 MiB class (`CLASSES[2]`).
     pub fn acquire_sized(&'static self, initial: usize, max_out: usize) -> HostOut {
+        let want = initial.clamp(CLASSES[0], max_out.max(CLASSES[0]));
+        let buf = if want <= CLASSES[1] {
+            self.take(want, max_out)
+        } else {
+            let cap = want
+                .checked_next_multiple_of(16 << 10)
+                .unwrap_or(want)
+                .min(max_out.max(want.checked_next_multiple_of(8).unwrap_or(want)));
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            let buf = OutBuf::zeroed(cap, max_out);
+            if let Some(observer) = OBSERVER.get() {
+                observer(BufEvent::Taken {
+                    block: buf.buf.as_ptr().addr(),
+                });
+            }
+            buf
+        };
         HostOut {
-            buf: Some(self.take(initial.clamp(CLASSES[0], max_out.max(CLASSES[0])), max_out)),
+            buf: Some(buf),
             queues: Some(self),
         }
     }

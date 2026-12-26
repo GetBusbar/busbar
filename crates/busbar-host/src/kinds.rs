@@ -658,11 +658,17 @@ static PLANE_OUT_CAP: std::sync::atomic::AtomicUsize =
 macro_rules! plane_fwd {
     ($($(#[$m:meta])* fn $f:ident<$o:lifetime>(&self $(, $a:ident: $t:ty)*) -> $r:ty;)*) => {
         $($(#[$m])* pub fn $f<$o>(&self, buf: &$o mut HostOut $(, $a: $t)*) -> Result<$r, String> {
+            if !buf.is_held() {
+                *buf = Self::buffer();
+            }
             self.proxy.$f(buf $(, $a)*).map_err(|e| format!("{}: {e:?}", stringify!($f)))
         })*
     };
     (sess $($(#[$m:meta])* fn $f:ident<$o:lifetime>($($a:ident: $t:ty),*) -> $r:ty;)*) => {
         $($(#[$m])* pub fn $f<$o>(session: &mut p::SessionHandle, buf: &$o mut HostOut $(, $a: $t)*) -> Result<$r, String> {
+            if !buf.is_held() {
+                *buf = Self::buffer();
+            }
             session.$f(buf $(, $a)*).map_err(|e| format!("{}: {e:?}", stringify!($f)))
         })*
     };
@@ -704,40 +710,19 @@ impl Plane {
         fn channel<'o>(target: &Target<'_>) -> Answer<'o>;
     }
 
-    /// `piece`: bytes or core events for exchange 0.
-    pub fn piece<'o>(
-        session: &mut p::SessionHandle,
-        buf: &'o mut HostOut,
-        from: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, String> {
-        Self::piece_on(session, buf, from, 0, flags, bytes)
-    }
-
-    /// `piece`: bytes or core events for `exchange` (exchange 0, or one the plane's UP_NEW opened).
-    pub fn piece_on<'o>(
-        session: &mut p::SessionHandle,
-        buf: &'o mut HostOut,
-        from: u32,
-        exchange: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, String> {
-        session
-            .piece(buf, from, exchange, flags, bytes)
-            .map_err(|e| format!("piece: {e:?}"))
-    }
-
     impl_one! {
+        /// `piece`: bytes or core events for exchange 0.
+        pub fn piece<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, flags: u32, bytes: &[u8]) -> Result<Answer<'o>, String> { Self::piece_on(session, buf, from, 0, flags, bytes) }
+        /// `piece`: bytes or core events for `exchange` (exchange 0, or one the plane's UP_NEW opened).
+        pub fn piece_on<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, exchange: u32, flags: u32, bytes: &[u8]) -> Result<Answer<'o>, String> { if !buf.is_held() { *buf = Self::buffer(); } session.piece(buf, from, exchange, flags, bytes).map_err(|e| format!("piece: {e:?}")) }
         pub fn piece_deferred<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, flags: u32, bytes: &[u8]) -> Result<DeferredAnswer<'o>, String> { Self::piece_on_deferred(session, buf, from, 0, flags, bytes) }
-        pub fn piece_on_deferred<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, exchange: u32, flags: u32, bytes: &[u8]) -> Result<DeferredAnswer<'o>, String> { session.piece_deferred(buf, from, exchange, flags, bytes).map_err(|e| format!("piece: {e:?}")) }
-        pub fn end_deferred(session: p::SessionHandle, buf: &mut HostOut) -> Result<DeferredAnswer<'_>, String> { session.end_deferred(buf).map_err(|e| format!("end: {e:?}")) }
+        pub fn piece_on_deferred<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, exchange: u32, flags: u32, bytes: &[u8]) -> Result<DeferredAnswer<'o>, String> { if !buf.is_held() { *buf = Self::buffer(); } session.piece_deferred(buf, from, exchange, flags, bytes).map_err(|e| format!("piece: {e:?}")) }
+        pub fn end_deferred(session: p::SessionHandle, buf: &mut HostOut) -> Result<DeferredAnswer<'_>, String> { if !buf.is_held() { *buf = Self::buffer(); } session.end_deferred(buf).map_err(|e| format!("end: {e:?}")) }
         pub fn charge_fault(&self, reason: busbar_plugin_sdk::fail::FaultReason) -> String { format!("the plane's answer is refused: {:?}", self.proxy.instance().charge(reason)) }
         /// Method bitmask declared by this plane image (`M_*` bits).
         pub fn methods(&self) -> u64 { self.proxy.instance().methods }
         /// `end`: the request is over; the session is consumed.
-        pub fn end(session: p::SessionHandle, buf: &mut HostOut) -> Result<Answer<'_>, String> { session.end(buf).map_err(|e| format!("end: {e:?}")) }
+        pub fn end(session: p::SessionHandle, buf: &mut HostOut) -> Result<Answer<'_>, String> { if !buf.is_held() { *buf = Self::buffer(); } session.end(buf).map_err(|e| format!("end: {e:?}")) }
     }
 
     /// `admin(ADMIN_TICK)`: the plane's periodic tick (every D_TICK_S it states): the PUSHes it answers
