@@ -376,3 +376,56 @@ fn a_head_scan_that_met_an_unreadable_record_keeps_no_pairs() {
     assert_eq!((scan.method, scan.trailer), ("POST", false));
     assert_eq!(scan.pairs(), None);
 }
+
+/// A revoked key is refused on a head whose pairs the scan kept and on one with more pairs than it keeps, whatever the case
+/// of its field's name and whatever stands beside it.
+#[test]
+fn a_revoked_key_is_refused_from_a_kept_head_and_from_one_read_again() {
+    use busbar_plugin_sdk::codes::route::METHOD_POST;
+
+    let rt = busbar_host::rt::current_thread().expect("rt");
+    let mut serving = fix1_serving_tests::serving(crate::snapshot::Member::default());
+    serving.snapshot.routes.push(Route {
+        id: 1,
+        methods: METHOD_POST,
+        caller: p::CALLER_HOLDER,
+        pattern: "/v1/chat".into(),
+        ..Route::default()
+    });
+    let signer = crate::tokens::Signer::of_secret(&[7; 32]).expect("signer");
+    let node = Node::new(vec![serving])
+        .signing(signer)
+        .authenticating(Chain(vec![crate::authn::Link::Keys]));
+    let mint = crate::authn::Mint::default();
+    let (key, token) = node.keys().mint(mint).expect("mints");
+
+    let bearer = format!("Bearer {token}");
+    let kept: [(&str, &[u8]); 4] = [
+        ("authorisation", b"Bearer near-miss"),
+        ("AUTHORIZATION", bearer.as_bytes()),
+        ("Authorization", bearer.as_bytes()),
+        ("content-type", b"application/json"),
+    ];
+    let past = [&[("x-filler", b"1".as_slice()); 8][..], &kept[..]].concat();
+    let answered = |pairs: &[(&str, &[u8])]| {
+        let head = request_head(pairs);
+        let scanned = scan_head(head.as_bytes()).pairs().is_some();
+        assert_eq!(scanned, pairs.len() <= 8);
+        let request = Request {
+            head: head.as_bytes().to_vec(),
+            ..Request::default()
+        };
+        let mut told = AdminCapture::default();
+        rt.block_on(node.serve(&request, &mut told));
+        (told.status, told.body)
+    };
+    let served = answered(&kept);
+    assert_ne!(served.0, 401, "the key stands");
+    assert_eq!(answered(&past), served);
+
+    let revoked = node.keys().revoke(&key.id).expect("revokes");
+    assert!(revoked.is_some());
+    let refused = answered(&kept);
+    assert_eq!(refused.0, 401);
+    assert_eq!(answered(&past), refused);
+}
