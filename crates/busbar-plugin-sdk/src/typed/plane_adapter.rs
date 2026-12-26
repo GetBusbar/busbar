@@ -578,30 +578,32 @@ impl From<AnswerErr> for Fail {
 
 /// The typed records of a core answer, in order. `Debug` shows only the length: the records can hold a credential.
 #[derive(Clone, Copy)]
-pub struct Answers<'a>(&'a [u8]);
+pub struct Answers<'a>(Records<'a>);
 
 impl core::fmt::Debug for Answers<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Answers({} bytes)", self.0.len())
+        write!(f, "Answers({} bytes)", self.as_bytes().len())
     }
 }
 
 impl<'a> Answers<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
-        Answers(bytes)
+        Answers(Records::new(bytes))
     }
     /// The records not yet read, as core wrote them (a nested tail a plane reports as text).
     pub fn as_bytes(&self) -> &'a [u8] {
-        self.0
+        self.0.rest()
     }
 }
 
 impl<'a> Iterator for Answers<'a> {
     type Item = Result<Answer<'a>, AnswerErr>;
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let mut records = Records::new(self.0);
-        let rec = records.next()?;
-        self.0 = if rec.is_ok() { records.rest() } else { &[] };
+        let rec = self.0.next_rec()?;
+        if rec.is_err() {
+            self.0 = Records::new(&[]);
+        }
         Some(rec.map_err(AnswerErr::from).and_then(|rec| answer(&rec)))
     }
 }
@@ -668,7 +670,7 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, AnswerErr> {
                 check: a.check,
                 status: a.status,
                 state: a.state,
-                nested: Answers(tail),
+                nested: Answers::new(tail),
             }
         }
         tag::WK_REF => Answer::WkRef(rec.text()?),
@@ -695,7 +697,7 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, AnswerErr> {
             Answer::TrustAns {
                 check: a.check,
                 verdict: a.verdict,
-                nested: Answers(tail),
+                nested: Answers::new(tail),
             }
         }
         tag::JUDGE_ANS => {
