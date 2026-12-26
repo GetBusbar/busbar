@@ -672,9 +672,8 @@ fn an_answers_records_go_to_the_exchange_it_opened_until_one_is_the_callers() {
     };
     let image = busbar_host::admit(linked, 0).expect("admit");
     let accept = busbar_host::egress::Accept::default();
-    let plane = Plane::open(&image, "mixed", b"{}", None, accept).expect("open");
     let mut serving = super::tests::inline_pool(1);
-    serving.plane = Arc::new(plane);
+    serving.plane = Plane::open(&image, "mixed", b"{}", None, accept).expect("open");
     let plane = &*serving.plane;
 
     let req = PlaneReq {
