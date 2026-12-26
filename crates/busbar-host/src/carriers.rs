@@ -211,7 +211,8 @@ pub struct Request {
 
 impl_one! {
     #[derive(Default)] struct WipedVec(Vec<u8>);
-    #[derive(Default)] struct WipedRequest(Request);
+    /// A request whose head and body are wiped as it drops.
+    #[derive(Default)] pub struct WipedRequest(Request);
     impl std::ops::Deref for WipedVec { type Target = Vec<u8>; fn deref(&self) -> &Vec<u8> { &self.0 } }
     impl std::ops::DerefMut for WipedVec { fn deref_mut(&mut self) -> &mut Vec<u8> { &mut self.0 } }
     impl Drop for WipedVec { fn drop(&mut self) { wipe_bytes(&mut self.0); } }

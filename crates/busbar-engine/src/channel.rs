@@ -48,7 +48,7 @@ pub(crate) struct ChannelAsk {
 pub(crate) struct ExMsgAsk {
     pub(crate) exchange: u32,
     pub(crate) flags: u32,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) bytes: SecureVec,
 }
 
 #[derive(Debug)]

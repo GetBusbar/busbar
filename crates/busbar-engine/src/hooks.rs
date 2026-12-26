@@ -13,7 +13,7 @@ use std::{
 };
 
 use busbar_config::{HookChildDispatch, HookDef, HookGrant, HookOnError, HookStage, Settled};
-use busbar_host::carriers::{Request, Respond};
+use busbar_host::carriers::{Request, Respond, WipedRequest};
 use busbar_host::egress::Accept;
 use busbar_host::errors::Refusal;
 use busbar_host::kinds::Hook;
@@ -266,7 +266,7 @@ fn encode_view_bytes(hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) -> Op
     if let Some(tail) = prior_tail {
         hcodec::encode_prior_tail(&mut view, tail).ok()?;
     }
-    Some(SecureVec::from(view.as_bytes()))
+    Some(view.into_secure())
 }
 
 impl_one! { fn apply_order(eligible: &mut Vec<usize>, orig: &[usize], order: &[u32]) { if order.is_empty() { return; } let mut reordered = Vec::with_capacity(eligible.len()); for &idx in order { let Ok(pos) = usize::try_from(idx) else { continue; }; if let Some(&member_at) = orig.get(pos) { if eligible.contains(&member_at) && !reordered.contains(&member_at) { reordered.push(member_at); } } } for &member_at in eligible.iter() { if !reordered.contains(&member_at) { reordered.push(member_at); } } *eligible = reordered; } }
@@ -788,7 +788,7 @@ impl_one! {
 
 struct ChildCapture {
     status: u16,
-    body: Vec<u8>,
+    body: SecureVec,
     limit: usize,
     over: bool,
     /// Set once the hook no longer waits: the exchange then sees its caller gone, meters what it used and is sealed.
@@ -829,7 +829,7 @@ impl Drop for GoneOnDrop {
     }
 }
 
-type ChildOutcome = Result<(u16, Vec<u8>), NeedErr>;
+type ChildOutcome = Result<(u16, SecureVec), NeedErr>;
 
 struct HookChildRunner {
     hook_name: String,
@@ -861,14 +861,14 @@ impl HookChildRunner {
             let expected = self.ledger.expected_cost(crate::audit::instance_of(&serving.snapshot.term), &members, route.charges.as_deref());
             if route.money && expected > spend { Err(NeedErr::Limit) } else { Ok(idx) }
         }
-        async fn call(&self, body: Vec<u8>) -> ChildOutcome {
+        async fn call(&self, body: SecureVec) -> ChildOutcome {
             if body.len() > self.grant.max_input_bytes { return Err(NeedErr::Limit); }
             let grant = Arc::clone(&self.grant);
             let spend = u128::from(grant.max_budget_micros).saturating_mul(1_000);
             let idx = self.granted(spend)?;
             let mut head = Reply::new();
             head.put_text(g::H_METHOD, &grant.operation).and_then(|()| head.put_text(g::H_PATH, &grant.target)).and_then(|()| head.put_pair(g::PAIR, "content-type", b"application/json")).map_err(|_| NeedErr::Unavailable)?;
-            let req = Request { head: head.as_bytes().to_vec(), body, ..Request::default() };
+            let req = WipedRequest::from(Request { head: head.into_secure().into_vec(), body: body.into_vec(), ..Request::default() });
             let (servings, ledger) = (Arc::clone(&self.servings), Arc::clone(&self.ledger));
             let (key, group, subject) = (self.key.clone(), self.group.clone(), self.subject.clone());
             let (child_id, head_timeout) = (self.child_id, self.upstream_timeout);
@@ -884,7 +884,7 @@ impl HookChildRunner {
                 let grants = crate::grants::Grants::stated([(field.as_str(), vec![grant.target_binding.clone()])]);
                 let cap = ChildCap { nanos: spend, over: std::cell::Cell::new(false) };
                 let meter = crate::exchange::Meter { ledger: &ledger, key: key.as_deref(), group: group.as_deref(), keys: None, held: None, operator: false, route_headers: false, minted_via: None, ticket_record: &[], ticketed: false, node: None, principal: principal.as_ref(), line: None, head_timeout, cap: Some(&cap) };
-                let mut out = ChildCapture { status: 0, body: Vec::new(), limit: grant.max_output_bytes, over: false, gone: Arc::clone(&gone) };
+                let mut out = ChildCapture { status: 0, body: SecureVec::new(), limit: grant.max_output_bytes, over: false, gone: Arc::clone(&gone) };
                 let caller = (&grants, subject.as_deref(), &[][..]);
                 let mut run = Box::pin(crate::exchange::run(serving, route, &req, child_id, caller, meter, &mut out));
                 if tokio::time::timeout(Duration::from_millis(grant.timeout_ms), &mut run).await.is_err() { gone.store(true, Ordering::Release); let _ = tx.send(Err(NeedErr::Timeout)); run.await; return; }
@@ -897,8 +897,12 @@ impl HookChildRunner {
 }
 
 impl ChildDispatch for HookChildRunner {
-    fn dispatch<'a>(&'a self, cx: &'a Caller<'_>, payload: &'a [u8]) -> Answer<'a, (u16, Vec<u8>)> {
-        let (named, body) = (cx.name == self.hook_name, payload.to_vec());
+    fn dispatch<'a>(
+        &'a self,
+        cx: &'a Caller<'_>,
+        payload: &'a [u8],
+    ) -> Answer<'a, (u16, SecureVec)> {
+        let (named, body) = (cx.name == self.hook_name, SecureVec::from(payload));
         Box::pin(async move {
             if !named {
                 return Err(NeedErr::Denied);

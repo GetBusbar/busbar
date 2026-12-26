@@ -7,9 +7,12 @@
 //! (never a `bbk_`/`bbd_` credential or anonymous principal); `/auth/delegate` mints a stateless narrowed `bbd_`
 //! token under `auth.policy.delegated_mint`.
 
+use std::fmt::Write as _;
+
 use busbar_host::carriers::Respond;
 use busbar_host::errors::quote;
 use busbar_plugin_sdk::json;
+use busbar_plugin_sdk::secure::SecureString;
 
 use crate::authn::{now_s, Principal, SelfMint, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED};
 use crate::pipeline::{answer_core, warn, whole, Node};
@@ -319,17 +322,13 @@ pub(crate) fn delegate<R: Respond>(node: &Node, principal: &Principal, body: &[u
         return crate::pipeline::bare(out, 400);
     };
     match mint(node, (root, held), own, &asked, None) {
-        Ok((id, token, exp)) => whole(
-            out,
-            200,
-            JSON,
-            &format!(
-                r#"{{"id":{},"token":{},"exp":{exp}}}"#,
-                quote(&id),
-                quote(&token)
-            ),
-            &[],
-        ),
+        Ok((id, token, exp)) => {
+            let (id, token) = (quote(&id), crate::snapshot::Secret(token));
+            let mut doc = SecureString::with_capacity(id.len() + token.0.len() + 64);
+            // A token is base64url and dots: it needs no escaping.
+            let _ = write!(doc, r#"{{"id":{id},"token":"{}","exp":{exp}}}"#, token.0);
+            whole(out, 200, JSON, &doc, &[]);
+        }
         Err(Refusal(status, code, reason)) => whole(
             out,
             status,

@@ -688,6 +688,7 @@ pub(crate) const fn secret_tag(tag: u16) -> bool {
             | crate::auth::tag::L_PASSWORD
             | crate::auth::tag::L_PRIOR_GRANT
             | crate::store::tag::VALUE
+            | crate::plane::tag::I_ISSUED
             | crate::transport::tag::EVENT_KEYING
             // STREAM_HEAD shares 0x0105 with auth::STATE; STREAM_TRAILERS shares 0x0109 with auth::GRANT_UPDATE.
             | crate::transport::tag::WIRE_PART
