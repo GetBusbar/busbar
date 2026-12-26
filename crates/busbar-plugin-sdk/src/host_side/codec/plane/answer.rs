@@ -822,9 +822,42 @@ fn decode_plane_slab<'o>(
 }
 
 sdk_one! {
-    #[inline] fn plane_flag_masks(call: Call, decl: Declaration<'_>, s: &Seen, (upstream, inline, flow): (bool, bool, bool)) -> (u32, u32) { use crate::slab::flags as sf; let add = decl.additions(); let known = (if add.knows(t::UP_ORIGIN_PATH) { sf::UP_ORIGIN_PATH } else { 0 }) | (if add.knows(t::UP_BODY_UNCHANGED) { sf::UP_BODY_UNCHANGED } else { 0 }) | (if add.knows(t::CL_BODY_UNCHANGED) { sf::CL_BODY_UNCHANGED } else { 0 }) | (if add.knows(t::FINISH_CLOSED) { sf::FINISH_CLOSED } else { 0 }); let mut allowed = sf::FORWARD | sf::FWD_STREAM | sf::RESPOND | sf::BODY | sf::TRAILERS | sf::END | sf::FINISH | sf::BODY_SECRET | sf::LEDGER_UNREAD_UNREADABLE | sf::LEDGER_UNREAD_TRUNCATED; if s.head { allowed |= sf::HAS_PATH; if upstream || inline || flow { allowed |= sf::UP_ORIGIN_PATH; } } if call == Call::Upstream || inline { allowed |= sf::UP_BODY_UNCHANGED; } if call == Call::Piece(p::FROM_UPSTREAM) && s.piece_has_body { allowed |= sf::CL_BODY_UNCHANGED; } if flow { allowed |= sf::FINISH_CLOSED | sf::HAS_WAKE_AT; } if call != Call::Request || inline { allowed |= sf::UP_BODY | sf::UP_END | sf::UP_CUT; } if call == Call::Upstream { allowed |= sf::UP_OPEN; } (allowed, known) }
+    #[inline] fn plane_flag_masks(call: Call, decl: Declaration<'_>, s: &Seen, (upstream, inline, flow): (bool, bool, bool)) -> (u32, u32) { use crate::slab::flags as sf; let add = decl.additions(); let known = (sf::UP_ORIGIN_PATH * u32::from(add.knows(t::UP_ORIGIN_PATH))) | (sf::UP_BODY_UNCHANGED * u32::from(add.knows(t::UP_BODY_UNCHANGED))) | (sf::CL_BODY_UNCHANGED * u32::from(add.knows(t::CL_BODY_UNCHANGED))) | (sf::FINISH_CLOSED * u32::from(add.knows(t::FINISH_CLOSED))); let allowed = sf::FORWARD | sf::FWD_STREAM | sf::RESPOND | sf::BODY | sf::TRAILERS | sf::END | sf::FINISH | sf::BODY_SECRET | sf::LEDGER_UNREAD_UNREADABLE | sf::LEDGER_UNREAD_TRUNCATED | (sf::HAS_PATH * u32::from(s.head)) | (sf::UP_ORIGIN_PATH * u32::from(s.head && (upstream || inline || flow))) | (sf::UP_BODY_UNCHANGED * u32::from(call == Call::Upstream || inline)) | (sf::CL_BODY_UNCHANGED * u32::from(call == Call::Piece(p::FROM_UPSTREAM) && s.piece_has_body)) | ((sf::FINISH_CLOSED | sf::HAS_WAKE_AT) * u32::from(flow)) | ((sf::UP_BODY | sf::UP_END | sf::UP_CUT) * u32::from(call != Call::Request || inline)) | (sf::UP_OPEN * u32::from(call == Call::Upstream)); (allowed, known) }
     #[inline] fn seed_seen_flags(call: Call, f: u32, method_id: u16, s: &mut Seen) { use crate::slab::{flags as sf, method}; s.up |= f & (sf::UP_ORIGIN_PATH | sf::UP_BODY_UNCHANGED | sf::UP_BODY | sf::UP_OPEN | sf::UP_END | sf::UP_CUT | sf::HAS_PATH) != 0 || method_id != method::NONE; s.client |= f & (sf::CL_BODY_UNCHANGED | sf::RESPOND | sf::BODY | sf::TRAILERS | sf::END) != 0; s.up_body_unchanged |= f & sf::UP_BODY_UNCHANGED != 0; s.cl_body_unchanged |= f & sf::CL_BODY_UNCHANGED != 0; s.finish_closed |= f & sf::FINISH_CLOSED != 0; s.cl_body |= f & sf::BODY != 0; s.trailers |= f & sf::TRAILERS != 0; s.up_body |= f & sf::UP_BODY != 0; s.open_body |= f & sf::UP_OPEN != 0; s.needs_session |= f & sf::HAS_WAKE_AT != 0; s.usage_unread |= f & (sf::LEDGER_UNREAD_UNREADABLE | sf::LEDGER_UNREAD_TRUNCATED) != 0; if f & sf::END != 0 { s.render = 4; } else if f & sf::TRAILERS != 0 { s.render = 3; } else if call == Call::Render { if f & sf::BODY != 0 { s.render = 2; } else if f & sf::RESPOND != 0 { s.render = 1; } } }
-    #[cold] fn first_flag_fault(f: u32, allowed: u32, known: u32, method_id: u16, head: bool) -> FaultReason { use crate::slab::{flags as sf, method}; const TABLE: [(u32, u16, bool); 9] = [(sf::UP_ORIGIN_PATH, t::UP_ORIGIN_PATH, true), (sf::UP_BODY_UNCHANGED, t::UP_BODY_UNCHANGED, true), (sf::CL_BODY_UNCHANGED, t::CL_BODY_UNCHANGED, true), (sf::FINISH_CLOSED, t::FINISH_CLOSED, true), (sf::UP_BODY, t::UP_BODY, false), (sf::UP_OPEN, t::UP_OPEN, false), (sf::UP_END, t::UP_END, false), (sf::UP_CUT, t::UP_CUT, false), (sf::HAS_WAKE_AT, t::WAKE_AT, false)]; for (bit, tag, is_added) in TABLE { if bit == sf::HAS_WAKE_AT && !head && (f & sf::HAS_PATH != 0 || method_id != method::NONE) { return misplaced(if method_id != method::NONE { g::H_METHOD } else { g::H_PATH }); } if f & bit != 0 { if is_added && known & bit == 0 { return FaultReason::UnknownTag(tag); } if allowed & bit == 0 { return misplaced(tag); } } } misplaced(g::ANSWER_SLAB) }
+}
+
+#[cold]
+fn first_flag_fault(f: u32, allowed: u32, known: u32, method_id: u16, head: bool) -> FaultReason {
+    use crate::slab::{flags as sf, method};
+    const TABLE: [(u32, u16, bool); 9] = [
+        (sf::UP_ORIGIN_PATH, t::UP_ORIGIN_PATH, true),
+        (sf::UP_BODY_UNCHANGED, t::UP_BODY_UNCHANGED, true),
+        (sf::CL_BODY_UNCHANGED, t::CL_BODY_UNCHANGED, true),
+        (sf::FINISH_CLOSED, t::FINISH_CLOSED, true),
+        (sf::UP_BODY, t::UP_BODY, false),
+        (sf::UP_OPEN, t::UP_OPEN, false),
+        (sf::UP_END, t::UP_END, false),
+        (sf::UP_CUT, t::UP_CUT, false),
+        (sf::HAS_WAKE_AT, t::WAKE_AT, false),
+    ];
+    for (bit, tag, is_added) in TABLE {
+        if bit == sf::HAS_WAKE_AT && !head && (f & sf::HAS_PATH != 0 || method_id != method::NONE) {
+            return misplaced(if method_id != method::NONE {
+                g::H_METHOD
+            } else {
+                g::H_PATH
+            });
+        }
+        if f & bit != 0 {
+            if is_added && known & bit == 0 {
+                return FaultReason::UnknownTag(tag);
+            }
+            if allowed & bit == 0 {
+                return misplaced(tag);
+            }
+        }
+    }
+    misplaced(g::ANSWER_SLAB)
 }
 
 /// Retired plane record tag encountered in a refused answer.
