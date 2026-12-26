@@ -1336,3 +1336,89 @@ fn rowless_dropped_refusals_are_counted_in_audit_drain_dropped() {
         "rowless refusal drop must be reflected in audit_drain.dropped: {drain}"
     );
 }
+
+#[test]
+fn direct_component_framing_matches_reference_for_decimal_and_attribution_edges() {
+    let mut chain = Chain::default();
+    let node = 0xfeed_face_cafe_beefu64;
+    let micros_cases: &[u64] = &[
+        0,
+        1,
+        10,
+        100,
+        250,
+        1_000_000,
+        1_500_000,
+        123_456_789,
+        u64::MAX,
+    ];
+    let attr_cases = [
+        (None, None, None, None, 0u32, End::Completed),
+        (Some("g"), None, None, Some("m"), 1, End::Completed),
+        (None, Some("set"), Some("prov"), None, 0, End::Completed),
+        (
+            Some("team"),
+            Some("pool"),
+            Some("openai"),
+            Some("gpt-4o"),
+            2,
+            End::Failed,
+        ),
+    ];
+    for (idx, (&micros, &(group, named, provider, member, attempts, end))) in micros_cases
+        .iter()
+        .zip(attr_cases.iter().cycle())
+        .enumerate()
+    {
+        let seq = (idx as u64) + 1;
+        let prev = chain.head;
+        let linked_ms = 1_700_000_000_000 + seq * 1_000;
+        let sealed = Sealed {
+            seq,
+            unit: Unit {
+                request_id: 500 + seq,
+                arrived_ms: linked_ms - 5,
+                instance: "models".into(),
+                key: (idx % 2 == 0).then(|| "vk_direct".to_owned()),
+                group: group.map(str::to_owned),
+                named: named.map(Arc::from),
+                member: member.map(Arc::from),
+                provider: provider.map(Arc::from),
+                status: 200,
+                attempts,
+                total_us: 333,
+                body_bytes: 64,
+                end,
+                classes: vec![("input_tokens".into(), micros)],
+                ..Unit::default()
+            },
+            fee_count: 1,
+            ..Sealed::default()
+        };
+        let ref_content = unit_content(&sealed, node);
+        let (ref_f, ref_wall) = publish(&ref_content, false).expect("reference publish");
+        let ref_line = ref_f.link(linked_ms, seq, &prev, ref_wall);
+        let mut ref_w = Writer::default();
+        ref_w.text(body::LINK_TAG);
+        ref_w.text(LINK_V1);
+        ref_w.num(seq);
+        ref_w.bytes(&prev);
+        ref_w.bytes(&ref_line.hash);
+        ref_w.num(linked_ms);
+        let mut ref_frame = ref_w.finish();
+        ref_frame.extend_from_slice(&ref_content);
+
+        assert_eq!(unit_bytes(&sealed.unit), HEADER + ref_frame.len());
+        let (got_seq, got_hash) = chain
+            .link_unit(&sealed, node, linked_ms)
+            .expect("unit linked");
+        let got = chain.line(got_seq).expect("line held");
+        assert_eq!(got_hash, ref_line.hash, "micros={micros}: v1 hash mismatch");
+        assert_eq!(
+            got.body.as_ref(),
+            ref_frame.as_slice(),
+            "micros={micros}: v1 frame bytes mismatch"
+        );
+        assert!(recomputes(&got.body, got.at));
+    }
+}

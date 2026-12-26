@@ -1510,3 +1510,81 @@ fn a_pair_bound_summed_while_validating_is_the_walk_over_the_pairs() {
     assert_eq!(add_pair_bound(usize::MAX - 30, 3, 4), usize::MAX);
     assert_eq!(add_pair_bound(1, usize::MAX, usize::MAX), usize::MAX);
 }
+
+#[cfg(feature = "answer-slab")]
+#[test]
+fn specialized_slab_shapes_and_fact_summaries_match_wire_contract() {
+    // Shape 1 (header + optional body across 511/512/513 boundaries and empty secret body).
+    for len in [0usize, 1, 511, 512, 513] {
+        let payload = vec![0x41u8; len];
+        let mut plain = SlabBuilder::new(op::PLANE_PIECE_UPSTREAM);
+        plain.status(200).body(&payload).flag(flags::END);
+        let mut sink_p = SpySink::new();
+        plain.finish_raw(&mut sink_p).expect("finish plain");
+        assert_eq!(sink_p.secret_calls, 0);
+        let vp = validate_slab(sink_p.only_slab_body()).expect("valid plain");
+        assert_eq!(vp.body(), Some(payload.as_slice()));
+        assert_eq!(vp.fact_flags(), 0);
+
+        let mut sec = SlabBuilder::new(op::PLANE_PIECE_UPSTREAM);
+        sec.status(200).body_secret(&payload).flag(flags::END);
+        let mut sink_s = SpySink::new();
+        sec.finish_raw(&mut sink_s).expect("finish secret");
+        assert_eq!(
+            sink_s.secret_calls, 1,
+            "even empty secret body marks custody"
+        );
+        let vs = validate_slab(sink_s.only_slab_body()).expect("valid secret");
+        assert_eq!(vs.body(), Some(payload.as_slice()));
+    }
+
+    // Shape 2 (header + parts only: transport emit).
+    let mut emit = SlabBuilder::new(op::TRANSPORT_EMIT);
+    emit.stream_opened(7)
+        .wire_control(7, b"POST /v1 HTTP/1.1\r\n\r\n")
+        .wire_payload(7, b"{\"ok\":true}")
+        .wire_end(7, crate::transport::END_FLUSH, 0);
+    let mut sink_e = SpySink::new();
+    emit.finish_raw(&mut sink_e).expect("finish emit");
+    assert_eq!(
+        sink_e.secret_calls, 1,
+        "wire_control routes via append_secret"
+    );
+    let ve = validate_slab(sink_e.only_slab_body()).expect("valid emit");
+    assert_eq!(ve.parts().len(), 4);
+    assert_eq!(
+        ve.part_mask(),
+        (1 << part_cls::STREAM_OPENED)
+            | (1 << part_cls::WIRE_CONTROL)
+            | (1 << part_cls::WIRE_PAYLOAD)
+            | (1 << part_cls::WIRE_END)
+    );
+
+    // Checked fact and pair summaries.
+    let mut plain_want = SlabBuilder::new(op::PLANE_REQUEST);
+    plain_want
+        .flag(flags::FORWARD)
+        .fact_text(crate::plane::W_MEMBER, "m1")
+        .pair("content-type", b"application/json", pair_flags::UPSTREAM);
+    let mut sw = SpySink::new();
+    plain_want.finish_raw(&mut sw).expect("finish");
+    let vw = validate_slab(sw.only_slab_body()).expect("valid");
+    assert_eq!(vw.fact_flags(), 1);
+    assert!(vw.has_upstream_pair());
+    assert!(!vw.has_client_header_pair());
+    assert!(!vw.has_trailer_pair());
+
+    let mut special = SlabBuilder::new(op::PLANE_PIECE_UPSTREAM);
+    special
+        .status(200)
+        .flag(flags::TRAILERS | flags::END)
+        .fact_u64(crate::plane::F_ASK_PENDING, 1)
+        .pair("x-trailer", b"1", pair_flags::TRAILER);
+    let mut ss = SpySink::new();
+    special.finish_raw(&mut ss).expect("finish");
+    let vs = validate_slab(ss.only_slab_body()).expect("valid");
+    assert_eq!(vs.fact_flags(), 2);
+    assert!(vs.has_non_upstream_pair());
+    assert!(!vs.has_client_header_pair());
+    assert!(vs.has_trailer_pair());
+}
