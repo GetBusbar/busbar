@@ -401,3 +401,167 @@ fn a_request_behind_queued_audit_rows_waits_for_the_writer() {
         "served once there is room"
     );
 }
+
+/// What `head` lends a plane, in order: its pairs less the ones core withholds.
+fn lent(
+    head: &Reply,
+    strips: &[String],
+    snap: &crate::snapshot::Snapshot,
+) -> Vec<(String, Vec<u8>)> {
+    let scan = crate::pipeline::scan_head(head.as_bytes());
+    let blank = Pair {
+        name: Str::EMPTY,
+        value: Bytes::EMPTY,
+    };
+    let (mut inline, mut spill) = ([blank; 8], Vec::new());
+    let (method, target, len) = extract_req_head(&scan, strips, snap, &mut inline, &mut spill);
+    assert_eq!((method, target), ("POST", "/v1/chat?x=1"));
+    let pairs = if spill.is_empty() {
+        &inline[..len]
+    } else {
+        &spill[..]
+    };
+    pairs
+        .iter()
+        .map(|pair| (pair.name.get().to_owned(), pair.value.get().to_vec()))
+        .collect()
+}
+
+/// Every filter runs on every pair, whether the head's scan kept the pairs or the head is walked again: past eight of
+/// them, or when one does not read.
+#[test]
+fn a_head_lends_the_same_pairs_from_its_scan_and_from_a_second_walk() {
+    crate::authn::register_carriers(&["x-scan-session-token"]);
+    let strips = ["x-stripped".to_owned()];
+    let snap = crate::snapshot::Snapshot {
+        caller_carriers: vec!["x-far-key".into()],
+        ..Default::default()
+    };
+    let stated: [(&str, &[u8], bool); 17] = [
+        ("Content-Type", b"application/json", true),
+        ("AUTHORIZATION", b"Bearer a", false),
+        ("authorization", b"Bearer b", false),
+        ("Cookie", b"a=1", false),
+        ("X-Scan-Session-Token", b"an admitted auth carrier", false),
+        ("X-Far-Key", b"a declared caller carrier", false),
+        ("X-STRIPPED", b"stripped by the caller's identity", false),
+        ("authorisation", b"near miss", true),
+        ("x-far-keys", b"near miss", true),
+        ("x-twice", b"1", true),
+        ("X-Twice", b"2", true),
+        ("x-empty", b"", true),
+        ("content-length", b"2", true),
+        ("x-a", b"a", true),
+        ("x-b", b"b", true),
+        ("authorization", b"Bearer c", false),
+        ("x-c", b"c", true),
+    ];
+    let declares = crate::snapshot::Snapshot {
+        head_read: vec!["authorization".into(), "x-t*".into()],
+        ..Default::default()
+    };
+    for n in 0..=stated.len() {
+        let mut head = Reply::new();
+        head.put_text(g::H_METHOD, "POST").expect("fits");
+        head.put_text(g::H_PATH, "/v1/chat?x=1").expect("fits");
+        for (name, value, _) in &stated[..n] {
+            head.put_pair(g::PAIR, name, value).expect("fits");
+        }
+        let want: Vec<(String, Vec<u8>)> = stated[..n]
+            .iter()
+            .filter(|(.., lent)| *lent)
+            .map(|(name, value, _)| ((*name).to_owned(), value.to_vec()))
+            .collect();
+        let twice: Vec<_> = want
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-twice"))
+            .cloned()
+            .collect();
+        let kept = |head: &Reply| {
+            crate::pipeline::scan_head(head.as_bytes())
+                .pairs()
+                .is_some()
+        };
+        assert_eq!(kept(&head), n <= 8, "{n} pairs");
+        assert_eq!(lent(&head, &strips, &snap), want, "{n} pairs");
+        assert_eq!(lent(&head, &strips, &declares), twice, "{n} pairs");
+        head.put(g::PAIR, &[0; 4]).expect("fits");
+        assert!(!kept(&head));
+        assert_eq!(lent(&head, &strips, &snap), want, "{n} and a broken one");
+        assert_eq!(
+            lent(&head, &strips, &declares),
+            twice,
+            "{n} and a broken one"
+        );
+    }
+}
+
+/// A slab may state any name with no known id, `Authorization` and `Content-Length` included: the name decides then.
+#[test]
+fn a_plane_field_whose_id_says_nothing_is_filtered_by_its_name() {
+    use busbar_plugin_sdk::slab::known_header as kh;
+    let stated = |member: &Member, item: PlaneOut<'_>| {
+        let mut inline = None;
+        assert!(take_inline_up(&mut inline, (0, member), None, &[], &item));
+        let up = inline.expect("an upstream head");
+        assert!(!up.aborted && !up.head_full);
+        Records::new(up.head.as_bytes())
+            .flatten()
+            .filter_map(|rec| rec.pair().ok())
+            .map(|(name, value)| (name.to_owned(), value.to_vec()))
+            .collect::<Vec<_>>()
+    };
+    let own = Member {
+        credential: Some(crate::snapshot::Secret("Bearer member".into())),
+        ..Member::default()
+    };
+    let bare = Member::default();
+    let forms = |id: u16, name: &'static str| {
+        [
+            PlaneOut::Header(name, b"v"),
+            PlaneOut::KnownHeader(kh::NONE, name, b"v"),
+            PlaneOut::KnownHeader(id, name, b"v"),
+        ]
+    };
+    for (id, name) in [
+        (kh::CONTENT_LENGTH, "Content-Length"),
+        (kh::TRANSFER_ENCODING, "transfer-encoding"),
+        (kh::ACCEPT_ENCODING, "ACCEPT-ENCODING"),
+    ] {
+        for member in [&own, &bare] {
+            for item in forms(id, name) {
+                assert!(stated(member, item).is_empty(), "{name} is core's to state");
+            }
+        }
+    }
+    let kept = |name: &str| [(name.to_owned(), b"v".to_vec())];
+    for item in forms(kh::AUTHORIZATION, "Authorization") {
+        assert!(
+            stated(&own, item).is_empty(),
+            "the member has its own credential"
+        );
+    }
+    for item in forms(kh::AUTHORIZATION, "Authorization") {
+        assert_eq!(stated(&bare, item), kept("Authorization"));
+    }
+    for name in ["authorisation", "content-lengths", "x-transfer-encoding"] {
+        for item in forms(kh::NONE, name) {
+            assert_eq!(stated(&own, item), kept(name), "a near miss");
+        }
+    }
+
+    // An exchange kept for the slow path holds the field, whichever way it was stated.
+    let mut ups = Ups::default();
+    assert!(ups.take(&PlaneOut::UpNew {
+        exchange: 1,
+        carrier: p::CARRIER_DEFAULT,
+        outbound: p::OUTBOUND_NONE,
+    }));
+    for item in forms(kh::VARY, "vary") {
+        assert!(ups.take(&item));
+    }
+    assert_eq!(
+        ups.out[0].headers,
+        [kept("vary"), kept("vary"), kept("vary")].concat()
+    );
+}

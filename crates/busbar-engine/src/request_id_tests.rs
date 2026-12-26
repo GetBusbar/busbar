@@ -354,3 +354,83 @@ fn deferred_fallback_x_request_id_does_not_trigger_extra_head_regrow() {
         [b"r_0000000000000055".as_slice()]
     );
 }
+
+/// A field core replaces, drops or reads is told by its name, whether its known id came along, was left out or was
+/// never stated.
+#[test]
+fn a_client_field_is_the_same_with_and_without_its_known_id() {
+    use busbar_plugin_sdk::slab::known_header as kh;
+    const FIELDS: [(&str, &str); 7] = [
+        ("Content-Type", "text/plain"),
+        ("X-Request-Id", "plane"),
+        ("x-request-ids", "near miss"),
+        ("Retry-After", "9"),
+        ("STRICT-TRANSPORT-SECURITY", "max-age=1"),
+        ("x-content-type-options", "nosniff"),
+        ("x-other", "1"),
+    ];
+    type Form = fn(&'static str, &'static str) -> PlaneOut<'static>;
+    let forms: [Form; 3] = [
+        |name, value| PlaneOut::Header(name, value.as_bytes()),
+        |name, value| PlaneOut::KnownHeader(kh::NONE, name, value.as_bytes()),
+        |name, value| PlaneOut::KnownHeader(kh::from_str(name), name, value.as_bytes()),
+    ];
+    type Setup = fn(&mut ToClient<'_>);
+    let cases: [(&str, Setup, Setup, &[&str]); 4] = [
+        ("a caller's", |_| {}, |_| {}, &["plane", "9"]),
+        (
+            "an operator's",
+            |client| client.operator = true,
+            |_| {},
+            &["r_0000000000000051", "9"],
+        ),
+        (
+            "a stamped",
+            |client| client.cold_mut().stamp = Some(("retry-after", Cow::Borrowed(b"7"))),
+            |_| {},
+            &["plane", "7"],
+        ),
+        (
+            "a suppressed",
+            |_| {},
+            |client| client.suppress_retry_after = true,
+            &["plane"],
+        ),
+    ];
+    for (what, before, after, want) in cases {
+        let written = forms.map(|form| {
+            let sink = CaptureOut::default();
+            let state = Cell::new(crate::pipeline::AsyncState::Idle);
+            let mut client = ToClient::new(crate::pipeline::DynOut::new(&sink, &state));
+            client.unit.request_id = 0x51;
+            before(&mut client);
+            client.take(PlaneOut::Respond { status: 200 });
+            after(&mut client);
+            for (name, value) in FIELDS {
+                client.take(form(name, value));
+            }
+            assert!(client.saw_hsts && client.saw_nosniff, "{what} answer");
+            client.take(PlaneOut::Trailers);
+            for (name, value) in FIELDS {
+                client.take(form(name, value));
+            }
+            client.take(PlaneOut::End);
+            client.emit_pending_end().expect("emit");
+            assert_eq!(client.error, None);
+            drop(client);
+            (sink.heads.into_inner(), sink.trailers.into_inner())
+        });
+        let [stated, unnamed, known] = &written;
+        assert!(stated == unnamed && stated == known, "{what} answer");
+        let (heads, trailers) = stated;
+        let of = |name: &str| head_vals(&heads[0], name);
+        let core: Vec<&[u8]> = [of("x-request-id"), of("retry-after")].concat();
+        let want: Vec<&[u8]> = want.iter().map(|value| value.as_bytes()).collect();
+        assert_eq!(core, want, "{what} answer");
+        assert_eq!(of("x-request-ids"), [b"near miss".as_slice()]);
+        // A trailer is no head field: nothing of it is replaced or dropped.
+        for (name, value) in FIELDS {
+            assert_eq!(head_vals(&trailers[0], name), [value.as_bytes()]);
+        }
+    }
+}

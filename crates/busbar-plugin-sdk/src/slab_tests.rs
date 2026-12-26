@@ -890,6 +890,80 @@ mod host_codec_tests {
         );
     }
 
+    /// A known id is handed over only to a host that asks and only where the slot states one: beside `NONE` any name
+    /// may stand, `Authorization` and `Content-Length` too, and there [`PlaneOut::header`] finds the id by the name.
+    #[test]
+    fn a_known_id_goes_along_only_when_asked_for_and_never_as_none() {
+        use crate::slab::known_header as kh;
+
+        let mut b = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        b.status(200)
+            .pair("Content-Type", b"text/plain", 0)
+            .pair_known(kh::VARY, b"accept", 0)
+            .pair("xuthorization", b"Bearer up", pair_flags::UPSTREAM)
+            .pair("xontent-length", b"2", pair_flags::UPSTREAM)
+            .pair_known(kh::AUTHORIZATION, b"Bearer known", pair_flags::UPSTREAM)
+            .pair("authorisation", b"near miss", 0)
+            .pair("x-request-id", b"tail", pair_flags::TRAILER)
+            .flag(flags::TRAILERS | flags::END);
+        let mut reply = Reply::new();
+        b.finish_raw(&mut reply).expect("slab");
+        // The builder finds a known name's id. Spelled over in the text, these two slots keep the zero they have.
+        let mut record = reply.as_bytes().to_vec();
+        for (was, name) in [
+            ("xuthorization", "Authorization"),
+            ("xontent-length", "CONTENT-LENGTH"),
+        ] {
+            let at = record
+                .windows(was.len())
+                .position(|bytes| bytes == was.as_bytes())
+                .expect("the name stands in the text");
+            record[at..at + name.len()].copy_from_slice(name.as_bytes());
+        }
+
+        let fields = |ask: bool| {
+            let mut fields = Vec::new();
+            let decoded = decode_answer(
+                PCall::Piece(p::FROM_CLIENT),
+                false,
+                Declaration::legacy()
+                    .with_answer_slab(true)
+                    .with_known_headers(ask),
+                Records::new(&record),
+                &mut |out| {
+                    let came = matches!(out, PlaneOut::KnownHeader(..));
+                    if let Some((id, name, value)) = out.header() {
+                        fields.push((came, id, name.to_owned(), value.to_vec()));
+                    }
+                },
+                &mut Silent,
+            );
+            assert_eq!(decoded, Ok(()));
+            fields
+        };
+        let stated = |ask: bool| {
+            [
+                (false, kh::AUTHORIZATION, "Authorization", "Bearer up"),
+                (false, kh::CONTENT_LENGTH, "CONTENT-LENGTH", "2"),
+                (ask, kh::AUTHORIZATION, "authorization", "Bearer known"),
+                (ask, kh::CONTENT_TYPE, "content-type", "text/plain"),
+                (ask, kh::VARY, "vary", "accept"),
+                (false, kh::NONE, "authorisation", "near miss"),
+                (ask, kh::X_REQUEST_ID, "x-request-id", "tail"),
+            ]
+            .map(|(came, id, name, value)| (came, id, name.to_owned(), value.as_bytes().to_vec()))
+        };
+        assert_eq!(fields(false), stated(false));
+        assert_eq!(fields(true), stated(true));
+
+        // An id of `NONE` says nothing, by whichever item it comes.
+        for name in ["AUTHORIZATION", "authorization"] {
+            let item = PlaneOut::KnownHeader(kh::NONE, name, b"v");
+            assert_eq!(item.header(), Some((kh::AUTHORIZATION, name, &b"v"[..])));
+        }
+        assert_eq!(PlaneOut::End.header(), None);
+    }
+
     /// A `Reply` holds custody bytes from its first secret on, even one of no bytes; public bytes make it none.
     #[test]
     fn a_reply_is_secret_from_an_empty_secret_on() {

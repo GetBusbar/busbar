@@ -559,3 +559,103 @@ fn fenced_copy_and_shift_front_cover_all_lengths_and_overlaps() {
         }
     }
 }
+
+/// A PAIR body by hand: the length it gives its name, the reserved word, then what follows.
+fn pair_body(name_len: u32, reserved: u32, rest: &[u8]) -> Vec<u8> {
+    [
+        &name_len.to_le_bytes()[..],
+        &reserved.to_le_bytes()[..],
+        rest,
+    ]
+    .concat()
+}
+
+#[test]
+fn a_pair_is_split_by_the_checks_that_read_it_all_but_the_names_text() {
+    use crate::typed::transport_adapter::Head;
+
+    let whole = pair_body(6, 0, b"x-name value");
+    let mut bodies: Vec<Vec<u8>> = (0..=whole.len()).map(|n| whole[..n].to_vec()).collect();
+    for name_len in [0, 1, 5, 7, 12, 13, 1 << 16, u32::MAX] {
+        for reserved in [0, 1, 1 << 24] {
+            bodies.push(pair_body(name_len, reserved, b"x-name value"));
+        }
+    }
+    bodies.push(pair_body(4, 0, b"caf\xe9 value"));
+    bodies.push(pair_body(5, 0, "caf\u{e9} value".as_bytes()));
+    for body in &bodies {
+        let rec = Rec {
+            tag: tag::PAIR,
+            body,
+        };
+        let raw = rec.pair_bytes();
+        let read = rec.pair().map(|(name, value)| (name.as_bytes(), value));
+        match raw {
+            Ok((name, _)) if core::str::from_utf8(name).is_err() => {
+                assert_eq!(read, Err(RecErr::Utf8), "{body:?}");
+            }
+            _ => assert_eq!(read, raw, "{body:?}"),
+        }
+        // What a transport reads of the same record.
+        let mut head = Reply::new();
+        head.put(tag::PAIR, body).unwrap();
+        let field = Head::of(head.as_bytes()).fields().next();
+        let value = field.expect("one field").expect("it frames").value;
+        assert_eq!(value.pair_bytes().ok(), raw.ok(), "{body:?}");
+        assert_eq!(
+            value.pair().ok(),
+            rec.pair().ok(),
+            "{body:?} read as a transport's"
+        );
+    }
+
+    let split = |body: &[u8]| {
+        let rec = Rec {
+            tag: tag::PAIR,
+            body,
+        };
+        rec.pair_bytes()
+            .map(|(name, value)| (name.to_vec(), value.to_vec()))
+    };
+    assert_eq!(split(&whole), Ok((b"x-name".to_vec(), b" value".to_vec())));
+    assert_eq!(split(&whole[..7]), Err(RecErr::Size), "no whole prefix");
+    // The reserved word is judged before the length beside it.
+    assert_eq!(split(&pair_body(99, 1, b"")), Err(RecErr::Reserved));
+    assert_eq!(split(&pair_body(99, 0, b"")), Err(RecErr::Size));
+    assert_eq!(
+        split(&pair_body(4, 0, b"caf\xe9")),
+        Ok((b"caf\xe9".to_vec(), Vec::new()))
+    );
+}
+
+#[test]
+fn the_pair_cursor_passes_over_other_records_and_ends_at_one_that_does_not_frame() {
+    use crate::typed::transport_adapter::Head;
+
+    let mut head = Reply::new();
+    head.put_text(tag::H_METHOD, "GET").unwrap();
+    head.put_pair(tag::PAIR, "Accept", b"*/*").unwrap();
+    head.put_text(tag::H_PATH, "/").unwrap();
+    head.put(tag::PAIR, &pair_body(2, 0, b"\xff\xfev")).unwrap();
+    head.put(tag::PAIR, &pair_body(9, 0, b"short")).unwrap();
+    head.put(tag::H_SEALED_PAIR, &pair_body(4, 7, b"auth"))
+        .unwrap();
+    head.put_pair(tag::PAIR, "vary", b"").unwrap();
+    let bytes = head.as_bytes();
+    let stated: [Result<(&[u8], &[u8]), RecErr>; 4] = [
+        Ok((&b"Accept"[..], &b"*/*"[..])),
+        Ok((&b"\xff\xfe"[..], &b"v"[..])),
+        Err(RecErr::Size),
+        Ok((&b"vary"[..], &b""[..])),
+    ];
+    assert_eq!(Records::new(bytes).pairs().collect::<Vec<_>>(), stated);
+    let read: Vec<_> = Head::of(bytes).pairs().map(Result::ok).collect();
+    assert_eq!(read, stated.map(Result::ok));
+
+    // Cut in its last record: what came before it, that it does not frame, and then nothing more.
+    let mut cut = Records::new(&bytes[..bytes.len() - 1]).pairs();
+    assert_eq!(cut.by_ref().take(3).collect::<Vec<_>>(), stated[..3]);
+    assert_eq!(cut.next(), Some(Err(RecErr::Truncated)));
+    assert_eq!(cut.next(), None);
+    assert_eq!(Records::new(&[]).pairs().next(), None);
+}
