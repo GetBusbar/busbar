@@ -642,7 +642,7 @@ fn the_pair_cursor_passes_over_other_records_and_ends_at_one_that_does_not_frame
         .unwrap();
     head.put_pair(tag::PAIR, "vary", b"").unwrap();
     let bytes = head.as_bytes();
-    let stated: [Result<(&[u8], &[u8]), RecErr>; 4] = [
+    let stated = [
         Ok((&b"Accept"[..], &b"*/*"[..])),
         Ok((&b"\xff\xfe"[..], &b"v"[..])),
         Err(RecErr::Size),
