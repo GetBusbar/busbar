@@ -11,6 +11,7 @@ use abi::records::{
     FactRec, FactTextRec, FailRec, Full, MetricObs, PairRec, RecErr, Records, Reply, TokenRec,
     U32Rec, Writer, metric, tag,
 };
+use abi::typed::plane::{Answer, AnswerErr, Answers};
 use abi::types::{Status, TOKEN_SESSION, Token};
 
 /// A record written by hand: head, body, zero padding to the next multiple of 8.
@@ -545,4 +546,83 @@ fn a_failed_display_cannot_return_a_partial_formatted_refusal() {
         })
         .is_err()
     );
+}
+
+/// An answer's cursor goes on after a record it cannot read and ends for good at one that does not frame. It says what it
+/// has not read yet, and a copy of it reads on by itself.
+#[test]
+fn an_answers_cursor_reads_on_until_a_record_does_not_frame() {
+    let records = [
+        record(tag::TEXT, 0, b"first"),
+        record(tag::TEXT, 0, &[0xff]),
+        record(tag::TEXT, 0, b"next"),
+        record(tag::TEXT, 1, b"reserved"),
+        record(tag::TEXT, 0, b"after"),
+    ];
+    let bytes = records.concat();
+    let mut answers = Answers::new(&bytes);
+    assert_eq!(answers.as_bytes(), bytes);
+    assert!(matches!(answers.next(), Some(Ok(Answer::Text("first")))));
+    assert_eq!(answers.as_bytes(), records[1..].concat());
+    let unread = answers.next();
+    assert!(matches!(unread, Some(Err(AnswerErr { lookup: None }))));
+    assert_eq!(answers.as_bytes(), records[2..].concat());
+
+    let mut copy = answers;
+    assert!(matches!(copy.next(), Some(Ok(Answer::Text("next")))));
+    assert_eq!(copy.as_bytes(), records[3..].concat());
+    assert_eq!(answers.as_bytes(), records[2..].concat());
+
+    assert!(matches!(answers.next(), Some(Ok(Answer::Text("next")))));
+    let broken = answers.next();
+    assert!(matches!(broken, Some(Err(AnswerErr { lookup: None }))));
+    assert_eq!(answers.as_bytes(), b"");
+    assert_eq!(format!("{answers:?}"), "Answers(0 bytes)");
+    assert!(answers.next().is_none());
+}
+
+/// The records inside an answer are read where core wrote them, and the answer after them still reads.
+#[test]
+fn records_nested_in_an_answer_are_read_in_place() {
+    use abi::plane::{WorkAns, tag as plane_tag};
+
+    let nested = [
+        record(plane_tag::WK_REF, 0, b"run-1"),
+        record(plane_tag::WK_TARGET, 0, b"https://a.example"),
+    ]
+    .concat();
+    let work = WorkAns {
+        check: 3,
+        status: 0,
+        state: 1,
+        _r: 0,
+    };
+    let mut reply = Reply::new();
+    reply
+        .put_pod_tail(plane_tag::WORK_ANS, &work, &nested)
+        .expect("the answer fits");
+    reply.put_text(tag::TEXT, "after").expect("text fits");
+
+    let mut answers = Answers::new(reply.as_bytes());
+    let Some(Ok(Answer::WorkAns {
+        check: 3,
+        status: 0,
+        state: 1,
+        nested: mut inside,
+    })) = answers.next()
+    else {
+        panic!("a work answer");
+    };
+    assert_eq!(inside.as_bytes(), nested);
+    let written = reply.as_bytes().as_ptr_range();
+    assert!(written.contains(&inside.as_bytes().as_ptr()));
+    assert!(matches!(inside.next(), Some(Ok(Answer::WkRef("run-1")))));
+    let target = inside.next();
+    assert!(matches!(
+        target,
+        Some(Ok(Answer::WkTarget("https://a.example")))
+    ));
+    assert!(inside.next().is_none());
+    assert!(matches!(answers.next(), Some(Ok(Answer::Text("after")))));
+    assert!(answers.next().is_none());
 }
