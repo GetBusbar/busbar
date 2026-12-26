@@ -490,3 +490,26 @@ fn a_send_or_output_hook_binds_only_at_revision_2_with_the_point_its_role_needs(
         Err(SendOutputBind::Revision { image: 0 })
     );
 }
+
+#[test]
+fn malformed_verdict_after_rewrite_wipes_decoded_rewrite_payload() {
+    let mut r = Reply::new();
+    r.put_pod(
+        tag::VERDICT,
+        &abi::Verdict {
+            verb: abi::VERB_REWRITE,
+            reject_status: 0,
+        },
+    )
+    .unwrap();
+    r.put(tag::REWRITE, b"rewritten-secret-payload").unwrap();
+    r.put(0xFFFE, b"bad").unwrap();
+
+    let before = crate::secure::wipe_counts().1;
+    assert!(decode_verdict(Records::new(r.as_bytes())).is_err());
+    assert_eq!(
+        crate::secure::wipe_counts().1 - before,
+        1,
+        "decode_verdict error after REWRITE must wipe the discarded rewrite buffer"
+    );
+}

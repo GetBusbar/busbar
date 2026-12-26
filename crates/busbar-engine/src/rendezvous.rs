@@ -2735,13 +2735,13 @@ mod dtls_peer_verification_tests {
 
     /// A gateway (DTLS server) holding the far end's last handshake flight, not yet polled: its next poll cycle
     /// yields `PeerCert` and `Connected` together. The certificates live as long as the associations using their keys.
-    struct Handshake {
-        gateway: DtlsState,
-        far: DtlsState,
-        _certs: [DtlsCert; 2],
+    pub(super) struct Handshake {
+        pub(super) gateway: DtlsState,
+        pub(super) far: DtlsState,
+        pub(super) _certs: [DtlsCert; 2],
     }
 
-    fn feed(state: &mut DtlsState, packets: &[Vec<u8>]) {
+    pub(super) fn feed(state: &mut DtlsState, packets: &[Vec<u8>]) {
         for packet in packets {
             state.dtls.handle_packet(packet).expect("a valid flight");
         }
@@ -2762,7 +2762,7 @@ mod dtls_peer_verification_tests {
     }
 
     /// Runs the handshake up to that last flight, with [`QUEUED`] sent by the gateway while it is in progress.
-    fn handshake(far_cert_matches: bool) -> Handshake {
+    pub(super) fn handshake(far_cert_matches: bool) -> Handshake {
         let gateway_cert = dtls_self_signed().expect("the gateway's certificate");
         let far_cert = dtls_self_signed().expect("the far end's certificate");
         let pin = |cert: &DtlsCert| busbar_crypto::sha256(cert.der()).to_vec();
@@ -2888,3 +2888,7 @@ mod dtls_peer_verification_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "rendezvous_wipe_tests.rs"]
+mod wipe_tests;

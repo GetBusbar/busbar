@@ -901,3 +901,115 @@ fn four_staged_usage_rows_need_no_spill() {
     staged.clear();
     assert!(staged.is_empty(), "a refused answer states no usage");
 }
+
+#[test]
+fn output_gate_buffers_and_tail_wipe_on_clear_error_veto_and_drop() {
+    let state = idle();
+    let mut c = client(&state);
+    c.cold_mut().output_gate_buf = Some(Default::default());
+    c.take(PlaneOut::Body(b"output-gate-body-secret"));
+    c.take(PlaneOut::Msg {
+        flags: t::MSG_TEXT | t::MSG_FIN,
+        bytes: b"output-gate-msg-secret-1",
+    });
+    c.take(PlaneOut::Msg {
+        flags: t::MSG_BINARY | t::MSG_FIN,
+        bytes: b"output-gate-msg-secret-2",
+    });
+    push_output_tail(
+        &mut c.cold_mut().output_gate_tail,
+        b"output-gate-tail-secret",
+        64,
+    );
+
+    // Veto / error refusal clears output_gate_buf and output_gate_msgs.
+    let before_clear = busbar_plugin_sdk::secure::wipe_counts().1;
+    c.clear_pending_response();
+    let after_clear = busbar_plugin_sdk::secure::wipe_counts().1;
+    assert_eq!(
+        after_clear - before_clear,
+        3,
+        "clear_pending_response must wipe output_gate_buf and all output_gate_msgs"
+    );
+
+    // Re-populate and drop whole ToClient (cancelled / undelivered path).
+    c.cold_mut().output_gate_buf = Some(Default::default());
+    c.take(PlaneOut::Body(b"cancelled-body-secret"));
+    c.take(PlaneOut::Msg {
+        flags: t::MSG_TEXT,
+        bytes: b"cancelled-msg-secret",
+    });
+    let before_drop = busbar_plugin_sdk::secure::wipe_counts().1;
+    drop(c);
+    let after_drop = busbar_plugin_sdk::secure::wipe_counts().1;
+    assert_eq!(
+        after_drop - before_drop,
+        3,
+        "dropping ToClient must wipe output_gate_buf, output_gate_msgs, and output_gate_tail"
+    );
+}
+
+#[test]
+fn owned_up_events_wipe_on_drop_and_early_veto() {
+    let mut head_reply = Reply::new();
+    head_reply
+        .put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .expect("status");
+    let mut trailer_reply = Reply::new();
+    trailer_reply
+        .put_pair(g::PAIR, "x-trailer", b"trailer-secret")
+        .expect("trailer");
+
+    let events: Vec<UpEvent> = [
+        Event::Head {
+            stream: 0,
+            end: false,
+            head: Records::new(head_reply.as_bytes()),
+        },
+        Event::Body {
+            stream: 0,
+            flags: 0,
+            bytes: b"deferred-up-body-secret",
+        },
+        Event::Trailers {
+            stream: 0,
+            pairs: Records::new(trailer_reply.as_bytes()),
+        },
+    ]
+    .into_iter()
+    .filter_map(to_owned_up_event)
+    .collect();
+    assert_eq!(events.len(), 3);
+
+    let before = busbar_plugin_sdk::secure::wipe_counts().1;
+    drop(events);
+    assert_eq!(
+        busbar_plugin_sdk::secure::wipe_counts().1 - before,
+        3,
+        "dropping owned UpEvents on veto or error must wipe Head, Body, and Trailers"
+    );
+}
+
+#[test]
+fn relay_up_chunks_wipe_on_write_failure_and_drop() {
+    let serving = super::tests::inline_pool(0);
+    let mut relay = Relay::new(0, None, (&serving, "m"));
+    relay
+        .up_chunks
+        .push((None, b"up-chunk-1".as_slice().into()));
+    relay.up_chunks.push((
+        Some(t::MSG_TEXT | t::MSG_FIN),
+        b"up-chunk-2".as_slice().into(),
+    ));
+    let before = busbar_plugin_sdk::secure::wipe_counts().1;
+    let mut drained = relay.up_chunks.drain(..);
+    if let Some((_, failed)) = drained.next() {
+        drop(failed);
+    }
+    drop(drained);
+    assert_eq!(
+        busbar_plugin_sdk::secure::wipe_counts().1 - before,
+        2,
+        "failed and remaining Relay.up_chunks must wipe on drop"
+    );
+}
