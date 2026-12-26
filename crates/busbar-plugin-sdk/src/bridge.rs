@@ -13,7 +13,8 @@ use zerocopy::IntoBytes;
 use crate::fail::{FAIL_TEXT_WIRE_MAX, Fail};
 use crate::need::ChainBytes;
 use crate::records::{
-    FactRec, FailRec, Full, RawWrite, RecHead, Reply, TokenRec, U32Rec, put_parts, tag,
+    FactRec, FailRec, Full, RawWrite, RecHead, Reply, TokenRec, U32Rec, put_parts, put_records_in,
+    tag,
 };
 use crate::types::{Status, Token};
 
@@ -156,11 +157,7 @@ pub trait Answer {
 
 impl Answer for Reply {
     fn answer(self, out: &mut crate::ffi::Out<'_>) -> Result<(), Full> {
-        if out.append(self.as_bytes()) {
-            Ok(())
-        } else {
-            Err(Full)
-        }
+        put_records_in(out, &self)
     }
 }
 
@@ -194,7 +191,7 @@ pub fn poll<A: Answer>(
         },
         Poll::Ready(Err(fail)) => fail_step(out, &fail),
         Poll::Pending if mail.count == 0 || mail.count > MAX_NEEDS => Step::Fault,
-        Poll::Pending if out.append(mail.needs.as_bytes()) => Step::Need,
+        Poll::Pending if put_records_in(out, &mail.needs).is_ok() => Step::Need,
         Poll::Pending => Step::Fault,
     };
     mail.needs.truncate(0);

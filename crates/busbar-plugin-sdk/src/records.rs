@@ -586,6 +586,11 @@ pub trait Writer {
     fn put_parts_plain(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
         self.put_parts(tag, parts)
     }
+    /// One atomic record of a caller's payload whose tag alone does not say so: copied
+    /// byte-wise, so a buffer that owns it wipes it. Defaults to [`Self::put_parts`].
+    fn put_parts_secret(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
+        self.put_parts(tag, parts)
+    }
     /// A POD prefix followed by nested records. Full or unwind wipes and rolls back the whole outer record.
     fn put_pod_nested<T: Pod>(
         &mut self,
@@ -821,6 +826,7 @@ macro_rules! rec_one { ($($i:item)*) => { $($i)* }; }
 rec_one! {
     #[inline] pub(crate) fn put_parts<W: RawWrite + ?Sized>(w: &mut W, tag: u16, parts: &[&[u8]]) -> Result<(), Full> { put_parts_mode(w, tag, parts.iter().copied(), secret_tag(tag)) }
     #[inline] pub(crate) fn put_parts_plain<W: RawWrite + ?Sized>(w: &mut W, tag: u16, parts: &[&[u8]]) -> Result<(), Full> { put_parts_mode(w, tag, parts.iter().copied(), false) }
+    #[inline] pub(crate) fn put_parts_secret<W: RawWrite + ?Sized>(w: &mut W, tag: u16, parts: &[&[u8]]) -> Result<(), Full> { put_parts_mode(w, tag, parts.iter().copied(), true) }
     #[inline] pub(crate) fn put_parts_iter<'a, W: RawWrite + ?Sized>(w: &mut W, tag: u16, parts: impl Iterator<Item = &'a [u8]> + Clone) -> Result<(), Full> { put_parts_mode(w, tag, parts, secret_tag(tag)) }
     #[inline] fn put_parts_mode<'a, W: RawWrite + ?Sized>(w: &mut W, tag: u16, parts: impl Iterator<Item = &'a [u8]> + Clone, secret: bool) -> Result<(), Full> { let len = parts.clone().try_fold(0usize, |len, part| len.checked_add(part.len())).ok_or(Full)?; let head = RecHead { tag, _r: 0, len: u32::try_from(len).map_err(|_| Full)? }; let size = record_size(len).ok_or(Full)?; w.room(size)?; w.append(head.as_bytes()); if secret { for part in parts { w.append_secret(part); } } else { for part in parts { w.append(part); } } w.append(&ZEROS[..size - HEAD - len]); Ok(()) }
 }
@@ -953,6 +959,7 @@ macro_rules! raw_writer_methods {
         fn put_records(&mut $self, r: &crate::records::Reply) -> Result<(), crate::records::Full> { crate::records::put_records_in($w, r) }
         fn put_parts(&mut $self, tag: u16, p: &[&[u8]]) -> Result<(), crate::records::Full> { crate::records::put_parts($w, tag, p) }
         fn put_parts_plain(&mut $self, tag: u16, p: &[&[u8]]) -> Result<(), crate::records::Full> { crate::records::put_parts_plain($w, tag, p) }
+        fn put_parts_secret(&mut $self, tag: u16, p: &[&[u8]]) -> Result<(), crate::records::Full> { crate::records::put_parts_secret($w, tag, p) }
         fn put_pod_nested<T: crate::records::Pod>(&mut $self, tag: u16, prefix: &T, fill: impl FnOnce(&mut crate::records::Nested<'_>) -> Result<(), crate::records::Full>) -> Result<(), crate::records::Full> { crate::records::put_prefixed_nested_in($w, tag, prefix.as_bytes(), fill) }
         fn put(&mut $self, tag: u16, body: &[u8]) -> Result<(), crate::records::Full> { crate::records::put_parts($w, tag, &[body]) }
         fn put_u32s(&mut $self, tag: u16, fill: impl FnOnce(&mut crate::records::U32s<'_>) -> Result<(), crate::records::Full>) -> Result<(), crate::records::Full> { crate::records::put_u32s_in($w, tag, fill) }
@@ -1171,6 +1178,11 @@ impl Reply {
     }
     pub fn capacity(&self) -> usize {
         self.buf.capacity()
+    }
+    /// The records, their block handed over uncopied to an owner that wipes it wherever it drops.
+    #[must_use]
+    pub fn into_secure(mut self) -> crate::secure::SecureVec {
+        crate::secure::SecureVec::from(core::mem::take(&mut self.buf))
     }
     /// Clears the buffer, wiping any secret bytes before reuse while retaining capacity.
     pub fn clear(&mut self) {
