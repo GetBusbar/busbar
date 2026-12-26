@@ -1963,7 +1963,8 @@ fn stamped_head_and_vectored_write_protect_credentials() {
                 let hdr = b"GET / HTTP/1.1\r\nAuthorization: Bearer topsecret\r\n\r\n";
                 let body = vec![b'x'; total - hdr.len()];
                 let iov = [std::io::IoSlice::new(hdr), std::io::IoSlice::new(&body)];
-                let n = try_write_vectored_plain(&cli, &iov, all_payload).expect("writev");
+                let public = if all_payload { u8::MAX } else { 0 };
+                let n = try_write_vectored_plain(&cli, &iov, public).expect("writev");
                 assert_eq!(n, total);
                 let mut got = vec![0u8; total];
                 tokio::io::AsyncReadExt::read_exact(&mut srv, &mut got)
@@ -2936,4 +2937,39 @@ fn a_reset_http2_stream_leaves_the_others_waiting_for_their_own_window() {
         peer.sees("end 3").await
     });
     assert!(whole, "a reset wakes nobody else and loses nobody");
+}
+
+/// Each slice is copied as it is classed: a payload beside a head costs no byte-wise copy, the head always does, and a
+/// slice past the mask is never taken for public.
+#[test]
+fn a_joined_write_copies_byte_wise_only_the_slices_not_classed_payload() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cli = TcpStream::connect(addr).await.expect("connect");
+        let (mut srv, _) = listener.accept().await.expect("accept");
+        let (head, body) = ([b'h'; 96], [b'b'; 800]);
+        for (public, secret) in [(0b10, head.len()), (0b01, body.len()), (0b11, 0), (0, 896)] {
+            busbar_plugin_sdk::secure::reset_copied_bytes();
+            let iov = [std::io::IoSlice::new(&head), std::io::IoSlice::new(&body)];
+            let n = try_write_vectored_plain(&cli, &iov, public).expect("writev");
+            assert_eq!(
+                (n, busbar_plugin_sdk::secure::copied_bytes()),
+                (896, secret)
+            );
+            let mut got = vec![0u8; n];
+            tokio::io::AsyncReadExt::read_exact(&mut srv, &mut got)
+                .await
+                .expect("read");
+            assert!(got.starts_with(&head) && got.ends_with(&body));
+        }
+        let ninth: Vec<_> = (0..9).map(|_| std::io::IoSlice::new(&head)).collect();
+        busbar_plugin_sdk::secure::reset_copied_bytes();
+        let n = try_write_vectored_plain(&cli, &ninth, u8::MAX).expect("writev");
+        assert_eq!(
+            (n, busbar_plugin_sdk::secure::copied_bytes()),
+            (864, head.len())
+        );
+    });
 }
