@@ -6,7 +6,8 @@
 //! window for a held answer, `P` a ping (answered
 //! `echo <line>`). It multiplexes when its ALPN is `h2`. An answer piece is written `head <stream> <status>`,
 //! `body <stream> <bytes>`, `end <stream>` or `reset <stream> <code>`; the body `hold` keeps the stream's end back until
-//! its `W`, and `full` states STREAM_FULL too.
+//! its `W`, and `full` states STREAM_FULL too. `Q<frame>` keeps a frame for the timer, one a call: due at a `T` or once
+//! the peer has closed. A dialled session answers E_CONSUMED `credit <stream> <bytes>`.
 
 use busbar_plugin_sdk::fail::Fail;
 use busbar_plugin_sdk::host::Host;
@@ -30,6 +31,9 @@ pub(crate) struct Session {
     client: bool,
     line: Vec<u8>,
     held: Vec<Held>,
+    /// Frames the timer hands over, and whether they are due.
+    late: std::collections::VecDeque<String>,
+    due: bool,
 }
 
 impl Open for Script {
@@ -42,7 +46,7 @@ impl Open for Script {
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.methods(t::M_BEGIN | t::M_INGEST | t::M_EMIT | t::M_OFFER)
+        d.methods(t::M_BEGIN | t::M_INGEST | t::M_EMIT | t::M_TIMER | t::M_OFFER)
             .facts(t::FB_SERVER | t::FB_CLIENT)
             .schema(r#"{"type":"object"}"#);
     }
@@ -124,7 +128,17 @@ impl Session {
                     }
                 }
             }
+            "Q" => self.late.push_back(rest.to_owned()),
+            "T" => self.due = true,
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Asks for the timer at once while a frame it keeps is due.
+    fn wake(&self, out: &mut Out<'_>) -> Result<(), Fail> {
+        if self.due && !self.late.is_empty() {
+            out.put_pod(tag::WAKE_AT, &t::WakeAt { mono_ns: 1 })?;
         }
         Ok(())
     }
@@ -148,6 +162,8 @@ impl Transport for Script {
             client: conn.role == t::ROLE_CLIENT,
             line: Vec::new(),
             held: Vec::new(),
+            late: std::collections::VecDeque::new(),
+            due: false,
         })
     }
 
@@ -166,7 +182,16 @@ impl Transport for Script {
             let line = String::from_utf8_lossy(&line);
             s.frame(line.trim_end(), out)?;
         }
-        Ok(())
+        s.due |= bytes.get().is_empty();
+        s.wake(out)
+    }
+
+    fn timer(&self, _h: &Host, s: &mut Session, out: &mut Out<'_>) -> Result<(), Fail> {
+        out.put_pod(tag::TAKEN, &U32Rec { value: 0, _r: 0 })?;
+        if let Some(line) = s.late.pop_front() {
+            s.frame(&line, out)?;
+        }
+        s.wake(out)
     }
 
     fn emit(
@@ -176,11 +201,14 @@ impl Transport for Script {
         stream: u64,
         pieces: u32,
         arg: u32,
-        _credit: u64,
+        credit: u64,
         parts: Slice<'_, Bytes<'_>>,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
         match pieces {
+            t::E_CONSUMED if s.client => {
+                return say(out, 0, &format!("credit {stream} {credit}\n"));
+            }
             t::E_CONSUMED => return Ok(()),
             t::E_CLOSE => return say(out, 0, "goaway\n"),
             t::E_RESET => {

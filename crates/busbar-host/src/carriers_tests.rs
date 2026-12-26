@@ -2404,12 +2404,17 @@ fn small_bodies_of_one_connection_do_not_make_the_next_one_too_large() {
 
 /// A scripted client session over a loopback socket, and its peer's end.
 async fn scripted_upstream() -> (Upstream, TcpStream) {
+    scripted_upstream_as(None).await
+}
+
+/// [`scripted_upstream`] on the explicit wire protocol `proto` (`h2c`: a multiplexed session).
+async fn scripted_upstream_as(proto: Option<&str>) -> (Upstream, TcpStream) {
     let transport = crate::script_tests::opened("scripted-upstream");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("address");
     let socket = TcpStream::connect(addr).await.expect("connect");
     let (peer, _) = listener.accept().await.expect("accept");
-    let up = Upstream::over(&transport, "localhost", socket, None, None)
+    let up = Upstream::over(&transport, "localhost", socket, None, proto)
         .await
         .expect("a session");
     (up, peer)
@@ -2800,4 +2805,86 @@ fn up_event_head_body_trailers_wipe_on_drop_and_pending_error() {
         5,
         "dropping undelivered UpCold.pending_events must wipe Head, Body, Trailers, and Whole payloads"
     );
+}
+
+/// Reads `peer` until `mark` was seen, or two seconds passed without it.
+async fn peer_sees(peer: &mut TcpStream, mark: &str) -> bool {
+    let mut seen = Vec::new();
+    let due = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !String::from_utf8_lossy(&seen).contains(mark) {
+        let mut chunk = [0u8; 256];
+        match tokio::time::timeout_at(due, peer.read(&mut chunk)).await {
+            Ok(Ok(n)) if n > 0 => seen.extend_from_slice(&chunk[..n]),
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[test]
+fn body_the_timer_hands_over_gives_its_credit_back() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, mut peer) = scripted_upstream_as(Some("h2c")).await;
+        up.send(b"", b"").await.expect("the request is sent");
+        peer.write_all(b"H1\nB1 four\nQB1 seven b\nQB1 five!\nT0\n")
+            .await
+            .expect("write");
+        let mut got = Vec::new();
+        while got.len() < 16 {
+            let more = up
+                .read(&mut |event| {
+                    if let Event::Body { bytes, .. } = event {
+                        got.extend_from_slice(bytes);
+                    }
+                })
+                .await
+                .expect("a read");
+            assert!(more, "the answer has not ended");
+        }
+        assert_eq!(got, b"fourseven bfive!");
+        assert!(peer_sees(&mut peer, "credit 1 5").await, "the last piece");
+    });
+}
+
+#[test]
+fn what_the_transport_still_holds_when_the_upstream_closes_is_handed_over() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, mut peer) = scripted_upstream_as(Some("h2c")).await;
+        up.send(b"", b"").await.expect("the request is sent");
+        peer.write_all(b"H1\nQB1 one\nQB1 two\nQE1\n")
+            .await
+            .expect("write");
+        peer.shutdown().await.expect("the peer closes its side");
+        let (mut got, mut ended) = (Vec::new(), false);
+        let mut on = |event: Event<'_>| match event {
+            Event::Body { bytes, .. } => got.extend_from_slice(bytes),
+            Event::End(1) => ended = true,
+            _ => {}
+        };
+        while up.read(&mut on).await.expect("a read") {}
+        assert_eq!(got, b"onetwo", "body held back past the close is not lost");
+        assert!(ended, "nor is the end that makes the answer whole");
+        assert!(!up.reusable(), "the connection is over");
+    });
+}
+
+#[test]
+fn credit_of_interleaved_streams_is_summed_per_stream_in_the_order_they_came() {
+    let mut inbox = Inbox::default();
+    for (stream, bytes) in [
+        (1, &b"four"[..]),
+        (3, b"six by"),
+        (1, b"five!"),
+        (5, b""),
+        (3, b"1"),
+    ] {
+        inbox.take(Event::Body {
+            stream,
+            flags: 0,
+            bytes,
+        });
+    }
+    assert_eq!(inbox.credits, [(1, 9), (3, 7)]);
 }
