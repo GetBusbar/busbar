@@ -495,3 +495,159 @@ fn a_new_request_is_held_back_for_a_bounded_time_and_refused_at_the_bound() {
     }
     assert_eq!(ledger.try_reserve_plane_row(), Err(()));
 }
+
+/// Each counter every request writes has its cache line to itself: no other counter and no flag every request reads is on it.
+#[test]
+fn the_counters_every_request_writes_have_cache_lines_of_their_own() {
+    use std::mem::offset_of;
+
+    const LINE: usize = 128;
+    assert_eq!(align_of::<AlignedAtomicUsize>(), LINE);
+    assert_eq!(size_of::<AlignedAtomicUsize>(), LINE);
+    assert_eq!(align_of::<Ledger>() % LINE, 0);
+    let written = [
+        offset_of!(Ledger, intake_len),
+        offset_of!(Ledger, intake_bytes),
+        offset_of!(Ledger, active_journal),
+    ];
+    let read = [
+        offset_of!(Ledger, notary_live),
+        offset_of!(Ledger, records_discard),
+        offset_of!(Ledger, audit_headless),
+        offset_of!(Ledger, journal_full),
+    ];
+    for (i, at) in written.iter().enumerate() {
+        assert_eq!(at % LINE, 0);
+        let mut others = written[i + 1..].iter().chain(&read);
+        assert!(others.all(|other| other / LINE != at / LINE));
+    }
+}
+
+/// A served unit whose key and usage name its request.
+fn told(request_id: u64) -> Unit {
+    Unit {
+        instance: "llm".into(),
+        status: 200,
+        request_id,
+        key: Some(format!("vk_{request_id}")),
+        classes: vec![("input".into(), request_id * 1_000)],
+        ..Unit::default()
+    }
+}
+
+/// Where each unit of this thread's shard is queued.
+fn queued_at(ledger: &Ledger) -> Vec<usize> {
+    let mut at = Vec::new();
+    for item in lock(ledger.intake_shard()).blocks.iter().flatten() {
+        at.push(std::ptr::from_ref::<Unit>(&item.0).addr());
+    }
+    at
+}
+
+/// The sealed records hold the units `1..=count`, each once and with its own content.
+fn assert_told(ledger: &Ledger, count: u64) {
+    let state = ledger.state();
+    let mut sealed: Vec<&Unit> = state.sealed.iter().map(|sealed| &sealed.unit).collect();
+    sealed.sort_unstable_by_key(|unit| unit.request_id);
+    assert_eq!(sealed.len() as u64, count);
+    for (unit, request_id) in sealed.into_iter().zip(1..) {
+        let own = told(request_id);
+        assert_eq!(unit.request_id, request_id);
+        assert_eq!((&unit.key, &unit.classes), (&own.key, &own.classes));
+    }
+}
+
+/// A drained block gives the boxes of its units back, emptied, and the next units queue in them.
+#[test]
+fn the_next_units_queue_in_the_boxes_of_the_sealed_ones() {
+    let ledger = Ledger::new(Vec::new(), Vec::new());
+    ledger.notary_live.store(true, Ordering::Release);
+    let block = INTAKE_BLOCK_CAP as u64;
+    (1..=block).for_each(|id| ledger.seal(told(id)));
+    let first = queued_at(&ledger);
+    assert_eq!(first.len(), INTAKE_BLOCK_CAP);
+    ledger.flush_intake();
+    {
+        let shard = lock(ledger.intake_shard());
+        let empty = Unit::default();
+        assert!(shard.blocks.is_empty());
+        assert_eq!(shard.boxes.len(), INTAKE_BLOCK_CAP);
+        assert!(shard.boxes.iter().all(|left| **left == empty));
+    }
+
+    (block + 1..=2 * block).for_each(|id| ledger.seal(told(id)));
+    let second = queued_at(&ledger);
+    assert_eq!(second.len(), INTAKE_BLOCK_CAP);
+    assert!(second.iter().all(|at| first.contains(at)));
+    assert!(lock(ledger.intake_shard()).boxes.is_empty());
+    ledger.flush_intake();
+    assert_told(&ledger, 2 * block);
+}
+
+/// After a burst a shard keeps the boxes of one block, and the drain itself keeps none.
+#[test]
+fn a_burst_leaves_one_block_of_boxes_behind() {
+    let ledger = Ledger::new(Vec::new(), Vec::new());
+    ledger.notary_live.store(true, Ordering::Release);
+    let burst = 5 * INTAKE_BLOCK_CAP as u64 + 3;
+    (1..=burst).for_each(|id| ledger.seal(told(id)));
+    ledger.flush_intake();
+    let kept = lock(ledger.intake_shard()).boxes.len();
+    assert_eq!(kept, INTAKE_SPARE_BLOCKS * INTAKE_BLOCK_CAP);
+    assert!(lock(&ledger.intake_drain).spent.is_empty());
+    assert_told(&ledger, burst);
+}
+
+/// Workers queue units while the drain empties the boxes of others: each unit is sealed once, as it was.
+#[test]
+fn units_queued_during_a_drain_keep_their_own_content() {
+    let ledger = Ledger::new(Vec::new(), Vec::new());
+    ledger.notary_live.store(true, Ordering::Release);
+    let (workers, each) = (4_u64, 250_u64);
+    assert!(workers * each <= RECORDS_MAX as u64);
+    std::thread::scope(|threads| {
+        let ledger = &ledger;
+        let running: Vec<_> = (0..workers)
+            .map(|worker| {
+                let ids = worker * each + 1..=(worker + 1) * each;
+                threads.spawn(move || ids.for_each(|id| ledger.seal(told(id))))
+            })
+            .collect();
+        while running.iter().any(|worker| !worker.is_finished()) {
+            ledger.flush_intake_blocks(1);
+        }
+    });
+    ledger.flush_intake();
+    assert_eq!(ledger.intake_len.load(Ordering::Acquire), 0);
+    assert_eq!(ledger.intake_bytes.load(Ordering::Acquire), 0);
+    assert_told(&ledger, workers * each);
+}
+
+/// Requests admitted at once reach the journal's bound exactly, never pass it, and give every frame back.
+#[test]
+fn racing_admissions_stop_exactly_at_the_journals_bound() {
+    let (ledger, _held) = chain::tests::kept("racing-admissions");
+    ledger.notary_live.store(true, Ordering::Release);
+    let bound = chain::HELD_MOST.0 / 8 * 7;
+    std::thread::scope(|threads| {
+        let ledger = &ledger;
+        let admit = move || {
+            let mut holds = Vec::new();
+            loop {
+                match ledger.admit(None, false) {
+                    Ok(hold) => holds.push(hold),
+                    Err(over) => {
+                        assert!(over.stalled);
+                        return holds;
+                    }
+                }
+            }
+        };
+        let racing: Vec<_> = (0..8).map(|_| threads.spawn(admit)).collect();
+        let holds: Vec<_> = racing.into_iter().map(|t| t.join().expect("t")).collect();
+        assert_eq!(holds.iter().map(Vec::len).sum::<usize>(), bound);
+        assert_eq!(ledger.active_journal.load(Ordering::Acquire), bound);
+    });
+    assert_eq!(ledger.active_journal.load(Ordering::Acquire), 0);
+    assert!(ledger.admit(None, false).is_ok());
+}
