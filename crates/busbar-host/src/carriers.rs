@@ -2601,7 +2601,7 @@ struct Bucket {
     last_used: Instant,
 }
 
-struct UpstreamCache<U = Upstream> {
+struct UpstreamCache<U = Box<Upstream>> {
     buckets: VecDeque<(Bucket, VecDeque<(U, Instant)>)>,
     total: usize,
     empty_buckets: usize,
@@ -2670,7 +2670,7 @@ impl<U> UpstreamCache<U> {
 }
 
 thread_local! {
-    static UPSTREAM_CACHE: RefCell<UpstreamCache> = const { RefCell::new(UpstreamCache::new(Upstream::idle_alive)) };
+    static UPSTREAM_CACHE: RefCell<UpstreamCache> = const { RefCell::new(UpstreamCache::new(|up: &mut Box<Upstream>| up.idle_alive())) };
 }
 
 impl_one! {
@@ -2695,12 +2695,12 @@ impl_one! {
 impl Upstream {
     impl_one! {
         /// Checks out a cached keep-alive connection on this worker, or dials a fresh one judged under `reach`.
-        pub async fn checkout_judged(t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) -> Result<(Self, bool), DialError> { match Self::take_cached(t, h, p, tls, r) { Some(up) => Ok((up, true)), None => Self::dial_judged(t, h, p, tls, r, None).await.map(|up| (up, false)) } }
+        pub async fn checkout_judged(t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) -> Result<(Box<Self>, bool), DialError> { match Self::take_cached(t, h, p, tls, r) { Some(up) => Ok((up, true)), None => Self::dial_judged(t, h, p, tls, r, None).await.map(|up| (up, false)) } }
         /// Synchronously checks out a warm keep-alive connection on this worker without constructing a future.
         #[must_use]
-        pub fn take_cached(t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) -> Option<Self> { UPSTREAM_CACHE.with(|c| c.borrow_mut().take(cache_ref(t, h, p, tls, r))) }
+        pub fn take_cached(t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) -> Option<Box<Self>> { UPSTREAM_CACHE.with(|c| c.borrow_mut().take(cache_ref(t, h, p, tls, r))) }
         /// Returns a clean, reusable upstream connection to this worker's keep-alive cache under `reach`.
-        pub fn release_judged(mut self, t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) { if self.reusable() { self.shrink_idle(); UPSTREAM_CACHE.with(|c| c.borrow_mut().put(cache_ref(t, h, p, tls, r), self)); } }
+        pub fn release_judged(mut self: Box<Self>, t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) { if self.reusable() { self.shrink_idle(); UPSTREAM_CACHE.with(|c| c.borrow_mut().put(cache_ref(t, h, p, tls, r), self)); } }
         fn shrink_idle(&mut self) { let hwm = std::mem::take(&mut self.chunk_hwm); if self.chunk.len() > UPSTREAM_READ { return_read_buf(std::mem::take(&mut self.chunk.0), hwm); } else { let end = hwm.min(self.chunk.len()); wipe_bytes(&mut self.chunk[..end]); }; clear_wiped(&mut self.out); if self.out.capacity() > 8 * 1024 { self.out = WipedVec::default(); }; self.cold = None; }
         fn grow_chunk(&mut self) { let mut full = std::mem::replace(&mut self.chunk, take_read_sized(READ_LARGE)); return_read_buf(std::mem::take(&mut full.0), std::mem::take(&mut self.chunk_hwm)); }
         fn release_idle_bufs(&mut self) { return_read_buf(std::mem::take(&mut self.chunk.0), std::mem::take(&mut self.chunk_hwm)); self.session.release_buf(); self.out = WipedVec::default(); }
@@ -2723,6 +2723,7 @@ impl Upstream {
     }
 
     /// Dials `host:port` under `reach` (with optional explicit wire protocol `h2c`/`h2`).
+    /// The connection is boxed: it stays where it is while its handle moves between an exchange and the cache.
     pub async fn dial_judged(
         transport: &Transport,
         host: &str,
@@ -2730,7 +2731,7 @@ impl Upstream {
         tls: Option<&crate::tls::Client>,
         reach: crate::egress::Reach,
         proto: Option<&str>,
-    ) -> Result<Self, DialError> {
+    ) -> Result<Box<Self>, DialError> {
         // Bound dial + TLS handshake so a blackholed upstream cannot exhaust the full request timeout.
         let until = Instant::now() + Duration::from_secs(10);
         let blocked = crate::needs::blocked_generation();
@@ -2742,7 +2743,7 @@ impl Upstream {
         let up = tokio::time::timeout_at(until.into(), dial)
             .await
             .map_err(late)??;
-        Ok(Self { blocked, ..up })
+        Ok(Box::new(Self { blocked, ..up }))
     }
 
     /// A client session over `socket`, secured with `tls` against `host`.
@@ -3054,7 +3055,7 @@ mod tests {
     }
 
     /// A client session of the stub transport over a loopback socket, and the peer's end of it.
-    pub(super) async fn stub_upstream(transport: &Transport) -> (Upstream, TcpStream) {
+    pub(super) async fn stub_upstream(transport: &Transport) -> (Box<Upstream>, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("address");
         let socket = TcpStream::connect(addr).await.expect("connect");
@@ -3062,7 +3063,7 @@ mod tests {
         let up = Upstream::over(transport, "localhost", socket, None, None)
             .await
             .expect("a session");
-        (up, peer)
+        (Box::new(up), peer)
     }
 
     #[test]
