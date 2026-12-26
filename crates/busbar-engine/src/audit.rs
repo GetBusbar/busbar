@@ -1101,7 +1101,7 @@ impl Ledger {
             if !retry.is_empty() { let mut still_unlinked = Vec::new(); let (done_count, done_bytes) = self.seal_prepared(retry.drain(..), meter, &mut still_unlinked, &mut Vec::new()); retry.extend(still_unlinked); if done_count > 0 { self.intake_bytes.fetch_sub(done_bytes, Ordering::AcqRel); self.intake_len.fetch_sub(done_count, Ordering::AcqRel); total += done_count; } }
             if detached.is_empty() || max_blocks == usize::MAX { for (idx, shard) in self.intake.0.iter().enumerate() { lock(&shard.0).detach(idx, detached); } }
             let take = detached.len().min(max_blocks);
-            for _ in 0..take { let Some((idx, mut block)) = detached.pop_front() else { break; }; if block.len() > max_units { let rest = block.split_off(max_units); detached.push_front((idx, rest)); } let mut unlinked = Vec::new(); let (done_count, done_bytes) = self.seal_block(&mut block, prepared, meter, &mut unlinked, spent); retry.extend(unlinked); if done_bytes > 0 { self.intake_bytes.fetch_sub(done_bytes, Ordering::AcqRel); }; if done_count > 0 { self.intake_len.fetch_sub(done_count, Ordering::AcqRel); } total += done_count; lock(&self.intake.0[idx].0).recycle(block, spent); spent.clear(); }
+            for _ in 0..take { let Some((idx, mut block)) = detached.pop_front() else { break; }; let n = block.len().min(max_units); let mut unlinked = Vec::new(); let (done_count, done_bytes) = self.seal_block(block.drain(..n), prepared, meter, &mut unlinked, spent); retry.extend(unlinked); if done_bytes > 0 { self.intake_bytes.fetch_sub(done_bytes, Ordering::AcqRel); }; if done_count > 0 { self.intake_len.fetch_sub(done_count, Ordering::AcqRel); } total += done_count; if !block.is_empty() { detached.push_front((idx, block)); } else { lock(&self.intake.0[idx].0).recycle(block, spent); spent.clear(); } }
             if detached.is_empty() && detached.capacity() > 64 { detached.shrink_to(16); }; if prepared.capacity() > INTAKE_BLOCK_CAP { prepared.shrink_to(INTAKE_BLOCK_CAP); }
             self.seal_refusals(); total
         }
@@ -1162,13 +1162,12 @@ impl Ledger {
     /// Prices, links, meters, and records one bounded block of ended units under a single `state` lock acquisition.
     fn seal_block(
         &self,
-        batch: &mut Vec<IntakeItem>,
+        batch: std::vec::Drain<'_, IntakeItem>,
         prepared: &mut Vec<(PreparedUnit, usize)>,
         meter: &mut money::MeterBatch,
         unlinked: &mut Vec<(PreparedUnit, usize)>,
         spent: &mut Vec<UnitBox>,
     ) -> (usize, usize) {
-        let accounted_intake: usize = batch.iter().map(|(_, _, n, _, _)| *n).sum();
         let snap = self.pricing_snap();
         let (tree, staged, prices_book) = (self.tree(), lock(&self.staged), read(&self.prices));
         let books: PriceBooks<'_> = (&tree.groups, &staged, &prices_book, &snap.cards);
@@ -1186,7 +1185,10 @@ impl Ledger {
                 .is_some_and(crate::export::ExportHub::has_traces),
         );
         let need_attrs = keep_records || has_logs || has_traces;
-        for (mut unit, linked_ms, _, queued, bytes) in batch.drain(..) {
+        let (mut accounted_intake, mut has_plane_audits) = (0usize, false);
+        for (mut unit, linked_ms, accounted, queued, bytes) in batch {
+            accounted_intake += accounted;
+            has_plane_audits |= !unit.plane_audits.is_empty();
             if need_attrs {
                 for attribute in declared
                     .iter()
@@ -1208,82 +1210,86 @@ impl Ledger {
             prepared.push(((unit, linked_ms, priced, counted), bytes));
         }
         drop((prices_book, staged, tree, snap));
-        // Queue plane-emitted audit evidence before the sealed record; the notary drains it off the request path.
-        let mut rows = Vec::new();
-        for ((unit, ..), _) in prepared
-            .iter()
-            .filter(|((u, ..), _)| !u.plane_audits.is_empty())
-        {
-            let unit_id = format!(
-                "node_{:016x}.{:032x}.{}",
-                self.node, self.boot_nonce, unit.request_id
-            );
-            let actor = unit.key.as_deref().unwrap_or("anonymous");
-            for (verdict, action, resource) in &unit.plane_audits {
-                let outcome = match *verdict {
-                    busbar_plugin_sdk::plane::AUDIT_APPLIED => "applied",
-                    busbar_plugin_sdk::plane::AUDIT_DEGRADED => "degraded",
-                    _ => "rejected",
-                };
-                let (who, id, at) = (
-                    actor.to_owned(),
-                    unit_id.clone(),
-                    unit.instance.as_ref().to_owned(),
+        // Queue plane-emitted audit evidence before the sealed record; skip the pass when none exist.
+        if has_plane_audits || accounted_intake > 0 {
+            let mut rows = Vec::new();
+            for ((unit, ..), _) in prepared
+                .iter()
+                .filter(|((u, ..), _)| !u.plane_audits.is_empty())
+            {
+                let unit_id = format!(
+                    "node_{:016x}.{:032x}.{}",
+                    self.node, self.boot_nonce, unit.request_id
                 );
-                rows.push((
-                    outcome,
-                    action.clone(),
-                    resource.clone(),
-                    who,
-                    id,
-                    at,
-                    self.next_audit_op_id(),
-                ));
+                let actor = unit.key.as_deref().unwrap_or("anonymous");
+                for (verdict, action, resource) in &unit.plane_audits {
+                    let outcome = match *verdict {
+                        busbar_plugin_sdk::plane::AUDIT_APPLIED => "applied",
+                        busbar_plugin_sdk::plane::AUDIT_DEGRADED => "degraded",
+                        _ => "rejected",
+                    };
+                    let (who, id, at) = (
+                        actor.to_owned(),
+                        unit_id.clone(),
+                        unit.instance.as_ref().to_owned(),
+                    );
+                    rows.push((
+                        outcome,
+                        action.clone(),
+                        resource.clone(),
+                        who,
+                        id,
+                        at,
+                        self.next_audit_op_id(),
+                    ));
+                }
             }
-        }
-        let mut intake_released = false;
-        if self.notary_live.load(Ordering::Acquire) && self.journal_has_store() && !rows.is_empty()
-        {
-            let overflow = {
+            let mut intake_released = false;
+            if self.notary_live.load(Ordering::Acquire)
+                && self.journal_has_store()
+                && !rows.is_empty()
+            {
+                let overflow = {
+                    let mut q = lock(&self.plane_audit.0);
+                    q.pending_intake_rows = q.pending_intake_rows.saturating_sub(accounted_intake);
+                    intake_released = true;
+                    adjust_plane_slots(&self.plane_audit.2, accounted_intake, rows.len());
+                    let room = PLANE_ROWS_MAX
+                        .saturating_sub(q.queued.len().saturating_add(q.in_flight_rows));
+                    if rows.len() <= room {
+                        q.queued.extend(rows.drain(..));
+                        None
+                    } else {
+                        let overflow = rows.split_off(room);
+                        q.queued.extend(rows.drain(..));
+                        q.active_drains += 1;
+                        q.in_flight_rows += overflow.len();
+                        Some(overflow)
+                    }
+                };
+                self.plane_notify.notify_one();
+                if let Some(taken) = overflow {
+                    let mut guard = PlaneDrainGuard {
+                        queue: &self.plane_audit,
+                        rows: taken,
+                        done: 0,
+                    };
+                    while guard.done < guard.rows.len() {
+                        let row = &guard.rows[guard.done];
+                        if self.try_admin_op(&plane_row(row), Some(row.6)).is_err() {
+                            break;
+                        }
+                        guard.done += 1;
+                    }
+                }
+            }
+            rows.iter()
+                .for_each(|row| self.admin_typed(&plane_row(row)));
+            if !intake_released && accounted_intake > 0 {
                 let mut q = lock(&self.plane_audit.0);
                 q.pending_intake_rows = q.pending_intake_rows.saturating_sub(accounted_intake);
-                intake_released = true;
-                adjust_plane_slots(&self.plane_audit.2, accounted_intake, rows.len());
-                let room =
-                    PLANE_ROWS_MAX.saturating_sub(q.queued.len().saturating_add(q.in_flight_rows));
-                if rows.len() <= room {
-                    q.queued.extend(rows.drain(..));
-                    None
-                } else {
-                    let overflow = rows.split_off(room);
-                    q.queued.extend(rows.drain(..));
-                    q.active_drains += 1;
-                    q.in_flight_rows += overflow.len();
-                    Some(overflow)
-                }
-            };
-            self.plane_notify.notify_one();
-            if let Some(taken) = overflow {
-                let mut guard = PlaneDrainGuard {
-                    queue: &self.plane_audit,
-                    rows: taken,
-                    done: 0,
-                };
-                while guard.done < guard.rows.len() {
-                    let row = &guard.rows[guard.done];
-                    if self.try_admin_op(&plane_row(row), Some(row.6)).is_err() {
-                        break;
-                    }
-                    guard.done += 1;
-                }
+                sub_plane_slots(&self.plane_audit.2, accounted_intake);
             }
-        }
-        rows.iter()
-            .for_each(|row| self.admin_typed(&plane_row(row)));
-        if !intake_released && accounted_intake > 0 {
-            let mut q = lock(&self.plane_audit.0);
-            q.pending_intake_rows = q.pending_intake_rows.saturating_sub(accounted_intake);
-            sub_plane_slots(&self.plane_audit.2, accounted_intake);
         }
         self.seal_prepared(prepared.drain(..), meter, unlinked, spent)
     }
@@ -1506,7 +1512,7 @@ impl Ledger {
         /// True when any plane rate sheet has priced lanes.
         #[must_use]
         pub fn has_cards(&self) -> bool { self.has_cards.load(Ordering::Acquire) }
-        fn seal_one(&self, unit: Unit, linked_ms: u64) { let bytes = chain::unit_bytes(&unit); let (mut single, mut prepared, mut meter, mut unlinked) = (vec![(Box::new(unit), linked_ms, 0, None, bytes)], Vec::with_capacity(1), money::MeterBatch::default(), Vec::new()); self.seal_block(&mut single, &mut prepared, &mut meter, &mut unlinked, &mut Vec::new()); if !unlinked.is_empty() { let add_count = unlinked.len(); let add_bytes: usize = unlinked.iter().map(|(_, b)| *b).sum(); lock(&self.intake_drain).retry.extend(unlinked); self.intake_bytes.fetch_add(add_bytes, Ordering::AcqRel); self.intake_len.fetch_add(add_count, Ordering::AcqRel); self.notify_intake(); } }
+        fn seal_one(&self, unit: Unit, linked_ms: u64) { let bytes = chain::unit_bytes(&unit); let (mut single, mut prepared, mut meter, mut unlinked) = (vec![(Box::new(unit), linked_ms, 0, None, bytes)], Vec::with_capacity(1), money::MeterBatch::default(), Vec::new()); self.seal_block(single.drain(..), &mut prepared, &mut meter, &mut unlinked, &mut Vec::new()); if !unlinked.is_empty() { let add_count = unlinked.len(); let add_bytes: usize = unlinked.iter().map(|(_, b)| *b).sum(); lock(&self.intake_drain).retry.extend(unlinked); self.intake_bytes.fetch_add(add_bytes, Ordering::AcqRel); self.intake_len.fetch_add(add_count, Ordering::AcqRel); self.notify_intake(); } }
         // The writer's one chained row for the refusals counted since its last, once the journal has room: how many (its quantity), the first and last time (`wall_ms`, `total_us`) and the reason (its class).
         fn seal_refusals(&self) { if self.refused.load(Ordering::Acquire) == 0 || self.journal_shut() { return; } let mut all = Refusals::default(); for shard in &self.intake.0 { let told = std::mem::take(&mut lock(&shard.0).refused); if told.count > 0 { all.add(told); } } self.refused.fetch_sub(all.count, Ordering::AcqRel); if all.count == 0 { return; } let unit = Unit { arrived_ms: all.first_ms, total_us: all.last_ms.saturating_sub(all.first_ms).saturating_mul(1000), status: 503, end: End::Refused(DURABILITY), classes: vec![(Cow::Borrowed(DURABILITY), all.count.saturating_mul(1_000_000))], ..Unit::default() }; let mut state = self.state(); if state.chain.link_unit(&Sealed { unit, ..Sealed::default() }, self.node, all.last_ms).is_some() { self.export_tip(&state.chain); } else { self.count_refusals(all); } self.note_room(&state.chain); }
         fn count_refusals(&self, more: Refusals) { let mut shard = lock(self.intake_shard()); shard.refused.add(more); self.refused.fetch_add(more.count, Ordering::AcqRel); }
