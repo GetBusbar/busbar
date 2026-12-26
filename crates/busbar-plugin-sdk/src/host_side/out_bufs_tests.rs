@@ -54,3 +54,19 @@ fn a_block_no_entry_could_take_stays_held() {
     drop(nested);
     assert!(buf.lend(|_| ()).is_some());
 }
+
+#[test]
+fn acquire_sized_past_64k_does_not_jump_to_1mib() {
+    let want = CLASSES[1] + 1;
+    let mut buf = BufQueues::global().acquire_sized(want, CLASSES[2]);
+    assert!(buf.capacity() >= want);
+    assert!(
+        buf.capacity() < CLASSES[2],
+        "crossing 64 KiB by 1 byte must not jump straight to 1 MiB (got {} bytes)",
+        buf.capacity()
+    );
+    let payload = vec![0x5Au8; want];
+    buf.put_bytes(&payload).expect("fits right-sized block");
+    assert_eq!(buf.bytes(), payload.as_slice());
+    assert!(buf.whole()[want..].iter().all(|&b| b == 0));
+}
