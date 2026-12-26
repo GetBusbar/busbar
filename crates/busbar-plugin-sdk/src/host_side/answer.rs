@@ -293,13 +293,15 @@ impl<'o> Answer<'o> {
             let answer = Answer::at(status, bytes, layout(status, bytes, caller)?);
             return Ok(DeferredAnswer::Walked(answer));
         }
-        // Only the first record is read: a leading TOKEN of an opener's answer is the session's. A first
-        // record that does not frame stays in the walk, which meets it.
-        let at = match Records::new(bytes).next() {
-            Some(Ok(first)) if first.tag == tag::TOKEN && caller == Caller::Opener => {
-                record_size(first.body.len())
+        // Only an opener's answer may lead with the session's TOKEN, so only its first record is read here. One that
+        // does not frame stays in the walk, which meets it.
+        let at = if caller == Caller::Opener {
+            match Records::new(bytes).next() {
+                Some(Ok(first)) if first.tag == tag::TOKEN => record_size(first.body.len()),
+                _ => 0,
             }
-            _ => 0,
+        } else {
+            0
         };
         Ok(DeferredAnswer::Unwalked(Unwalked {
             whole: bytes,

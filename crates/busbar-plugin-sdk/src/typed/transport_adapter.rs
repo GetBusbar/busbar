@@ -339,14 +339,24 @@ impl<'a> Head<'a> {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    #[inline]
     pub fn fields(&self) -> Fields<'a> {
         Fields(Records::new(self.0))
+    }
+    /// The plain pairs of the head, each name still raw ([`Value::pair_bytes`]); every other field is passed over, a
+    /// sealed pair too.
+    #[inline]
+    pub fn pairs(self) -> impl Iterator<Item = Result<(&'a [u8], &'a [u8]), Malformed>> {
+        Records::new(self.0)
+            .pairs()
+            .map(|pair| pair.map_err(Malformed))
     }
 }
 /// The fields of a head, in order.
 pub struct Fields<'a>(Records<'a>);
 impl<'a> Iterator for Fields<'a> {
     type Item = Result<Field<'a>, Malformed>;
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let rec = match self.0.next()? {
             Ok(rec) => rec,
@@ -384,8 +394,15 @@ impl<'a> Value<'a> {
     pub fn number(&self) -> Result<u64, Malformed> {
         Ok(self.0.pod::<U64Rec>()?.value)
     }
+    #[inline]
     pub fn pair(&self) -> Result<(&'a str, &'a [u8]), Malformed> {
         Ok(self.0.pair()?)
+    }
+    /// [`Self::pair`] with the name still raw bytes, for a transport that looks a name up before it reads it as text.
+    /// The other checks are the same, in the same order; whether the name is UTF-8 is the caller's to ask.
+    #[inline]
+    pub fn pair_bytes(&self) -> Result<(&'a [u8], &'a [u8]), Malformed> {
+        Ok(self.0.pair_bytes()?)
     }
     /// A sealed pair or query: its name and the sealed value's length. `None` unless the name is exactly
     /// the stated length, not empty, and the value is not empty.

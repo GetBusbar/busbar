@@ -459,7 +459,9 @@ fn decode_plane_slab<'o>(
     record: &mut dyn FnMut(MetricObsIn<'o>),
     notes: &mut dyn Notes,
 ) -> Result<(), FaultReason> {
-    use crate::slab::{Span, fact_kind, flags as sf, method, pair_flags, part_cls, validate_slab};
+    use crate::slab::{
+        Span, fact_kind, flags as sf, known_header, method, pair_flags, part_cls, validate_slab,
+    };
 
     if !cx.declaration.answer_slab() || !cx.declaration.additions().knows(t::D_ANSWER_SLAB) {
         return Err(FaultReason::UnknownTag(g::ANSWER_SLAB));
@@ -746,6 +748,16 @@ fn decode_plane_slab<'o>(
     finish_seen(cx.call, &s)?;
 
     // Phase 2: whole answer validated; deliver items in canonical order.
+    // A known id goes along only where the host asks for it and validation matched it to the name: `NONE` may stand
+    // beside any name, so it is never handed over as an answer.
+    let known = cx.declaration.known_headers();
+    let header = |name: &'o str, value: &'o [u8], id: u16| {
+        if known && id != known_header::NONE {
+            PlaneOut::KnownHeader(id, name, value)
+        } else {
+            PlaneOut::Header(name, value)
+        }
+    };
     if f & sf::FORWARD != 0 {
         sink(PlaneOut::Forward {
             stream: f & sf::FWD_STREAM != 0,
@@ -767,7 +779,7 @@ fn decode_plane_slab<'o>(
             let is_up = pair.flags & pair_flags::UPSTREAM != 0
                 || (upstream && pair.flags & pair_flags::TRAILER == 0);
             if is_up {
-                sink(PlaneOut::Header(name, val));
+                sink(header(name, val, pair.known_id));
             }
         }
     }
@@ -802,7 +814,7 @@ fn decode_plane_slab<'o>(
     if !upstream && slab.has_non_upstream_pair() {
         for (name, val, pair) in slab.pairs() {
             if pair.flags & (pair_flags::UPSTREAM | pair_flags::TRAILER) == 0 {
-                sink(PlaneOut::Header(name, val));
+                sink(header(name, val, pair.known_id));
             }
         }
     }
@@ -825,7 +837,7 @@ fn decode_plane_slab<'o>(
         sink(PlaneOut::Trailers);
         for (name, val, pair) in slab.pairs() {
             if pair.flags & pair_flags::TRAILER != 0 {
-                sink(PlaneOut::Header(name, val));
+                sink(header(name, val, pair.known_id));
             }
         }
     }

@@ -1841,8 +1841,12 @@ impl Node {
 }
 
 impl_one! {
-    /// Extracts `(method, target, has_trailer)` from `request.head` in a single pass without UTF-8 validating every header name.
-    fn scan_head(head: &[u8]) -> (&str, &str, bool) { let (mut method, mut target, mut has_trailer) = ("", "", false); for rec in Records::new(head).flatten() { match rec.tag { g::H_METHOD => method = rec.text().unwrap_or_default(), g::H_PATH => target = rec.text().unwrap_or_default(), g::PAIR if !has_trailer => has_trailer = rec.pod_tail::<busbar_plugin_sdk::records::PairRec>().ok().is_some_and(|(h, t)| h._r == 0 && h.name_len == 7 && t.get(..7).is_some_and(|n| n.eq_ignore_ascii_case(b"trailer"))), _ => {} } } (method, target, has_trailer) }
+    /// One walk of a request head: its method, its target, whether a field is named `trailer`, and its first eight pairs,
+    /// each beside its known header id. `whole`: every record read, and those are all the pairs.
+    pub(crate) struct HeadScan<'h> { pub(crate) raw: &'h [u8], pub(crate) method: &'h str, pub(crate) target: &'h str, trailer: bool, pairs: [(u16, &'h str, &'h [u8]); 8], len: usize, whole: bool }
+    /// Every pair of the head, in order; `None` when there are more than the scan keeps or a record did not read (`raw` is walked then).
+    impl<'h> HeadScan<'h> { pub(crate) fn pairs(&self) -> Option<&[(u16, &'h str, &'h [u8])]> { self.whole.then(|| &self.pairs[..self.len]) } }
+    pub(crate) fn scan_head(raw: &[u8]) -> HeadScan<'_> { let mut scan = HeadScan { raw, method: "", target: "", trailer: false, pairs: [(0, "", &[]); 8], len: 0, whole: true }; for rec in Records::new(raw) { let Ok(rec) = rec else { scan.whole = false; break; }; match rec.tag { g::H_METHOD => scan.method = rec.text().unwrap_or_default(), g::H_PATH => scan.target = rec.text().unwrap_or_default(), g::PAIR => { if let Ok((name, value)) = rec.pair() { scan.trailer |= name.eq_ignore_ascii_case("trailer"); if let Some(slot) = scan.pairs.get_mut(scan.len) { *slot = (busbar_plugin_sdk::slab::known_header::from_str(name), name, value); scan.len += 1; } else { scan.whole = false; } } else { scan.whole = false; } } _ => {} } } scan }
 }
 
 /// One admitted request: it holds a place under [`INBOUND_MAX`] until dropped.
@@ -1882,7 +1886,8 @@ impl_one! {
 impl Node {
     /// One request's answer, through the locked steps.
     async fn answer(&self, request: &Request, out: &mut DynOut<'_>) {
-        let (method, target, has_trailer) = scan_head(&request.head);
+        let scan = scan_head(&request.head);
+        let (method, target) = (scan.method, scan.target);
         let path = target.split_once('?').map_or(target, |(path, _)| path);
         if let Some((status, body)) = self.probe(method, path) {
             whole(out, status, TEXT, body, &[]);
@@ -1902,10 +1907,10 @@ impl Node {
                     return flush(out).await;
                 }
             }
-            if let Some(fast) = self.try_admit_fast(request, &snap, (method, path, has_trailer)) {
-                return pin!(self.serve_admitted_fast(request, out, &snap, fast)).await;
+            if let Some(fast) = self.try_admit_fast(request, &snap, (method, path, scan.trailer)) {
+                return pin!(self.serve_admitted_fast((request, &scan), out, &snap, fast)).await;
             }
-            let head = (method, target, path, has_trailer);
+            let head = (method, target, path, &scan);
             return Box::pin(self.answer_admitted(request, out, &snap, head)).await;
         } else {
             answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
@@ -1916,7 +1921,7 @@ impl Node {
     }
 
     impl_one! {
-        async fn serve_admitted_fast(&self, request: &Request, out: &mut DynOut<'_>, snap: &WorkerSnap, (serving, route, principal, key_entry): FastAdmit<'_>) { let id = self.next_request_id(); let is_anon = matches!(principal, Principal::Anonymous); let grants = self.fast_grants(snap, &principal, key_entry.as_deref(), (serving, route), is_anon); let identity_key = identity_key(&principal); let caller = (&*grants, subject_str(&principal), &[][..]); let (key, group) = self.fast_meter_scope(snap, &principal, key_entry.as_deref(), identity_key.as_deref(), is_anon); let meter = crate::exchange::Meter { ledger: &self.ledger, key, group, keys: Some(&self.keys), held: match &principal { Principal::Key { held, .. } => Some((held, &[][..])), Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())), _ => None }, operator: false, route_headers: self.route_headers.load(Ordering::Acquire), minted_via: None, ticket_record: &[], ticketed: false, node: Some(self), principal: Some(&principal), line: None, head_timeout: self.upstream_timeout_duration(), cap: None }; pin!(crate::exchange::run_dyn(serving, route, request, id, caller, meter, out.reborrow())).await; if out.has_pending() { flush(out).await; } }
+        async fn serve_admitted_fast(&self, (request, scan): (&Request, &HeadScan<'_>), out: &mut DynOut<'_>, snap: &WorkerSnap, (serving, route, principal, key_entry): FastAdmit<'_>) { let id = self.next_request_id(); let is_anon = matches!(principal, Principal::Anonymous); let grants = self.fast_grants(snap, &principal, key_entry.as_deref(), (serving, route), is_anon); let identity_key = identity_key(&principal); let caller = (&*grants, subject_str(&principal), &[][..]); let (key, group) = self.fast_meter_scope(snap, &principal, key_entry.as_deref(), identity_key.as_deref(), is_anon); let meter = crate::exchange::Meter { ledger: &self.ledger, key, group, keys: Some(&self.keys), held: match &principal { Principal::Key { held, .. } => Some((held, &[][..])), Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())), _ => None }, operator: false, route_headers: self.route_headers.load(Ordering::Acquire), minted_via: None, ticket_record: &[], ticketed: false, node: Some(self), principal: Some(&principal), line: None, head_timeout: self.upstream_timeout_duration(), cap: None }; pin!(crate::exchange::run_dyn(serving, route, (request, scan), id, caller, meter, out.reborrow())).await; if out.has_pending() { flush(out).await; } }
         fn fast_grants<'a>(&self, snap: &'a WorkerSnap, principal: &Principal, key_entry: Option<&'a crate::authn::KeyEntry>, (serving, route): (&Serving, &Route), is_anon: bool) -> Cow<'a, Grants> { if is_anon { return Cow::Borrowed(&snap.anon.grants); } match principal { Principal::Key { admin: None, .. } => key_entry.map_or_else(|| Cow::Owned(Grants::default()), |e| Cow::Borrowed(&e.grants)), Principal::Delegate { id, scopes, .. } => Cow::Owned(self.delegated(id, scopes, serving, route)), _ => self.grants(&snap.bindings.rows, principal) } }
         fn fast_meter_scope<'a>(&self, snap: &'a WorkerSnap, principal: &'a Principal, key_entry: Option<&'a crate::authn::KeyEntry>, identity_key: Option<&'a str>, is_anon: bool) -> (Option<&'a str>, Option<&'a str>) { if is_anon { return (None, snap.anon.group.as_deref()); } match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => (Some(id.as_str()), key_entry.and_then(|e| e.key.group.as_deref())), Principal::Identity { provider, roles, .. } => (Some(identity_key.unwrap_or(provider)), bound_group((&snap.bindings.rows, &snap.bindings.groups), provider, roles)), Principal::Anonymous => (None, None) } }
         /// Synchronous fast-path admission for normal data-plane routes (no door claim/constraint, core endpoints, catalog, plugin auth, or errors).
@@ -1930,7 +1935,7 @@ impl Node {
         request: &Request,
         out: &mut DynOut<'_>,
         snap: &WorkerSnap,
-        (method, target, path, has_trailer): (&str, &str, &str, bool),
+        (method, target, path, scan): (&str, &str, &str, &HeadScan<'_>),
     ) {
         {
             let body_cap = self.max_body.load(Ordering::Acquire);
@@ -2245,7 +2250,7 @@ impl Node {
                 };
                 // Refuse callers holding no grant on this plane before judging 413 body cap or 400 trailers,
                 // while letting normal requests reach the plane to preserve protocol-native envelopes.
-                if over || has_trailer {
+                if over || scan.trailer {
                     let term = serving.snapshot.term.as_str();
                     let plane_names = serving.snapshot.names();
                     let can_reach_plane = route.scope == p::SCOPE_NONE
@@ -2355,7 +2360,7 @@ impl Node {
                 pin!(crate::exchange::run_dyn(
                     serving,
                     route,
-                    request,
+                    (request, scan),
                     id,
                     caller,
                     meter,
@@ -3309,9 +3314,14 @@ mod tests {
         head.put_text(g::H_PATH, "/v1/chat?x=1").unwrap();
         head.put_pair(g::PAIR, "content-type", b"application/json")
             .unwrap();
-        assert_eq!(scan_head(head.as_bytes()), ("POST", "/v1/chat?x=1", false));
+        let read = |head: &Reply| {
+            let scan = scan_head(head.as_bytes());
+            assert_eq!((scan.method, scan.target), ("POST", "/v1/chat?x=1"));
+            scan.trailer
+        };
+        assert!(!read(&head));
         head.put_pair(g::PAIR, "Trailer", b"x-checksum").unwrap();
-        assert_eq!(scan_head(head.as_bytes()), ("POST", "/v1/chat?x=1", true));
+        assert!(read(&head));
     }
 
     #[test]
