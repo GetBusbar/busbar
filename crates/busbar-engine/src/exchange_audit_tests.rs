@@ -14,6 +14,12 @@ fn idle() -> Cell<crate::pipeline::AsyncState> {
     Cell::new(crate::pipeline::AsyncState::Idle)
 }
 
+/// The header values an exchange holds in wiped blocks, as bytes to compare.
+fn plain(headers: &[(String, SecureVec)]) -> Vec<(String, Vec<u8>)> {
+    let bytes = |(name, value): &(String, SecureVec)| (name.clone(), value.to_vec());
+    headers.iter().map(bytes).collect()
+}
+
 #[test]
 fn a_callers_scope_is_its_providers_and_its_subjects_together() {
     let of = |provider, subject| {
@@ -282,7 +288,10 @@ fn head_of_strips_conflicting_authorization_when_member_credential_attached() {
     let ex = UpEx {
         method: Some("POST".into()),
         path: Some("/v1/call".into()),
-        headers: vec![("authorization".into(), b"Bearer stale-plane".to_vec())],
+        headers: vec![(
+            "authorization".into(),
+            b"Bearer stale-plane".to_vec().into(),
+        )],
         ..UpEx::default()
     };
     let head = head_of(
@@ -561,7 +570,7 @@ fn a_plane_field_whose_id_says_nothing_is_filtered_by_its_name() {
         assert!(ups.take(&item));
     }
     assert_eq!(
-        ups.out[0].headers,
+        plain(&ups.out[0].headers),
         [kept("vary"), kept("vary"), kept("vary")].concat()
     );
 }
@@ -704,7 +713,10 @@ fn an_answers_records_go_to_the_exchange_it_opened_until_one_is_the_callers() {
         panic!("one exchange was opened");
     };
     assert_eq!(next.path.as_deref(), Some("/next"));
-    assert_eq!(next.headers, [("x-next".to_owned(), b"up".to_vec())]);
+    assert_eq!(
+        plain(&next.headers),
+        [("x-next".to_owned(), b"up".to_vec())]
+    );
     assert_eq!(client.unit.status, 201);
     let head = client.head.as_ref().expect("the caller's head");
     let states = |name: &str| {
@@ -1064,4 +1076,32 @@ fn the_head_scratch_keeps_nothing_of_a_field_its_second_pass_drops() {
         scratch[len..].iter().all(|&b| b == 0),
         "the first pass left the dropped field in the scratch"
     );
+}
+
+/// What a plane states for an upstream exchange is the caller's payload: every staged owner wipes, sent or not.
+#[test]
+fn a_staged_exchange_wipes_its_body_chunks_and_headers() {
+    let mut ups = Ups {
+        out: vec![UpEx::default()],
+        open: true,
+        ..Ups::default()
+    };
+    for item in [
+        PlaneOut::Header("x-api-key", b"header-secret"),
+        PlaneOut::UpBody(b"body-secret"),
+        PlaneOut::UpOpen,
+        PlaneOut::UpBody(b"chunk-secret"),
+    ] {
+        assert!(ups.take_with_body(&item, b""));
+    }
+    let ex = ups.out.pop().expect("exchange 0");
+    assert_eq!((ex.headers.len(), ex.chunks.len()), (1, 2));
+    let before = busbar_plugin_sdk::secure::wipe_counts().1;
+    drop((ex.headers, ex.chunks));
+    assert_eq!(busbar_plugin_sdk::secure::wipe_counts().1 - before, 3);
+
+    let before = busbar_plugin_sdk::secure::wipe_counts().1;
+    drop(SendBody::Owned(b"rewritten-secret".as_slice().into()));
+    drop(SendBody::Lent(b"the caller's own"));
+    assert_eq!(busbar_plugin_sdk::secure::wipe_counts().1 - before, 1);
 }

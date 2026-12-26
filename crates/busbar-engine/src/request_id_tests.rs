@@ -71,10 +71,12 @@ fn issue_1873_same_protocol_headers_query_and_upstream_x_request_id_repro() {
         method: Some("POST".into()),
         path: Some("/v1/messages".into()),
         headers: vec![
-            ("anthropic-version".into(), b"2024-10-22".to_vec()),
+            ("anthropic-version".into(), b"2024-10-22".to_vec().into()),
             (
                 "anthropic-beta".into(),
-                b"prompt-caching-2024-07-31,extended-thinking-2025-01-24".to_vec(),
+                b"prompt-caching-2024-07-31,extended-thinking-2025-01-24"
+                    .to_vec()
+                    .into(),
             ),
         ],
         ..UpEx::default()
