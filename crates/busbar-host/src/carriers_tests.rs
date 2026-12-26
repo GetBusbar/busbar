@@ -2677,3 +2677,26 @@ fn idle_reaper_releases_buffers_returned_by_cached_upstreams_in_one_pass() {
         );
     });
 }
+
+/// A warm connection stays where it is between its exchanges: only the handle to it goes into the cache and out again.
+#[test]
+fn a_cached_upstream_is_handed_out_from_where_it_was_dialled() {
+    let transport = crate::instance::test_stub::opened("boxed-upstream");
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, _peer) = tests::stub_upstream(&transport).await;
+        let (at, public) = (std::ptr::from_ref(&*up), crate::egress::Reach::Public);
+        for exchange in 0..3 {
+            up.ended = true;
+            clear_wiped(&mut up.out);
+            up.release_judged(&transport, "warm.test", 80, None, public);
+            up = Upstream::take_cached(&transport, "warm.test", 80, None, public)
+                .expect("a live connection");
+            assert_eq!(std::ptr::from_ref(&*up), at, "after exchange {exchange}");
+        }
+        // One that did not end its exchange is not kept, box or not.
+        up.ended = false;
+        up.release_judged(&transport, "warm.test", 80, None, public);
+        assert!(Upstream::take_cached(&transport, "warm.test", 80, None, public).is_none());
+    });
+}

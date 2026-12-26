@@ -565,3 +565,340 @@ fn a_plane_field_whose_id_says_nothing_is_filtered_by_its_name() {
         [kept("vary"), kept("vary"), kept("vary")].concat()
     );
 }
+
+/// A plane whose first answer opens a second exchange, then answers the caller; its next one ends both.
+mod mixed_plane {
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plane::{self as p, tag as pt, PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag as g, Out, Writer};
+    use busbar_plugin_sdk::types::Bytes;
+    use busbar_plugin_sdk::Plane;
+
+    pub struct MixedPlane;
+
+    impl Open for MixedPlane {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(MixedPlane)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(p::M_REQUEST | p::M_UPSTREAM | p::M_PIECE | p::M_END)
+                .schema(r#"{"type":"object"}"#)
+                .item_text(pt::D_ROOT_TERM, "mixed");
+            p::single_ask(d);
+        }
+    }
+
+    impl Plane for MixedPlane {
+        type Session = ();
+
+        fn request(
+            &self,
+            _h: &Host,
+            _req: &PlaneReq<'_>,
+            _body: Bytes<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn upstream(
+            &self,
+            _h: &Host,
+            _s: &mut (),
+            _target: &Target<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn piece(
+            &self,
+            _h: &Host,
+            _s: &mut (),
+            _from: u32,
+            _exchange: u32,
+            flags: u32,
+            _bytes: Bytes<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            if flags & p::P_HEAD != 0 {
+                let next = p::UpNew {
+                    exchange: 1,
+                    carrier: p::CARRIER_DEFAULT,
+                    outbound: p::OUTBOUND_NONE,
+                    _r: 0,
+                };
+                out.put_pod(pt::UP_NEW, &next)?;
+                out.put_text(g::H_METHOD, "GET")?;
+                out.put_text(g::H_PATH, "/next")?;
+                out.put_pair(g::PAIR, "x-next", b"up")?;
+                out.put(pt::UP_END, b"")?;
+                let created = p::Respond {
+                    status: 201,
+                    flags: 0,
+                };
+                out.put_pod(pt::RESPOND, &created)?;
+                out.put_pair(g::PAIR, "x-answer", b"down")?;
+                out.put_ledger("input", 3_000_000)?;
+            } else {
+                out.put(pt::CL_BODY_UNCHANGED, b"")?;
+                out.put(pt::END, b"")?;
+                out.put(pt::FINISH_CLOSED, b"")?;
+                out.mark_session_closed();
+            }
+            Ok(())
+        }
+
+        fn end(&self, _h: &Host, _s: (), _out: &mut Out<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Plane, MixedPlane, name: "engine-mixed-plane");
+}
+
+/// A field stated while an exchange is open is that exchange's; from the first record of the caller's on, it is the caller's.
+#[test]
+fn an_answers_records_go_to_the_exchange_it_opened_until_one_is_the_callers() {
+    let linked = busbar_host::Linked {
+        alias: "engine-mixed-plane",
+        plugin: &mixed_plane::PLUGIN,
+    };
+    let image = busbar_host::admit(linked, 0).expect("admit");
+    let accept = busbar_host::egress::Accept::default();
+    let plane = Plane::open(&image, "mixed", b"{}", None, accept).expect("open");
+    let mut serving = super::tests::inline_pool(1);
+    serving.plane = Arc::new(plane);
+    let plane = &*serving.plane;
+
+    let req = PlaneReq {
+        route: 0,
+        flags: 0,
+        auth: 0,
+        _r: 0,
+        method: Str::new("GET"),
+        path: Str::new("/x"),
+        query: Str::EMPTY,
+        headers: Slice::EMPTY,
+        identity: Bytes::EMPTY,
+        request_id: 1,
+        carrier: 0,
+        work: Str::EMPTY,
+        ticket_record: Bytes::EMPTY,
+    };
+    let mut buf = Plane::buffer();
+    let (session, _) = plane.request(&mut buf, &req, &[]).expect("request");
+    let mut session = session.expect("session");
+    let state = idle();
+    let mut client = client(&state);
+    let mut relay = Relay::new(0, None, (&serving, "u"));
+
+    let fed = relay.feed(plane, &mut session, &mut buf, &mut client, p::P_HEAD, b"");
+    assert_eq!(fed, Ok(false), "{:?}", client.error);
+    let [next] = &relay.ups.out[..] else {
+        panic!("one exchange was opened");
+    };
+    assert_eq!(next.path.as_deref(), Some("/next"));
+    assert_eq!(next.headers, [("x-next".to_owned(), b"up".to_vec())]);
+    assert_eq!(client.unit.status, 201);
+    let head = client.head.as_ref().expect("the caller's head");
+    let states = |name: &str| {
+        Records::new(head.as_bytes())
+            .flatten()
+            .any(|rec| rec.pair().is_ok_and(|(stated, _)| stated == name))
+    };
+    assert!(states("x-answer") && !states("x-next"));
+    assert_eq!(client.unit.classes, [(Cow::Borrowed("input"), 3_000_000)]);
+
+    let ctx = (plane, &mut session, &mut buf, &mut client);
+    let fed = relay.feed_with_body(ctx, p::P_BODY | p::P_END, b"answer", b"answer");
+    assert_eq!(fed, Ok(false), "{:?}", client.error);
+    let body = client.pending_body.as_ref().expect("the caller's body");
+    assert_eq!(body.as_slice(), b"answer");
+    assert!(client.session_closed);
+    assert_eq!(relay.ups.out.len(), 1);
+    assert!(relay.ups.out[0].chunks.is_empty() && relay.ups.out[0].body.is_empty());
+}
+
+fn meter(ledger: &Ledger) -> Meter<'_> {
+    Meter {
+        ledger,
+        key: None,
+        group: None,
+        keys: None,
+        held: None,
+        operator: false,
+        route_headers: false,
+        minted_via: None,
+        ticket_record: &[],
+        ticketed: false,
+        node: None,
+        principal: None,
+        line: None,
+        head_timeout: Duration::from_secs(5),
+        cap: None,
+    }
+}
+
+/// A flat attempt is held by the request, not by the future that drives it: a request dropped while its upstream works
+/// lets go of its place on the lane and its budget slot.
+#[test]
+fn a_request_dropped_while_its_upstream_works_gives_its_lane_and_its_slot_back() {
+    use super::tests::{inline_plane, inline_pool};
+    use std::io::{BufRead, BufReader, Read};
+    use std::sync::atomic::Ordering;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut serving = inline_pool(listener.local_addr().expect("address").port());
+    for member in &mut serving.snapshot.members {
+        member.max_requests = Some(1);
+    }
+    let (asked, heard) = tokio::sync::oneshot::channel();
+    let upstream = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().expect("accept");
+        let mut sock = BufReader::new(sock);
+        let _ = sock.read_line(&mut String::new());
+        let _ = asked.send(());
+        // Never answered: this ends once the request lets its connection go.
+        let _ = sock.read_to_end(&mut Vec::new());
+    });
+    let held = || {
+        let lanes = serving.lanes.iter();
+        let inflight: usize = lanes
+            .map(|lane| lane.hot.inflight.load(Ordering::Acquire))
+            .sum();
+        let spent = (0..2).filter(|&at| !serving.within_budget(at)).count();
+        (inflight, spent)
+    };
+
+    let ledger = Ledger::default();
+    let meter = meter(&ledger);
+    let grants = Grants::stated([("allowed_inline", vec!["pool".to_owned()])]);
+    let route = Route {
+        id: inline_plane::FORWARDS,
+        scope: p::SCOPE_WALK,
+        route_can_flat: true,
+        ..Route::default()
+    };
+    let mut head = Reply::new();
+    head.put_text(g::H_METHOD, "GET").expect("method");
+    head.put_text(g::H_PATH, "/x").expect("path");
+    let request = Request {
+        head: head.as_bytes().to_vec(),
+        ..Request::default()
+    };
+
+    // This request is one for the flat path: prepared, it holds one lane and that member's only slot.
+    let (state, mut hold, mut flat) = (idle(), None, None);
+    let scan = crate::pipeline::scan_head(&request.head);
+    let prepared = prepare_exchange(
+        (&serving, &route, (&request, &scan), 1),
+        (&grants, None, &[], meter),
+        &mut client(&state),
+        &mut hold,
+        &mut flat,
+    );
+    assert!(matches!(prepared, PreparedExchange::Flat));
+    assert_eq!((flat.is_some(), held()), (true, (1, 1)));
+    drop(flat);
+    assert_eq!(held(), (0, 0));
+
+    let rt = busbar_host::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let state = idle();
+        let mut client = client(&state);
+        let (mut hold, mut handed_off) = (None, false);
+        let mut live = Box::pin(exchange(
+            &serving,
+            &route,
+            &request,
+            2,
+            (&grants, None, &[]),
+            meter,
+            &mut client,
+            (&mut hold, &mut handed_off, Instant::now()),
+        ));
+        tokio::select! {
+            biased;
+            asked = heard => asked.expect("the request reached its upstream"),
+            _ = &mut live => panic!("nothing answered it"),
+        }
+        assert_eq!(held(), (1, 1), "it holds them while its upstream works");
+        drop(live);
+        assert_eq!(held(), (0, 0));
+    });
+    upstream.join().expect("its connection was let go");
+}
+
+/// The buffer one request's identity records are written in is lent to the next one wiped, had they fitted it or not.
+#[test]
+fn a_reused_identity_buffer_holds_nothing_of_the_request_before() {
+    const SUBJECT: &str = "alice@example.test";
+    let holds = |id: &WipedId| {
+        id.buf
+            .windows(SUBJECT.len())
+            .any(|w| w == SUBJECT.as_bytes())
+    };
+    let large = Member {
+        params: vec![("note".into(), "n".repeat(1024))],
+        ..Member::default()
+    };
+    let first = WipedId::take();
+    let at = first.buf.as_ptr();
+    drop(first);
+    for (member, fits) in [(None, true), (Some(&large), false)] {
+        let mut id = WipedId::take();
+        assert_eq!(id.buf.as_ptr(), at, "this worker's one buffer");
+        let (len, spilled, target) = encode_identity_and_candidate(Some(SUBJECT), member, &mut id);
+        assert_eq!((len > 0, spilled.is_none()), (fits, fits));
+        assert_eq!(target, member.is_some());
+        assert!(
+            holds(&id),
+            "the subject was written, whether the rest fitted"
+        );
+        drop(id);
+        let next = WipedId::take();
+        assert_eq!((next.buf.len(), next.used), (512, 0));
+        assert!(next.buf.iter().all(|&byte| byte == 0));
+    }
+
+    // One in use is never lent twice.
+    let (one, other) = (WipedId::take(), WipedId::take());
+    assert_ne!(one.buf.as_ptr(), other.buf.as_ptr());
+}
+
+/// The usage rows of a usual answer (input, output, cached, reasoning) are staged with no allocation, in order.
+#[test]
+fn four_staged_usage_rows_need_no_spill() {
+    let mut staged = StagedUsage::default();
+    for (thing, total) in [("input", 1), ("output", 2), ("cached", 3), ("reasoning", 4)] {
+        staged.stage(thing, total);
+    }
+    staged.stage("output", 20);
+    assert_eq!(staged.spill.capacity(), 0);
+    staged.stage("fifth", 5);
+    staged.stage("fifth", 50);
+    let mut rows = Vec::new();
+    staged.drain_into(|thing, total| rows.push((thing.into_owned(), total)));
+    let want = [
+        ("input", 1),
+        ("output", 20),
+        ("cached", 3),
+        ("reasoning", 4),
+        ("fifth", 50),
+    ];
+    assert_eq!(rows, want.map(|(thing, total)| (thing.to_owned(), total)));
+    assert!(staged.is_empty());
+
+    for thing in ["input", "output", "cached", "reasoning", "fifth"] {
+        staged.stage(thing, 1);
+    }
+    staged.clear();
+    assert!(staged.is_empty(), "a refused answer states no usage");
+}
