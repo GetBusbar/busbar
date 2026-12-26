@@ -341,3 +341,115 @@ fn p0_1_plane_buffer_holds_rewritten_payload_over_256_kib() {
         "plane output buffer must hold rewritten requests and replies over 256 KiB"
     );
 }
+
+/// One `ingest` answer that is a sole slab, laid out by hand: nine bytes taken, a `GET /v1` head on stream 3,
+/// `body`, and what `bits` states beside them.
+fn sole_slab(bits: u32, body: &[u8]) -> Reply {
+    use busbar_plugin_sdk::records::Writer as _;
+    use busbar_plugin_sdk::slab::{flags, method, op, AnswerSlab, Span, SLAB_VERSION};
+
+    let path = b"/v1".as_slice();
+    let [path_len, body_len] = [path, body].map(|part| u32::try_from(part.len()).expect("short"));
+    let slab = AnswerSlab {
+        version: SLAB_VERSION,
+        op: op::TRANSPORT_INGEST,
+        flags: flags::T_TAKEN | flags::T_HEAD | flags::HAS_PATH | flags::T_BODY | bits,
+        method_id: method::GET,
+        taken: 9,
+        stream: 3,
+        path: Span {
+            off: 0,
+            len: path_len,
+        },
+        body: Span {
+            off: path_len,
+            len: body_len,
+        },
+        lists_at: 88,
+        arena_at: 88,
+        text_len: path_len,
+        secret_at: path_len + body_len,
+        arena_len: path_len + body_len,
+        ..AnswerSlab::default()
+    };
+    let mut out = Reply::new();
+    out.put_pod_tail(generic::ANSWER_SLAB, &slab, &[path, body].concat())
+        .expect("fits");
+    out
+}
+
+/// The events `absorb_inner` gives for one answer to an `ingest` of `input` bytes, in words, and its flow.
+fn absorbed(answer: &Reply, input: u32, coalesce: bool) -> (Vec<String>, Result<Flow, String>) {
+    let image = fix1_image("fix1-body-auth", &fix1_body_auth::PLUGIN);
+    let (instance, _) = image
+        .open::<a::Marker>("absorbed", b"{}", None, Accept::default())
+        .expect("open");
+    let answer = Answer::deferred(Status::OK, answer.as_bytes()).expect("an OK answer");
+    let mut wire = Wire::new().with_answer_slab(true);
+    let (mut out, mut seen) = (Vec::new(), Vec::new());
+    let flow = absorb_inner(
+        ("ingest", instance.as_ref()),
+        answer,
+        Call::Ingest { input },
+        &mut wire,
+        &mut out,
+        coalesce,
+        &mut |event| {
+            let ends = body_followed_by_end();
+            seen.push(match event {
+                Event::SlabHead { stream, end, slab } => {
+                    format!("head {stream} {:?} end={end}", slab.path())
+                }
+                Event::SlabWhole {
+                    stream,
+                    end,
+                    slab,
+                    body,
+                } => format!("whole {stream} {:?} {} end={end}", slab.path(), body.len()),
+                Event::Body { stream, bytes, .. } => {
+                    format!("body {stream} {} ends={ends}", bytes.len())
+                }
+                Event::End(stream) => format!("end {stream} ends={ends}"),
+                _ => "other".to_owned(),
+            });
+        },
+    );
+    assert!(out.is_empty(), "an ingest that writes nothing");
+    (seen, flow)
+}
+
+#[test]
+fn a_whole_message_gives_the_events_its_batch_gives() {
+    use busbar_plugin_sdk::slab::flags;
+
+    // The second answer states one thing more, so the batch decodes it.
+    for (bits, no_new) in [(0, false), (flags::T_NO_NEW_STREAMS, true)] {
+        let whole = |body: &[u8]| sole_slab(flags::T_STREAM_END | bits, body);
+        let flow = Flow {
+            taken: 9,
+            no_new,
+            ..Flow::default()
+        };
+        let (seen, got) = absorbed(&whole(b"hello"), 9, true);
+        assert_eq!((seen.len(), got), (1, Ok(flow)));
+        assert_eq!(seen[0], "whole 3 Some(\"/v1\") 5 end=true");
+        for (body, line) in [
+            (&b"hello"[..], "body 3 5 ends=true"),
+            (&b""[..], "body 3 0 ends=false"),
+        ] {
+            let (seen, got) = absorbed(&whole(body), 9, false);
+            assert_eq!(got, Ok(flow));
+            let head = "head 3 Some(\"/v1\") end=false";
+            assert_eq!(seen, [head, line, "end 3 ends=false"]);
+        }
+        assert!(!body_followed_by_end(), "the mark outlives no callback");
+
+        // One byte more than the call gave: no event, and the same words whichever decoded it.
+        let (seen, got) = absorbed(&whole(b"hello"), 8, true);
+        assert!(seen.is_empty(), "{seen:?}");
+        assert_eq!(
+            got,
+            Err("the transport's answer is refused: Rec(Size)".to_owned())
+        );
+    }
+}

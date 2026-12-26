@@ -12,6 +12,8 @@ struct SpySink {
     buf: Vec<u8>,
     plain_ranges: Vec<(usize, usize)>,
     secret_ranges: Vec<(usize, usize)>,
+    /// `append_secret` calls, the empty ones too.
+    secret_calls: usize,
 }
 
 #[cfg(feature = "answer-slab")]
@@ -21,6 +23,7 @@ impl SpySink {
             buf: Vec::new(),
             plain_ranges: Vec::new(),
             secret_ranges: Vec::new(),
+            secret_calls: 0,
         }
     }
 
@@ -49,6 +52,7 @@ impl RawWrite for SpySink {
         }
     }
     fn append_secret(&mut self, bytes: &[u8]) {
+        self.secret_calls += 1;
         let start = self.buf.len();
         self.buf.extend_from_slice(bytes);
         if !bytes.is_empty() {
@@ -767,6 +771,212 @@ mod host_codec_tests {
         raw[..size_of::<AnswerSlab>()].copy_from_slice(hdr.as_bytes());
         assert!(validate_slab(&raw).is_err());
     }
+
+    /// One line per item a plane slab hands over, in order.
+    fn plane_items(call: PCall, b: &SlabBuilder<'_>) -> Vec<String> {
+        let mut reply = Reply::new();
+        b.finish_raw(&mut reply).expect("slab");
+        let mut items = Vec::new();
+        let decoded = decode_answer(
+            call,
+            false,
+            Declaration::legacy().with_answer_slab(true),
+            Records::new(reply.as_bytes()),
+            &mut |out| {
+                items.push(match out {
+                    PlaneOut::Respond { status } => format!("respond {status}"),
+                    PlaneOut::Header(name, _) => format!("header {name}"),
+                    PlaneOut::Body(bytes) => format!("body {}", bytes.len()),
+                    PlaneOut::Msg { bytes, .. } => format!("msg {}", bytes.len()),
+                    PlaneOut::Trailers => "trailers".into(),
+                    PlaneOut::End => "end".into(),
+                    PlaneOut::UpMethod(method) => format!("up-method {method}"),
+                    PlaneOut::UpPath(path) => format!("up-path {path}"),
+                    PlaneOut::UpBody(bytes) => format!("up-body {}", bytes.len()),
+                    PlaneOut::UpMsg { bytes, .. } => format!("up-msg {}", bytes.len()),
+                    PlaneOut::UpEnd => "up-end".into(),
+                    PlaneOut::Ledger { thing, .. } => format!("ledger {thing}"),
+                    _ => "other".into(),
+                });
+            },
+            &mut Silent,
+        );
+        assert_eq!(decoded, Ok(()));
+        items
+    }
+
+    /// The walks a slab's own summary leaves out hand over nothing; the rest keep their order: the upstream's
+    /// items, the client's, its trailers, then the ledger.
+    #[test]
+    fn a_plane_slab_hands_over_every_direction_it_states_in_order() {
+        let client = PCall::Piece(p::FROM_CLIENT);
+        let mut both = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        both.status(200)
+            .pair("content-type", b"text/plain", 0)
+            .pair("x-up", b"1", pair_flags::UPSTREAM)
+            .pair("x-tail", b"t", pair_flags::TRAILER)
+            .plane_msg(false, p::MSG_TEXT | p::MSG_FIN, b"1")
+            .plane_msg(true, p::MSG_TEXT | p::MSG_FIN, b"22")
+            .plane_msg(false, p::MSG_TEXT | p::MSG_FIN, b"333")
+            .pair("vary", b"accept", 0)
+            .pair("content-length", b"2", pair_flags::UPSTREAM)
+            .usage("tokens", 7)
+            .flag(flags::UP_END | flags::TRAILERS | flags::END);
+        assert_eq!(
+            plane_items(client, &both),
+            [
+                "header x-up",
+                "header content-length",
+                "up-msg 2",
+                "up-end",
+                "respond 200",
+                "header content-type",
+                "header vary",
+                "msg 1",
+                "msg 3",
+                "trailers",
+                "header x-tail",
+                "end",
+                "ledger tokens",
+            ]
+        );
+
+        let mut up = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        up.pair("x-up", b"1", pair_flags::UPSTREAM).plane_msg(
+            true,
+            p::MSG_TEXT | p::MSG_FIN,
+            b"22",
+        );
+        assert_eq!(plane_items(client, &up), ["header x-up", "up-msg 2"]);
+
+        let mut down = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        down.status(200).pair("vary", b"accept", 0).plane_msg(
+            false,
+            p::MSG_TEXT | p::MSG_FIN,
+            b"1",
+        );
+        assert_eq!(
+            plane_items(client, &down),
+            ["respond 200", "header vary", "msg 1"]
+        );
+
+        let mut trailers = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        trailers
+            .pair("x-tail", b"t", pair_flags::TRAILER)
+            .flag(flags::TRAILERS | flags::END);
+        assert_eq!(
+            plane_items(client, &trailers),
+            ["trailers", "header x-tail", "end"]
+        );
+
+        // Every pair of an `upstream` answer is the upstream's, whether its slot says so or not.
+        let mut call = SlabBuilder::new(op::PLANE_UPSTREAM);
+        call.method(method::POST)
+            .path("/v1")
+            .pair("content-type", b"application/json", 0)
+            .pair("x-up", b"1", pair_flags::UPSTREAM)
+            .up_body(b"{}")
+            .flag(flags::UP_END);
+        assert_eq!(
+            plane_items(PCall::Upstream, &call),
+            [
+                "up-method POST",
+                "up-path /v1",
+                "header content-type",
+                "header x-up",
+                "up-body 2",
+                "up-end",
+            ]
+        );
+    }
+
+    /// A known id is handed over only to a host that asks and only where the slot states one: beside `NONE` any name
+    /// may stand, `Authorization` and `Content-Length` too, and there [`PlaneOut::header`] finds the id by the name.
+    #[test]
+    fn a_known_id_goes_along_only_when_asked_for_and_never_as_none() {
+        use crate::slab::known_header as kh;
+
+        let mut b = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        b.status(200)
+            .pair("Content-Type", b"text/plain", 0)
+            .pair_known(kh::VARY, b"accept", 0)
+            .pair("xuthorization", b"Bearer up", pair_flags::UPSTREAM)
+            .pair("xontent-length", b"2", pair_flags::UPSTREAM)
+            .pair_known(kh::AUTHORIZATION, b"Bearer known", pair_flags::UPSTREAM)
+            .pair("authorisation", b"near miss", 0)
+            .pair("x-request-id", b"tail", pair_flags::TRAILER)
+            .flag(flags::TRAILERS | flags::END);
+        let mut reply = Reply::new();
+        b.finish_raw(&mut reply).expect("slab");
+        // The builder finds a known name's id. Spelled over in the text, these two slots keep the zero they have.
+        let mut record = reply.as_bytes().to_vec();
+        for (was, name) in [
+            ("xuthorization", "Authorization"),
+            ("xontent-length", "CONTENT-LENGTH"),
+        ] {
+            let at = record
+                .windows(was.len())
+                .position(|bytes| bytes == was.as_bytes())
+                .expect("the name stands in the text");
+            record[at..at + name.len()].copy_from_slice(name.as_bytes());
+        }
+
+        let fields = |ask: bool| {
+            let mut fields = Vec::new();
+            let decoded = decode_answer(
+                PCall::Piece(p::FROM_CLIENT),
+                false,
+                Declaration::legacy()
+                    .with_answer_slab(true)
+                    .with_known_headers(ask),
+                Records::new(&record),
+                &mut |out| {
+                    let came = matches!(out, PlaneOut::KnownHeader(..));
+                    if let Some((id, name, value)) = out.header() {
+                        fields.push((came, id, name.to_owned(), value.to_vec()));
+                    }
+                },
+                &mut Silent,
+            );
+            assert_eq!(decoded, Ok(()));
+            fields
+        };
+        let stated = |ask: bool| {
+            [
+                (false, kh::AUTHORIZATION, "Authorization", "Bearer up"),
+                (false, kh::CONTENT_LENGTH, "CONTENT-LENGTH", "2"),
+                (ask, kh::AUTHORIZATION, "authorization", "Bearer known"),
+                (ask, kh::CONTENT_TYPE, "content-type", "text/plain"),
+                (ask, kh::VARY, "vary", "accept"),
+                (false, kh::NONE, "authorisation", "near miss"),
+                (ask, kh::X_REQUEST_ID, "x-request-id", "tail"),
+            ]
+            .map(|(came, id, name, value)| (came, id, name.to_owned(), value.as_bytes().to_vec()))
+        };
+        assert_eq!(fields(false), stated(false));
+        assert_eq!(fields(true), stated(true));
+
+        // An id of `NONE` says nothing, by whichever item it comes.
+        for name in ["AUTHORIZATION", "authorization"] {
+            let item = PlaneOut::KnownHeader(kh::NONE, name, b"v");
+            assert_eq!(item.header(), Some((kh::AUTHORIZATION, name, &b"v"[..])));
+        }
+        assert_eq!(PlaneOut::End.header(), None);
+    }
+
+    /// A `Reply` holds custody bytes from its first secret on, even one of no bytes; public bytes make it none.
+    #[test]
+    fn a_reply_is_secret_from_an_empty_secret_on() {
+        let mut public = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        public.status(200).pair("vary", b"accept", 0).body(b"x");
+        let mut reply = Reply::new();
+        public.finish_raw(&mut reply).expect("slab");
+        assert!(!reply.is_secret());
+        let mut empty = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        empty.status(200).pair("authorization", b"", 0);
+        empty.finish_raw(&mut reply).expect("slab");
+        assert!(reply.is_secret());
+    }
 }
 
 #[test]
@@ -848,4 +1058,455 @@ fn an_ended_upstream_exchange_takes_no_more_records() {
         judge(piece, op::PLANE_PIECE_UPSTREAM, flags::UP_END, &pair),
         Ok(())
     );
+}
+
+/// Where the bytes of a stated body or pair value belong in the arena.
+#[cfg(feature = "answer-slab")]
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Text,
+    Public,
+    Secret,
+}
+
+/// What one plane slab states: given to the builder under test, and laid out by [`laid_out`] beside it.
+#[cfg(feature = "answer-slab")]
+#[derive(Clone, Default)]
+struct Stated<'a> {
+    path: Option<&'a str>,
+    body: Option<(&'a [u8], Place)>,
+    facts: Vec<(u32, &'a str)>,
+    usage: Vec<(&'a str, u64)>,
+    msgs: Vec<&'a [u8]>,
+    pairs: Vec<(&'a str, &'a [u8], Place)>,
+}
+
+#[cfg(feature = "answer-slab")]
+impl<'a> Stated<'a> {
+    fn builder(&self) -> SlabBuilder<'a> {
+        let mut b = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        if let Some(path) = self.path {
+            b.path(path);
+        }
+        if let Some((bytes, place)) = self.body {
+            if place == Place::Secret {
+                b.body_secret(bytes);
+            } else {
+                b.body(bytes);
+            }
+        }
+        for &(key, text) in &self.facts {
+            b.fact_text(key, text);
+        }
+        for &(name, micros) in &self.usage {
+            b.usage(name, micros);
+        }
+        for &bytes in &self.msgs {
+            b.plane_msg(false, 0, bytes);
+        }
+        for &(name, value, place) in &self.pairs {
+            match place {
+                Place::Text => b.pair(name, value, pair_flags::UTF8),
+                Place::Secret if is_public_header(name) => b.pair_secret(name, value, 0),
+                Place::Public | Place::Secret => b.pair(name, value, 0),
+            };
+        }
+        b
+    }
+
+    /// The bytes the builder writes, and which of them it wrote as secrets.
+    fn written(&self) -> SpySink {
+        let mut spy = SpySink::new();
+        self.builder().finish_raw(&mut spy).expect("the slab fits");
+        spy
+    }
+}
+
+/// The record `s` must be, put down field after field as the layout documents it, by a writer that stages,
+/// skips and reserves nothing; and the ranges of it only `append_secret` may write.
+#[cfg(feature = "answer-slab")]
+fn laid_out(s: &Stated<'_>) -> (Vec<u8>, Vec<(usize, usize)>) {
+    fn put(region: &mut Vec<u8>, bytes: &[u8]) -> [u32; 2] {
+        let at = region.len() as u32;
+        region.extend_from_slice(bytes);
+        [at, bytes.len() as u32]
+    }
+    let (mut text, mut public, mut secret) = (Vec::new(), Vec::new(), Vec::new());
+    let path = s.path.map(|path| put(&mut text, path.as_bytes()));
+    let body = s.body.map(|(bytes, place)| match place {
+        Place::Secret => (put(&mut secret, bytes), place),
+        _ => (put(&mut public, bytes), Place::Public),
+    });
+    let mut lists: Vec<u8> = Vec::new();
+    for (key, value) in &s.facts {
+        let [off, len] = put(&mut text, value.as_bytes());
+        for word in [*key, fact_kind::TEXT, off, len] {
+            lists.extend(word.to_le_bytes());
+        }
+    }
+    for (name, micros) in &s.usage {
+        for word in put(&mut text, name.as_bytes()) {
+            lists.extend(word.to_le_bytes());
+        }
+        lists.extend(micros.to_le_bytes());
+    }
+    let msgs: Vec<_> = s.msgs.iter().map(|m| put(&mut public, m)).collect();
+    let mut pairs = Vec::new();
+    for &(name, value, place) in &s.pairs {
+        let known_id = known_header::from_str(name);
+        let name = match known_id {
+            known_header::NONE => put(&mut text, name.as_bytes()),
+            _ => [0, 0],
+        };
+        let value = match place {
+            Place::Text => put(&mut text, value),
+            Place::Public => put(&mut public, value),
+            Place::Secret => put(&mut secret, value),
+        };
+        pairs.push((name, value, place, known_id));
+    }
+
+    // Every region is whole now: a span of the arena is its region's start and its place in it.
+    let public_at = text.len() as u32;
+    let secret_at = public_at + public.len() as u32;
+    let arena_len = secret_at + secret.len() as u32;
+    let in_arena = |[off, len]: [u32; 2], place: Place| match place {
+        Place::Text => [off, len],
+        Place::Public => [public_at + off, len],
+        Place::Secret => [secret_at + off, len],
+    };
+    for msg in msgs {
+        for word in in_arena(msg, Place::Public) {
+            lists.extend(word.to_le_bytes());
+        }
+        lists.extend([0u8; 8]); // stream
+        lists.extend(part_cls::PLANE_MSG.to_le_bytes());
+        lists.extend([0u8; 4]); // MSG_* flags
+    }
+    for (name, value, place, known_id) in pairs {
+        for word in name.into_iter().chain(in_arena(value, place)) {
+            lists.extend(word.to_le_bytes());
+        }
+        let bits = match place {
+            Place::Text => pair_flags::PUBLIC | pair_flags::UTF8,
+            Place::Public => pair_flags::PUBLIC,
+            Place::Secret => 0,
+        };
+        lists.extend(known_id.to_le_bytes());
+        lists.extend(bits.to_le_bytes());
+    }
+    lists.resize(lists.len().next_multiple_of(8), 0);
+    let arena_at = 88 + lists.len() as u32;
+
+    let mut bits = 0u32;
+    if path.is_some() {
+        bits |= flags::HAS_PATH;
+    }
+    if let Some((_, place)) = body {
+        bits |= flags::BODY;
+        if place == Place::Secret {
+            bits |= flags::BODY_SECRET;
+        }
+    }
+    let mut slab: Vec<u8> = Vec::new();
+    slab.extend(SLAB_VERSION.to_le_bytes());
+    slab.extend(op::PLANE_PIECE_CLIENT.to_le_bytes());
+    slab.extend(bits.to_le_bytes());
+    slab.extend([0u8; 4]); // status, method_id
+    for count in [s.pairs.len(), s.facts.len(), s.usage.len(), s.msgs.len()] {
+        slab.extend((count as u16).to_le_bytes());
+    }
+    slab.extend([0u8; 28]); // n_ext, _r0, taken, wake_at, stream
+    let body = body.map_or([0, 0], |(span, place)| in_arena(span, place));
+    let ends = [88, arena_at, public_at, secret_at, arena_len, 0];
+    for word in path.unwrap_or([0, 0]).into_iter().chain(body).chain(ends) {
+        slab.extend(word.to_le_bytes());
+    }
+    assert_eq!(slab.len(), 88);
+    for region in [&lists, &text, &public, &secret] {
+        slab.extend_from_slice(region);
+    }
+
+    let mut record: Vec<u8> = Vec::new();
+    record.extend(g::ANSWER_SLAB.to_le_bytes());
+    record.extend([0u8; 2]);
+    record.extend((slab.len() as u32).to_le_bytes());
+    record.extend_from_slice(&slab);
+    record.resize(record.len().next_multiple_of(8), 0);
+    let arena = 8 + arena_at as usize;
+    let hidden = [
+        (arena, arena + s.path.map_or(0, str::len)),
+        (arena + secret_at as usize, arena + arena_len as usize),
+    ];
+    (record, joined(&hidden))
+}
+
+/// The non-empty ones of `ranges`, those that touch as one.
+#[cfg(feature = "answer-slab")]
+fn joined(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for &(start, end) in ranges.iter().filter(|(start, end)| start < end) {
+        match out.last_mut() {
+            Some(last) if last.1 == start => last.1 = end,
+            _ => out.push((start, end)),
+        }
+    }
+    out
+}
+
+/// The builder's bytes are [`laid_out`]'s in every sink, its secrets are written as secrets, and they validate.
+#[cfg(feature = "answer-slab")]
+#[track_caller]
+fn assert_laid_out(shape: &Stated<'_>, what: &str) {
+    let (record, hidden) = laid_out(shape);
+    let spy = shape.written();
+    assert!(spy.buf == record, "{what}: not the documented bytes");
+    assert_eq!(joined(&spy.secret_ranges), hidden, "{what}");
+    assert_eq!(validate_slab(spy.only_slab_body()).err(), None, "{what}");
+    let mut reply = Reply::new();
+    shape.builder().finish_raw(&mut reply).expect("fits");
+    assert!(reply.as_bytes() == record, "{what}: a Reply differs");
+    let mut storage = vec![0u8; record.len()];
+    let mut fixed = Fixed::new(&mut storage);
+    shape.builder().finish_raw(&mut fixed).expect("fits");
+    assert!(fixed.as_bytes() == record, "{what}: a Fixed differs");
+    fixed.truncate(0);
+    assert!(
+        storage.iter().all(|b| *b == 0),
+        "{what}: a slab taken back stays"
+    );
+    let mut short = vec![0u8; record.len() - 1];
+    let mut fixed = Fixed::new(&mut short);
+    assert!(shape.builder().finish_raw(&mut fixed).is_err(), "{what}");
+    assert!(fixed.as_bytes().is_empty(), "{what}: half a slab");
+}
+
+/// One slice after another, of every length up to past the 512-byte stage: the ones that just fit in what the
+/// header and slots left of it (511, 512 and 513 staged bytes among them), and the ones that go past it.
+#[cfg(feature = "answer-slab")]
+#[test]
+fn a_staged_slab_is_its_documented_layout_at_every_length() {
+    let filler = "a".repeat(4096);
+    for n in (0..=520).chain([1023, 1024, 1025, 4096]) {
+        let text = &filler[..n];
+        let bytes = text.as_bytes();
+        let shapes = [
+            Stated {
+                facts: vec![(1, text)],
+                ..Stated::default()
+            },
+            Stated {
+                body: Some((bytes, Place::Public)),
+                ..Stated::default()
+            },
+            Stated {
+                body: Some((bytes, Place::Secret)),
+                pairs: vec![("content-type", "text/plain".as_bytes(), Place::Public)],
+                ..Stated::default()
+            },
+            Stated {
+                path: Some("/v1?key=k"),
+                facts: vec![(1, text), (2, "tail")],
+                usage: vec![("tokens", 7)],
+                ..Stated::default()
+            },
+            Stated {
+                msgs: vec![bytes, "next".as_bytes()],
+                pairs: vec![
+                    ("x-custom", "hidden".as_bytes(), Place::Secret),
+                    ("content-type", "text/plain".as_bytes(), Place::Text),
+                    ("Vary", bytes, Place::Public),
+                    ("server", bytes, Place::Secret),
+                    ("x-ratelimit-limit", bytes, Place::Text),
+                ],
+                ..Stated::default()
+            },
+        ];
+        for (at, shape) in shapes.iter().enumerate() {
+            assert_laid_out(shape, &format!("shape {at} of {n} bytes"));
+        }
+    }
+}
+
+/// Lists longer than their inline slots keep their order, and an absent list leaves nothing behind.
+#[cfg(feature = "answer-slab")]
+#[test]
+fn spilled_and_absent_lists_are_their_documented_layout() {
+    let names: Vec<String> = (0..40).map(|n| format!("thing_{n}")).collect();
+    let first = |count: usize| names[..count].iter().map(String::as_str);
+    let places = [Place::Secret, Place::Public, Place::Text];
+    for count in [0, 1, 7, 8, 9, 15, 16, 17, 40] {
+        let facts: Vec<_> = first(count).map(|name| (9, name)).collect();
+        let usage: Vec<_> = first(count).map(|name| (name, 3)).collect();
+        let msgs: Vec<_> = first(count).map(str::as_bytes).collect();
+        let pairs: Vec<_> = (first(count).zip(places.iter().cycle()))
+            .map(|(value, &place)| match place {
+                Place::Secret => (value, value.as_bytes(), place),
+                _ => ("x-ratelimit-limit", value.as_bytes(), place),
+            })
+            .collect();
+        let whole = Stated {
+            facts,
+            usage,
+            msgs,
+            pairs,
+            ..Stated::default()
+        };
+        assert_laid_out(&whole, &format!("{count} of each"));
+        let alone = Stated {
+            pairs: whole.pairs.clone(),
+            ..Stated::default()
+        };
+        assert_laid_out(&alone, &format!("{count} pairs alone"));
+    }
+}
+
+/// An empty secret is written by `append_secret` too: that call is what tells a sink it holds custody bytes.
+#[cfg(feature = "answer-slab")]
+#[test]
+fn an_empty_secret_is_still_written_as_one() {
+    let calls = |state: fn(&mut SlabBuilder<'static>)| {
+        let mut b = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        state(&mut b);
+        let mut spy = SpySink::new();
+        b.finish_raw(&mut spy).expect("finish");
+        assert!(spy.secret_ranges.is_empty(), "nothing but empty secrets");
+        spy.secret_calls
+    };
+    let none = calls(|b| {
+        b.pair("vary", b"accept", 0).body(b"");
+    });
+    let path = calls(|b| {
+        b.path("");
+    });
+    let body = calls(|b| {
+        b.body_secret(b"");
+    });
+    let credential = calls(|b| {
+        b.pair("authorization", b"", 0);
+    });
+    let stated = calls(|b| {
+        b.pair_secret("vary", b"", 0);
+    });
+    assert_eq!([none, path, body, credential, stated], [0, 1, 1, 1, 1]);
+}
+
+/// The word-wise pad check says what a byte loop would, wherever the one stray byte is.
+#[test]
+fn a_stray_byte_in_a_pad_is_seen_and_one_beside_it_is_not() {
+    for from in 88..96usize {
+        for to in from..from + 26 {
+            assert!(zero_pad(&[0u8; 128], from, to), "{from}..{to}");
+            for at in 80..128usize {
+                let mut bytes = [0u8; 128];
+                bytes[at] = 0x80u8 >> (at % 8);
+                let inside = (from..to).contains(&at);
+                assert_eq!(zero_pad(&bytes, from, to), !inside, "{at} of {from}..{to}");
+            }
+        }
+    }
+}
+
+/// A slab may leave a gap before its lists, its arena and its `ext_at` tail; every byte of each is zero.
+#[cfg(feature = "answer-slab")]
+#[test]
+fn every_pad_byte_of_a_slab_is_reserved() {
+    let mut b = SlabBuilder::new(op::TRANSPORT_INGEST);
+    b.taken(1)
+        .stream(1)
+        .flag(flags::T_HEAD)
+        .method_str("PROPFIND")
+        .path("/dav!")
+        .pair_known(known_header::VARY, b"a", 0);
+    let mut spy = SpySink::new();
+    b.finish_raw(&mut spy).expect("finish");
+    let whole = spy.only_slab_body();
+    let (hdr, _) = AnswerSlab::read_from_prefix(whole).expect("header");
+    let (lists_end, arena_at) = (88 + size_of::<PairSlot>(), hdr.arena_at as usize);
+    let (arena_end, ext_at) = (arena_at + hdr.arena_len as usize, hdr.ext_at as usize);
+    assert_eq!((arena_at - lists_end, ext_at - arena_end), (4, 2));
+
+    for before_lists in [0, 8, 24] {
+        for before_arena in [0, 8, 24] {
+            for before_ext in [0, 8, 40] {
+                let mut moved = hdr;
+                moved.lists_at += before_lists as u32;
+                moved.arena_at += (before_lists + before_arena) as u32;
+                moved.ext_at += (before_lists + before_arena + before_ext) as u32;
+                let mut slab = moved.as_bytes().to_vec();
+                let mut pads: Vec<usize> = Vec::new();
+                for (pad, rest) in [
+                    (before_lists, &whole[88..lists_end]),
+                    (4 + before_arena, &whole[arena_at..arena_end]),
+                    (2 + before_ext, &whole[ext_at..]),
+                ] {
+                    pads.extend(slab.len()..slab.len() + pad);
+                    slab.resize(slab.len() + pad, 0);
+                    slab.extend_from_slice(rest);
+                }
+                let valid = validate_slab(&slab).expect("zero pads are fine");
+                assert_eq!(valid.method_str(), Some("PROPFIND"));
+                assert_eq!(valid.path(), Some("/dav!"));
+                assert_eq!(valid.facts().count(), 0);
+                assert_eq!(valid.pairs().next().map(|(name, ..)| name), Some("vary"));
+                for at in pads {
+                    slab[at] = 1;
+                    assert_eq!(validate_slab(&slab).err(), Some(RecErr::Reserved), "{at}");
+                    slab[at] = 0;
+                }
+            }
+        }
+    }
+}
+
+/// The bound a transport slab's validation summed is the walk's own, and holds the head it is made for.
+#[cfg(feature = "answer-slab")]
+#[test]
+fn a_pair_bound_summed_while_validating_is_the_walk_over_the_pairs() {
+    let walked = |slab: &ValidatedSlab<'_>| -> usize {
+        slab.pairs()
+            .map(|(name, value, _)| 24 + name.len() + value.len())
+            .sum()
+    };
+    let pairs: [(&str, &[u8]); 5] = [
+        ("content-type", b"application/json"),
+        ("Content-Type", b""),
+        ("authorization", b"Bearer sk"),
+        ("X-Custom", b"v"),
+        ("x-empty", b""),
+    ];
+    for count in 0..=pairs.len() {
+        let mut head = SlabBuilder::new(op::TRANSPORT_INGEST);
+        head.taken(1)
+            .stream(1)
+            .flag(flags::T_HEAD)
+            .method_str("PROPFIND")
+            .path("/dav")
+            .fact_text(u32::from(g::H_SCHEME), "https")
+            .fact_text(u32::from(g::H_AUTHORITY), "api.example");
+        let mut piece = SlabBuilder::new(op::PLANE_PIECE_CLIENT);
+        for (name, value) in &pairs[..count] {
+            head.pair(name, value, 0);
+            piece.pair(name, value, 0);
+        }
+        let (mut a, mut b) = (SpySink::new(), SpySink::new());
+        head.finish_raw(&mut a).expect("finish");
+        piece.finish_raw(&mut b).expect("finish");
+        let head = validate_slab(a.only_slab_body()).expect("a transport slab");
+        let piece = validate_slab(b.only_slab_body()).expect("a plane slab");
+        assert_eq!(head.pairs_bound(), walked(&head), "{count} pairs");
+        assert_eq!(piece.pairs_bound(), walked(&head), "{count} pairs");
+
+        let bound = slab_head_encoded_bound(head);
+        let texts = ["PROPFIND", "/dav", "https", "api.example"];
+        let stated: usize = texts.iter().map(|text| 16 + text.len()).sum();
+        assert_eq!(bound, 32 + stated + walked(&head));
+        let mut encoded = Reply::new();
+        encode_slab_head(head, &mut encoded).expect("encode");
+        assert!(encoded.as_bytes().len() <= bound, "{count} pairs");
+        let facts: Vec<u32> = head.facts().map(|fact| fact.key).collect();
+        assert_eq!(facts, [g::H_SCHEME, g::H_AUTHORITY].map(u32::from));
+    }
+    assert_eq!(add_pair_bound(usize::MAX - 30, 3, 4), usize::MAX);
+    assert_eq!(add_pair_bound(1, usize::MAX, usize::MAX), usize::MAX);
 }

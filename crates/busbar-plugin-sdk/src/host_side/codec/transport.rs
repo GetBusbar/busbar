@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use crate::fail::FaultReason;
 use crate::host_side::answer::{Answer, Refusal, Unwalked};
 use crate::records::{Full, Rec, RecErr, Records, U32Rec, Writer, tag as generic};
+use crate::slab::ValidatedSlab;
 use crate::transport::{
     self as t, CLOSE_ABORT, CLOSE_GRACEFUL, DG_SECURED, E_HEAD, KeyingRec, MSG_BINARY, MSG_FIN,
     MSG_TEXT, PathRec, ROLE_CLIENT, ROLE_SERVER, SH_END_STREAM, tag,
@@ -636,25 +637,69 @@ pub fn decode_unwalked_batch_into<'o>(
     wire: &mut Wire,
     batch: &mut TransportBatch<'o>,
 ) -> Result<(), DecodeUnwalkedErr> {
-    let mut bad = None;
-    match unwalked.walk(|recs| {
-        decode_batch_into(recs, call, wire, batch).map_err(|e| {
-            bad = Some(e);
-            e.reason()
+    let decoded = decode_batch_into(unwalked.records(), call, wire, batch);
+    judged(&unwalked, decoded).inspect_err(|_| batch.clear())
+}
+
+/// The transport decoder's verdict on a deferred answer; the envelope's own refusal, if any, outranks its.
+fn judged<T>(unwalked: &Unwalked<'_>, decoded: Result<T, Bad>) -> Result<T, DecodeUnwalkedErr> {
+    let bad = decoded.as_ref().err().copied();
+    unwalked
+        .judged(decoded.map_err(Bad::reason))
+        .map_err(|refusal| match refusal {
+            Refusal::Envelope(reason) => DecodeUnwalkedErr::Envelope(reason),
+            Refusal::Decode(_) => DecodeUnwalkedErr::Transport(bad.unwrap_or(GRAMMAR)),
         })
-    }) {
-        Ok(()) => Ok(()),
-        Err(Refusal::Envelope(reason)) => {
-            batch.clear();
-            Err(DecodeUnwalkedErr::Envelope(reason))
-        }
-        Err(Refusal::Decode(_)) => {
-            batch.clear();
-            Err(DecodeUnwalkedErr::Transport(
-                bad.unwrap_or(Bad::Rec(RecErr::Size)),
-            ))
-        }
+}
+
+/// One whole message in an `ingest` answer: a sole slab that states `T_TAKEN | T_HEAD | T_BODY |
+/// T_STREAM_END`, no part and no `ext_at`. It stands for the four items a [`TransportBatch`] would hold for
+/// it: `Taken`, `SlabHead` (its stream still open), `StreamBody` (no `MSG_*` flag) and `StreamEnd`.
+#[derive(Clone, Copy, Debug)]
+pub struct WholeSlab<'o> {
+    pub taken: u32,
+    pub stream: u64,
+    pub slab: ValidatedSlab<'o>,
+    pub body: &'o [u8],
+}
+
+/// Decodes a deferred OK answer that is one [`WholeSlab`], without building a batch. The checks are the
+/// batch's own in its own order, and `wire` hears of the head only when all of them passed. `None`: another
+/// shape, seen from the header alone, with nothing noted; [`decode_unwalked_batch_into`] decodes it.
+pub fn decode_unwalked_whole<'o>(
+    unwalked: &Unwalked<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+) -> Result<Option<WholeSlab<'o>>, DecodeUnwalkedErr> {
+    let mut recs = unwalked.records();
+    let Some(Ok(rec)) = recs.next() else {
+        return Ok(None);
+    };
+    if rec.tag != generic::ANSWER_SLAB || !states_whole(rec.body) {
+        return Ok(None);
     }
+    let whole = sole_slab(recs, rec.body, call, wire).and_then(|slab| {
+        let hdr = slab.header();
+        Ok(WholeSlab {
+            taken: slab_taken(call, hdr.taken)?,
+            stream: hdr.stream,
+            body: slab.bytes_span(hdr.body),
+            slab,
+        })
+    });
+    let whole = judged(unwalked, whole)?;
+    wire.note_head(whole.stream);
+    Ok(Some(whole))
+}
+
+/// Whether the header of a slab nobody has validated yet states the shape of a [`WholeSlab`].
+fn states_whole(body: &[u8]) -> bool {
+    use crate::slab::{AnswerSlab, flags as sf};
+    use zerocopy::FromBytes as _;
+    const WHOLE: u32 = sf::T_TAKEN | sf::T_HEAD | sf::T_BODY | sf::T_STREAM_END;
+    AnswerSlab::read_from_prefix(body).is_ok_and(|(h, _)| {
+        h.flags & !(sf::HAS_PATH | sf::BODY_SECRET) == WHOLE && h.n_parts == 0 && h.n_ext == 0
+    })
 }
 
 /// Fuses all three transport FFI answer walks into ONE pass over a deferred OK answer (`Unwalked`),
@@ -752,34 +797,39 @@ fn walk<'o>(
     while let Some(rec) = recs.next() {
         let rec = rec?;
         if rec.tag == generic::ANSWER_SLAB {
-            if state.seen || !recs.rest().is_empty() {
+            if state.seen {
                 return Err(GRAMMAR);
             }
-            if !wire.allows_answer_slab() {
-                return Err(Bad::Tag(generic::ANSWER_SLAB));
-            }
-            return decode_transport_slab(rec.body, call, wire, batch);
+            let slab = sole_slab(recs, rec.body, call, wire)?;
+            return decode_transport_slab(slab, call, wire, batch);
         }
         walk_record(rec, call, wire, &mut state, batch)?;
     }
     finish_walk(call, &state)
 }
 
-fn decode_transport_slab<'o>(
+/// The slab `body` of an answer to `call`: nothing follows it (`rest`), the session takes slabs, it is valid
+/// and it is the operation called for, judged in that order. `wire` is only read.
+fn sole_slab<'o>(
+    rest: Records<'o>,
     body: &'o [u8],
     call: Call<'_>,
-    wire: &mut Wire,
-    batch: &mut TransportBatch<'o>,
-) -> Result<(), Bad> {
-    use crate::slab::{flags as sf, op, part_cls, validate_slab};
+    wire: &Wire,
+) -> Result<ValidatedSlab<'o>, Bad> {
+    use crate::slab::{op, validate_slab};
 
+    if !rest.rest().is_empty() {
+        return Err(GRAMMAR);
+    }
+    if !wire.allows_answer_slab() {
+        return Err(Bad::Tag(generic::ANSWER_SLAB));
+    }
     let slab = validate_slab(body).map_err(|e| match e {
         RecErr::Unknown(tag) => Bad::Tag(tag),
         e => Bad::Rec(e),
     })?;
-    let hdr = slab.header();
     let op_matches = matches!(
-        (call, hdr.op),
+        (call, slab.header().op),
         (Call::Begin, op::TRANSPORT_BEGIN)
             | (Call::Ingest { .. }, op::TRANSPORT_INGEST)
             | (Call::Emit { .. }, op::TRANSPORT_EMIT)
@@ -789,7 +839,26 @@ fn decode_transport_slab<'o>(
     if !op_matches {
         return Err(GRAMMAR);
     }
+    Ok(slab)
+}
 
+/// The TAKEN count a slab states: at most the call's input, and none from a call without input.
+fn slab_taken(call: Call<'_>, taken: u64) -> Result<u32, Bad> {
+    match call.input() {
+        Some(input) if taken <= u64::from(input) => Ok(taken as u32),
+        _ => Err(GRAMMAR),
+    }
+}
+
+fn decode_transport_slab<'o>(
+    slab: ValidatedSlab<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+    batch: &mut TransportBatch<'o>,
+) -> Result<(), Bad> {
+    use crate::slab::{flags as sf, part_cls};
+
+    let hdr = slab.header();
     let f = hdr.flags;
     let mut state = WalkState {
         slab_mode: true,
@@ -821,13 +890,10 @@ fn decode_transport_slab<'o>(
     }
 
     if f & sf::T_TAKEN != 0 {
-        match call.input() {
-            Some(input) if hdr.taken <= u64::from(input) => {}
-            _ => return Err(GRAMMAR),
-        }
+        let taken = slab_taken(call, hdr.taken)?;
         state.taken = true;
         state.seen = true;
-        batch.push(TransportOut::Taken(hdr.taken as u32));
+        batch.push(TransportOut::Taken(taken));
     }
 
     if f & sf::T_HEAD != 0 {

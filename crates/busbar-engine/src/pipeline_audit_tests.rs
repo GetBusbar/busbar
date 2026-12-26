@@ -301,3 +301,131 @@ fn serve_admitted_fast_matches_slow_path_response_and_audit_line() {
         "fast and slow paths must emit identical audit records"
     );
 }
+
+/// A request head: its method, its path and `pairs`.
+fn request_head(pairs: &[(&str, &[u8])]) -> Reply {
+    let mut head = Reply::new();
+    head.put_text(g::H_METHOD, "POST").expect("fits");
+    head.put_text(g::H_PATH, "/v1/chat?x=1").expect("fits");
+    for (name, value) in pairs {
+        head.put_pair(g::PAIR, name, value).expect("fits");
+    }
+    head
+}
+
+#[test]
+fn a_head_scan_keeps_eight_pairs_beside_their_ids_and_none_of_nine() {
+    use busbar_plugin_sdk::slab::known_header as kh;
+    let stated: [(u16, &str, &[u8]); 8] = [
+        (kh::CONTENT_TYPE, "CONTENT-TYPE", b"application/json"),
+        (kh::AUTHORIZATION, "Authorization", b"Bearer a"),
+        (kh::NONE, "authorisation", b"near miss"),
+        (kh::NONE, "trailers", b"near miss"),
+        (kh::NONE, "X-Trace", b"1"),
+        (kh::COOKIE, "cookie", b"a=1"),
+        (kh::COOKIE, "cookie", b"a=1"),
+        (kh::CONTENT_LENGTH, "content-length", b""),
+    ];
+    let mut pairs: Vec<(&str, &[u8])> = stated.iter().map(|&(_, n, v)| (n, v)).collect();
+    for kept in 0..=pairs.len() {
+        let head = request_head(&pairs[..kept]);
+        let scan = scan_head(head.as_bytes());
+        assert_eq!((scan.method, scan.target), ("POST", "/v1/chat?x=1"));
+        assert!(!scan.trailer);
+        assert_eq!(scan.pairs(), Some(&stated[..kept]));
+    }
+
+    // Past the eighth pair the scan answers for none of them, and still reads on.
+    pairs.push(("Trailer", b"x-checksum".as_slice()));
+    let head = request_head(&pairs);
+    let scan = scan_head(head.as_bytes());
+    assert_eq!((scan.method, scan.target), ("POST", "/v1/chat?x=1"));
+    assert!(scan.trailer);
+    assert_eq!(scan.pairs(), None);
+}
+
+#[test]
+fn a_head_scan_that_met_an_unreadable_record_keeps_no_pairs() {
+    let pair = |name_len: u32, reserved: u32, rest: &[u8]| {
+        [
+            &name_len.to_le_bytes()[..],
+            &reserved.to_le_bytes()[..],
+            rest,
+        ]
+        .concat()
+    };
+    for (what, body) in [
+        ("a reserved word that is not zero", pair(4, 1, b"vary")),
+        ("a name longer than its record", pair(9, 0, b"trailer")),
+        ("a name that is not text", pair(2, 0, b"\xff\xfe")),
+        ("no room for a name's length", vec![0; 4]),
+    ] {
+        let mut head = request_head(&[("vary", b"accept".as_slice())]);
+        head.put(g::PAIR, &body).expect("fits");
+        assert!(!scan_head(head.as_bytes()).trailer, "{what}");
+        head.put_pair(g::PAIR, "TRAILER", b"x").expect("fits");
+        let scan = scan_head(head.as_bytes());
+        assert_eq!(scan.pairs(), None, "{what}");
+        assert!(scan.trailer, "{what}: the records after it are still read");
+    }
+
+    // A head cut in its last record ends before it.
+    let head = request_head(&[("vary", b"a".as_slice()), ("trailer", b"x".as_slice())]);
+    let cut = &head.as_bytes()[..head.len() - 1];
+    let scan = scan_head(cut);
+    assert_eq!((scan.method, scan.trailer), ("POST", false));
+    assert_eq!(scan.pairs(), None);
+}
+
+/// A revoked key is refused on a head whose pairs the scan kept and on one with more pairs than it keeps, whatever the case
+/// of its field's name and whatever stands beside it.
+#[test]
+fn a_revoked_key_is_refused_from_a_kept_head_and_from_one_read_again() {
+    use busbar_plugin_sdk::codes::route::METHOD_POST;
+
+    let rt = busbar_host::rt::current_thread().expect("rt");
+    let mut serving = fix1_serving_tests::serving(crate::snapshot::Member::default());
+    serving.snapshot.routes.push(Route {
+        id: 1,
+        methods: METHOD_POST,
+        caller: p::CALLER_HOLDER,
+        pattern: "/v1/chat".into(),
+        ..Route::default()
+    });
+    let signer = crate::tokens::Signer::of_secret(&[7; 32]).expect("signer");
+    let node = Node::new(vec![serving])
+        .signing(signer)
+        .authenticating(Chain(vec![crate::authn::Link::Keys]));
+    let mint = crate::authn::Mint::default();
+    let (key, token) = node.keys().mint(mint).expect("mints");
+
+    let bearer = format!("Bearer {token}");
+    let kept: [(&str, &[u8]); 4] = [
+        ("authorisation", b"Bearer near-miss"),
+        ("AUTHORIZATION", bearer.as_bytes()),
+        ("Authorization", bearer.as_bytes()),
+        ("content-type", b"application/json"),
+    ];
+    let past = [&[("x-filler", b"1".as_slice()); 8][..], &kept[..]].concat();
+    let answered = |pairs: &[(&str, &[u8])]| {
+        let head = request_head(pairs);
+        let scanned = scan_head(head.as_bytes()).pairs().is_some();
+        assert_eq!(scanned, pairs.len() <= 8);
+        let request = Request {
+            head: head.as_bytes().to_vec(),
+            ..Request::default()
+        };
+        let mut told = AdminCapture::default();
+        rt.block_on(node.serve(&request, &mut told));
+        (told.status, told.body)
+    };
+    let served = answered(&kept);
+    assert_ne!(served.0, 401, "the key stands");
+    assert_eq!(answered(&past), served);
+
+    let revoked = node.keys().revoke(&key.id).expect("revokes");
+    assert!(revoked.is_some());
+    let refused = answered(&kept);
+    assert_eq!(refused.0, 401);
+    assert_eq!(answered(&past), refused);
+}

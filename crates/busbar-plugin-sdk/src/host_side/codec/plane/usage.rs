@@ -36,6 +36,8 @@ pub struct Declaration<'a> {
     single_ask: bool,
     /// Whether the plane declared `D_ANSWER_SLAB` (fail closed by default).
     answer_slab: bool,
+    /// Whether a slab's header items carry the known id its validation matched (not until the host asks).
+    known_headers: bool,
 }
 
 impl<'a> Declaration<'a> {
@@ -52,6 +54,7 @@ impl<'a> Declaration<'a> {
             piece_flags: 0,
             single_ask: true,
             answer_slab: false,
+            known_headers: false,
         }
     }
 
@@ -70,6 +73,7 @@ impl<'a> Declaration<'a> {
             piece_flags: 0,
             single_ask: true,
             answer_slab: false,
+            known_headers: false,
         })
     }
 
@@ -162,6 +166,20 @@ impl<'a> Declaration<'a> {
     /// Whether this plane declared `D_ANSWER_SLAB` ([`Self::with_answer_slab`]).
     pub const fn answer_slab(self) -> bool {
         self.answer_slab
+    }
+
+    /// Asks for `PlaneOut::KnownHeader` wherever a slab's validation matched a nonzero known id to a header's name.
+    #[must_use]
+    pub const fn with_known_headers(self, known_headers: bool) -> Self {
+        Self {
+            known_headers,
+            ..self
+        }
+    }
+
+    /// Whether the host asked for known header ids ([`Self::with_known_headers`]).
+    pub const fn known_headers(self) -> bool {
+        self.known_headers
     }
 
     /// Whether `name` is a capacity name (D_WANT_KEY) this plane declared.

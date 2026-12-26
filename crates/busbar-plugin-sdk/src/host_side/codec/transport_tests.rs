@@ -1193,4 +1193,253 @@ mod session {
         assert_eq!(delivered, 0);
         assert!(matches!(err, DecodeUnwalkedErr::Transport(Bad::Wire(_))));
     }
+
+    /// One whole message in one sole slab: decoded without a batch, and as its batch would say it.
+    #[cfg(feature = "answer-slab")]
+    mod whole {
+        use super::*;
+        use crate::host_side::answer::DeferredAnswer;
+        use crate::records::TokenRec;
+        use crate::slab::{SlabBuilder, flags as sf, known_header, method, op};
+        use crate::types::Status;
+
+        const CALL: Call<'static> = Call::Ingest { input: 64 };
+
+        fn session() -> Wire {
+            Wire::new().with_answer_slab(true)
+        }
+
+        /// An `ingest` answer that states a head and what `state` adds to it.
+        fn head(taken: u32, state: impl FnOnce(&mut SlabBuilder<'static>)) -> Reply {
+            let mut b = SlabBuilder::new(op::TRANSPORT_INGEST);
+            b.taken(taken)
+                .stream(5)
+                .flag(sf::T_HEAD)
+                .method(method::POST);
+            state(&mut b);
+            answer(|w| b.finish_raw(w))
+        }
+
+        /// The same with a body and the stream's end: a whole message.
+        fn whole(taken: u32, state: impl FnOnce(&mut SlabBuilder<'static>)) -> Reply {
+            head(taken, |b| {
+                b.flag(sf::T_STREAM_END).body(b"{}");
+                state(b);
+            })
+        }
+
+        fn deferred(out: &[u8]) -> Unwalked<'_> {
+            match Answer::deferred(Status::OK, out) {
+                Ok(DeferredAnswer::Unwalked(unwalked)) => unwalked,
+                _ => panic!("an OK answer is left to its decoder"),
+            }
+        }
+
+        fn batched(
+            wire: &mut Wire,
+            out: &[u8],
+            call: Call<'_>,
+        ) -> Result<Vec<String>, DecodeUnwalkedErr> {
+            let batch = decode_unwalked_batch(deferred(out), call, wire)?;
+            Ok(batch.map(|item| label(&item)).collect())
+        }
+
+        /// What the direct decode says, told as the items of a batch.
+        fn direct(
+            wire: &mut Wire,
+            out: &[u8],
+            call: Call<'_>,
+        ) -> Result<Option<Vec<String>>, DecodeUnwalkedErr> {
+            let Some(whole) = decode_unwalked_whole(&deferred(out), call, wire)? else {
+                return Ok(None);
+            };
+            let stream = whole.stream;
+            let items = [
+                TransportOut::Taken(whole.taken),
+                TransportOut::SlabHead {
+                    stream,
+                    end_stream: false,
+                    slab: whole.slab,
+                },
+                TransportOut::StreamBody {
+                    stream,
+                    flags: 0,
+                    bytes: whole.body,
+                },
+                TransportOut::StreamEnd(stream),
+            ];
+            Ok(Some(items.iter().map(label).collect()))
+        }
+
+        #[test]
+        fn a_whole_message_is_what_its_batch_holds() {
+            let shapes = [
+                ("plain", whole(64, |_| {})),
+                ("no byte taken", whole(0, |_| {})),
+                (
+                    "a path",
+                    whole(64, |b| {
+                        b.path("/v1/chat?key=k");
+                    }),
+                ),
+                (
+                    "a secret body",
+                    whole(64, |b| {
+                        b.path("/").body_secret(b"{\"k\":1}");
+                    }),
+                ),
+                (
+                    "an empty body",
+                    whole(64, |b| {
+                        b.body(b"");
+                    }),
+                ),
+                (
+                    "an empty secret body",
+                    whole(64, |b| {
+                        b.body_secret(b"");
+                    }),
+                ),
+                (
+                    "pairs and facts",
+                    whole(64, |b| {
+                        b.path("/")
+                            .fact_text(u32::from(generic::H_SCHEME), "https")
+                            .pair_known(known_header::HOST, b"api.example", 0)
+                            .pair("authorization", b"Bearer k", 0);
+                    }),
+                ),
+            ];
+            for (what, out) in &shapes {
+                let (mut one, mut other) = (session(), session());
+                let items = batched(&mut other, out.as_bytes(), CALL).expect("a valid slab");
+                assert_eq!(items.len(), 4, "{what}: {items:?}");
+                let told = direct(&mut one, out.as_bytes(), CALL);
+                assert_eq!(told, Ok(Some(items)), "{what}");
+                assert_eq!((one.open_streams(), other.open_streams()), (1, 1), "{what}");
+
+                // A dialled session's streams open when they are announced, not at their head.
+                let (mut one, mut other) = (session(), session());
+                one.asked(0, E_HEAD | t::E_END, 0, &[]);
+                other.asked(0, E_HEAD | t::E_END, 0, &[]);
+                assert!(direct(&mut one, out.as_bytes(), CALL).is_ok(), "{what}");
+                assert!(batched(&mut other, out.as_bytes(), CALL).is_ok(), "{what}");
+                assert_eq!((one.open_streams(), other.open_streams()), (0, 0), "{what}");
+            }
+        }
+
+        /// The checks of a sole slab, each case breaking the ones after its own too, so the answer says which
+        /// came first. Whichever refuses, no stream was noted and the batch says the same.
+        #[test]
+        fn a_refused_whole_message_names_the_first_check_it_broke() {
+            let refused = |wire: fn() -> Wire, out: &[u8], call: Call<'_>| {
+                let (mut one, mut other) = (wire(), wire());
+                let err = direct(&mut one, out, call).expect_err("refused");
+                assert_eq!(batched(&mut other, out, call), Err(err));
+                assert_eq!((one.open_streams(), other.open_streams()), (0, 0));
+                err
+            };
+            let transport = DecodeUnwalkedErr::Transport;
+            // One byte more than the call gave, in a record the validator refuses, with one more behind it.
+            let over = whole(65, |_| {});
+            let mut invalid = over.as_bytes().to_vec();
+            invalid[8] = 2; // the slab's version
+            let mut followed = Reply::new();
+            followed.put_records(&over).expect("fits");
+            taken(&mut followed, 1).expect("fits");
+            let mut trailing = followed.as_bytes().to_vec();
+            trailing[8] = 2;
+
+            let sole = refused(Wire::new, &trailing, Call::Other);
+            assert_eq!(sole, transport(GRAMMAR));
+            let negotiated = refused(Wire::new, &invalid, Call::Other);
+            assert_eq!(negotiated, transport(Bad::Tag(generic::ANSWER_SLAB)));
+            let valid = refused(session, &invalid, Call::Other);
+            assert_eq!(valid, transport(Bad::Rec(RecErr::Reserved)));
+            for call in [Call::Other, Call::Timer, Call::Begin] {
+                assert_eq!(refused(session, over.as_bytes(), call), transport(GRAMMAR));
+            }
+            for input in [0, 63, 64] {
+                let call = Call::Ingest { input };
+                assert_eq!(refused(session, over.as_bytes(), call), transport(GRAMMAR));
+            }
+
+            // What the envelope refuses outranks all of them.
+            let mut forged = Reply::new();
+            forged.put_records(&over).expect("fits");
+            let token = TokenRec {
+                token: (1 << 63) | 1,
+            };
+            forged.put_pod(generic::TOKEN, &token).expect("fits");
+            let unknown = FaultReason::UnknownTag(generic::TOKEN);
+            assert_eq!(
+                refused(Wire::new, forged.as_bytes(), Call::Other),
+                DecodeUnwalkedErr::Envelope(unknown)
+            );
+        }
+
+        /// Everything else is the batch's to decode or refuse, and nothing of it was noted on the way.
+        #[test]
+        fn another_shape_is_left_to_the_batch() {
+            let ended = |bits: u32| {
+                whole(64, move |b| {
+                    b.flag(bits);
+                })
+            };
+            let shapes = [
+                (
+                    "no body",
+                    head(64, |b| {
+                        b.flag(sf::T_STREAM_END);
+                    }),
+                ),
+                (
+                    "no end",
+                    head(64, |b| {
+                        b.body(b"{}");
+                    }),
+                ),
+                (
+                    "an end in the head",
+                    head(64, |b| {
+                        b.flag(sf::T_END_STREAM);
+                    }),
+                ),
+                ("no new streams", ended(sf::T_NO_NEW_STREAMS)),
+                ("a close", ended(sf::T_CLOSE_GRACEFUL)),
+                (
+                    "a timer",
+                    whole(64, |b| {
+                        b.wake_at(9);
+                    }),
+                ),
+                (
+                    "another body",
+                    whole(64, |b| {
+                        b.stream_body(5, 0, b"more");
+                    }),
+                ),
+                (
+                    "an ext record",
+                    whole(64, |b| {
+                        b.method_str("PROPFIND");
+                    }),
+                ),
+                ("plain records", answer(|w| taken(w, 3))),
+            ];
+            for (what, out) in &shapes {
+                let mut wire = session();
+                assert_eq!(direct(&mut wire, out.as_bytes(), CALL), Ok(None), "{what}");
+                assert_eq!(wire.open_streams(), 0, "{what}");
+                assert!(batched(&mut wire, out.as_bytes(), CALL).is_ok(), "{what}");
+            }
+            let cut = whole(64, |_| {});
+            for bytes in [&[][..], &cut.as_bytes()[..40]] {
+                let mut wire = session();
+                assert_eq!(direct(&mut wire, bytes, CALL), Ok(None));
+                assert!(batched(&mut wire, bytes, CALL).is_err());
+                assert_eq!(wire.open_streams(), 0);
+            }
+        }
+    }
 }

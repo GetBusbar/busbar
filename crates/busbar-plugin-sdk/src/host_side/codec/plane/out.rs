@@ -5,6 +5,7 @@
 
 use super::RunUsage;
 use crate::records::Records;
+use crate::slab::known_header;
 
 #[derive(Clone, Copy, Debug)]
 pub enum FactRef<'o> {
@@ -25,6 +26,9 @@ pub enum PlaneOut<'o> {
         status: u16,
     },
     Header(&'o str, &'o [u8]),
+    /// A `Header` with the nonzero `slab::known_header` id its slab's validation matched to the name, for a host that
+    /// asked for it (`Declaration::with_known_headers`). [`Self::header`] reads either.
+    KnownHeader(u16, &'o str, &'o [u8]),
     Body(&'o [u8]),
     /// Client response body is byte-identical to the upstream body slice handed to `piece`.
     BodyUnchanged,
@@ -253,4 +257,22 @@ pub enum PlaneOut<'o> {
         reference: Option<&'o str>,
         lifetime_s: Option<u32>,
     },
+}
+
+impl<'o> PlaneOut<'o> {
+    /// A header item as `(known id, name, value)`; `None` for every other item. The id is the one validation matched,
+    /// else it is looked up from the name here: a slab may leave the id of any name at `NONE`, `Authorization` and
+    /// `Content-Length` included, so a zero says nothing about the name.
+    #[inline]
+    pub fn header(&self) -> Option<(u16, &'o str, &'o [u8])> {
+        match *self {
+            Self::KnownHeader(id, name, value) if id != known_header::NONE => {
+                Some((id, name, value))
+            }
+            Self::Header(name, value) | Self::KnownHeader(_, name, value) => {
+                Some((known_header::from_str(name), name, value))
+            }
+            _ => None,
+        }
+    }
 }

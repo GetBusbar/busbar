@@ -461,6 +461,7 @@ impl<'a> Records<'a> {
     /// Bounds-checked framing iterator; fuses after the first error.
     ///
     /// Validates `_r == 0`, length bounds, and zero padding. Unknown tags are left to the caller's decoder.
+    #[inline]
     pub fn next_rec(&mut self) -> Option<Result<Rec<'a>, RecErr>> {
         if self.fused || self.at >= self.bytes.len() {
             return None;
@@ -476,7 +477,14 @@ impl<'a> Records<'a> {
             }
         }
     }
+    /// The pairs among these records, each name still raw ([`Rec::pair_bytes`]). Every record is framed and checked as
+    /// [`Self::next_rec`] does; one of another tag is passed over.
+    #[inline]
+    pub const fn pairs(self) -> Pairs<'a> {
+        Pairs(self)
+    }
     /// The first record of `rest` and the bytes it takes, padding included.
+    #[inline]
     fn split(rest: &'a [u8]) -> Result<(Rec<'a>, usize), RecErr> {
         let (head, _) = RecHead::read_from_prefix(rest).map_err(|_| RecErr::Truncated)?;
         if head._r != 0 {
@@ -500,8 +508,26 @@ impl<'a> Records<'a> {
 }
 impl<'a> Iterator for Records<'a> {
     type Item = Result<Rec<'a>, RecErr>;
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.next_rec()
+    }
+}
+
+/// The pairs of a record run ([`Records::pairs`]): `(name, value)`, the name not yet read as text.
+#[derive(Clone, Copy)]
+pub struct Pairs<'a>(Records<'a>);
+impl<'a> Iterator for Pairs<'a> {
+    type Item = Result<(&'a [u8], &'a [u8]), RecErr>;
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            match self.0.next_rec()? {
+                Ok(rec) if rec.tag == tag::PAIR => return Some(rec.pair_bytes()),
+                Ok(_) => {}
+                Err(e) => return Some(Err(e)),
+            }
+        }
     }
 }
 
@@ -522,14 +548,21 @@ impl<'a> Rec<'a> {
     pub fn text(&self) -> Result<&'a str, RecErr> {
         core::str::from_utf8(self.body).map_err(|_| RecErr::Utf8)
     }
-    /// Pair shape.
-    pub fn pair(&self) -> Result<(&'a str, &'a [u8]), RecErr> {
+    /// Pair shape with the name still raw bytes, for a reader that looks a name up before it reads it as text. The
+    /// checks are [`Self::pair`]'s, in the same order, but for the last: whether the name is UTF-8 is the caller's to ask.
+    #[inline]
+    pub fn pair_bytes(&self) -> Result<(&'a [u8], &'a [u8]), RecErr> {
         let (head, tail) = self.pod_tail::<PairRec>()?;
         if head._r != 0 {
             return Err(RecErr::Reserved);
         }
         let name_len = usize::try_from(head.name_len).map_err(|_| RecErr::Size)?;
-        let (name, value) = tail.split_at_checked(name_len).ok_or(RecErr::Size)?;
+        tail.split_at_checked(name_len).ok_or(RecErr::Size)
+    }
+    /// Pair shape.
+    #[inline]
+    pub fn pair(&self) -> Result<(&'a str, &'a [u8]), RecErr> {
+        let (name, value) = self.pair_bytes()?;
         let name = core::str::from_utf8(name).map_err(|_| RecErr::Utf8)?;
         Ok((name, value))
     }

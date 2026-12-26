@@ -214,8 +214,17 @@ impl<'o> Unwalked<'o> {
         self,
         decode: impl FnOnce(Records<'o>) -> Result<T, FaultReason>,
     ) -> Result<T, Refusal> {
-        let recs = Records::new(self.whole.get(self.at..).unwrap_or(&[]));
-        match decode(recs) {
+        self.judged(decode(self.records()))
+    }
+
+    /// The records the walk meets (an opener's leading `TOKEN` is already behind them).
+    pub(crate) fn records(&self) -> Records<'o> {
+        Records::new(self.whole.get(self.at..).unwrap_or(&[]))
+    }
+
+    /// A decoder's verdict on the whole of [`Self::records`], as [`Self::walk`] answers it.
+    pub(crate) fn judged<T>(&self, decoded: Result<T, FaultReason>) -> Result<T, Refusal> {
+        match decoded {
             Ok(done) => {
                 // Test builds re-walk: a decoder that passed a record the envelope refuses is a bug here.
                 debug_assert_eq!(
@@ -284,13 +293,15 @@ impl<'o> Answer<'o> {
             let answer = Answer::at(status, bytes, layout(status, bytes, caller)?);
             return Ok(DeferredAnswer::Walked(answer));
         }
-        // Only the first record is read: a leading TOKEN of an opener's answer is the session's. A first
-        // record that does not frame stays in the walk, which meets it.
-        let at = match Records::new(bytes).next() {
-            Some(Ok(first)) if first.tag == tag::TOKEN && caller == Caller::Opener => {
-                record_size(first.body.len())
+        // Only an opener's answer may lead with the session's TOKEN, so only its first record is read here. One that
+        // does not frame stays in the walk, which meets it.
+        let at = if caller == Caller::Opener {
+            match Records::new(bytes).next() {
+                Some(Ok(first)) if first.tag == tag::TOKEN => record_size(first.body.len()),
+                _ => 0,
             }
-            _ => 0,
+        } else {
+            0
         };
         Ok(DeferredAnswer::Unwalked(Unwalked {
             whole: bytes,
