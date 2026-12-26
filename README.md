@@ -78,7 +78,7 @@ Most gateways ask you to pick between protocol breadth, raw overhead, and operat
   <img src="assets/readme/field-light.svg" alt="Wire protocol pairs served, idle resident memory and container image size, comparing Busbar with LiteLLM, Kong and Bifrost.">
 </picture>
 
-| | Busbar *(1.5.5 baseline)* | LiteLLM&nbsp;Py 1.108.3 | LiteLLM&nbsp;Rust 1.108.3 | Kong 3.9.4 | Bifrost 2.5.0 |
+| | Busbar *(1.5.5 baseline)* | LiteLLM&nbsp;Py 1.115.1 | LiteLLM&nbsp;Rust 1.115.1 | Kong 3.9.5 | Bifrost 2.9.2 |
 |---|---|---|---|---|---|
 | Wire protocol pairs served, of 36 | **36** | 25 | 4 | 7 | 34 |
 | Added latency p99, µs | **89** | 9,522 | 279 | 410 | 1,057 |

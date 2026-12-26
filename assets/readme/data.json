@@ -4,7 +4,7 @@
   "harness_repo": "https://github.com/GetBusbar/benchmarking",
   "engine_commit": "d240badd966933fa19eec0606b2d1f3945f18ad2",
   "hardware": "AWS m7g.4xlarge (Graviton3, 16 cores / 64 GB). Gateway-under-test pinned to 4 cores (the comparable basis); mock and load generator on 6 cores each so the mock never bottlenecks the streaming sweep. Ubuntu 24.04. One dedicated box per gateway.",
-  "generated_at": "2026-12-16T11:15:36.132Z",
+  "generated_at": "2026-12-26T05:48:03.465Z",
   "busbar_build": "getbusbar/busbar:1.5.5@sha256:b4cfbc7431946204aef5b1f627616e33c654a4b1e12a13758b62a9e6f71501d3",
   "busbar_measured_at": "2026-11-10T17:39:31.000Z"
  },
@@ -1725,7 +1725,7 @@
  "coverage": {
   "agentgateway": {
    "display": "agentgateway",
-   "version": "v1.7.0",
+   "version": "v1.8.1",
    "lang": "Rust",
    "cls": "Data plane",
    "served": 12,
@@ -1748,7 +1748,7 @@
   },
   "aisix": {
    "display": "AISIX (api7)",
-   "version": "1.9.0",
+   "version": "1.15.0",
    "lang": "Rust",
    "cls": "AI gateway",
    "served": 13,
@@ -1771,7 +1771,7 @@
   },
   "apisix": {
    "display": "APISIX",
-   "version": "3.19.0-debian",
+   "version": "3.21.0-debian",
    "lang": "Other",
    "cls": "API gateway",
    "served": 5,
@@ -1794,7 +1794,7 @@
   },
   "bifrost": {
    "display": "Bifrost",
-   "version": "v2.5.0",
+   "version": "v2.9.2",
    "lang": "Go",
    "cls": "LLM gateway",
    "served": 34,
@@ -1863,7 +1863,7 @@
   },
   "gomodel": {
    "display": "GoModel",
-   "version": "0.2.3",
+   "version": "0.2.15",
    "lang": "Go",
    "cls": "Gateway",
    "served": 15,
@@ -1884,32 +1884,9 @@
    "steady_rss_mib": 87.26171875,
    "measured_at": "2026-11-10T17:39:52.000Z"
   },
-  "helicone": {
-   "display": "Helicone",
-   "version": "v0.2.0-beta.30",
-   "lang": "Rust",
-   "cls": "AI gateway",
-   "served": 5,
-   "total": 36,
-   "best_path": {
-    "ingress": "openai",
-    "egress": "openai",
-    "dialect": "openai"
-   },
-   "p50": 256,
-   "p99": 274,
-   "cpu_us": 259.381777553837,
-   "ttft_p50_us": 399,
-   "ttft_p99_us": 493,
-   "rps_1ms": 15405,
-   "rps_uncapped": 16376,
-   "idle_rss_mib": 42.97265625,
-   "steady_rss_mib": 56.1796875,
-   "measured_at": "2026-11-10T17:39:37.000Z"
-  },
   "higress": {
    "display": "Higress",
-   "version": "2.2.5",
+   "version": "2.2.8",
    "lang": "Other",
    "cls": "API gateway",
    "served": 11,
@@ -1932,7 +1909,7 @@
   },
   "kong": {
    "display": "Kong",
-   "version": "3.9.4",
+   "version": "3.9.5",
    "lang": "Other",
    "cls": "API gateway",
    "served": 7,
@@ -1955,7 +1932,7 @@
   },
   "litellm-python": {
    "display": "LiteLLM · Python",
-   "version": "v1.108.3",
+   "version": "v1.115.1",
    "lang": "Python",
    "cls": "LLM gateway",
    "served": 25,
@@ -1978,7 +1955,7 @@
   },
   "litellm-rust": {
    "display": "LiteLLM · Rust",
-   "version": "v1.108.3",
+   "version": "v1.115.1",
    "lang": "Rust",
    "cls": "LLM gateway",
    "served": 4,
@@ -1999,32 +1976,9 @@
    "steady_rss_mib": 18.9921875,
    "measured_at": "2026-11-10T17:39:51.000Z"
   },
-  "one-api": {
-   "display": "One-API",
-   "version": "v0.6.10",
-   "lang": "Go",
-   "cls": "API distribution system",
-   "served": 5,
-   "total": 36,
-   "best_path": {
-    "ingress": "openai",
-    "egress": "openai",
-    "dialect": "openai"
-   },
-   "p50": 34017,
-   "p99": 589609,
-   "cpu_us": null,
-   "ttft_p50_us": 728,
-   "ttft_p99_us": 770,
-   "rps_1ms": null,
-   "rps_uncapped": 38,
-   "idle_rss_mib": 87.15625,
-   "steady_rss_mib": 141.876953125,
-   "measured_at": "2026-11-10T17:39:58.000Z"
-  },
   "plano": {
    "display": "Plano",
-   "version": "0.4.39",
+   "version": "0.4.40",
    "lang": "Rust",
    "cls": "AI proxy / data plane",
    "served": 7,
@@ -2067,29 +2021,6 @@
    "idle_rss_mib": 125.0703125,
    "steady_rss_mib": 245.171875,
    "measured_at": "2026-11-10T17:39:55.000Z"
-  },
-  "tensorzero": {
-   "display": "TensorZero",
-   "version": "2026.6.0",
-   "lang": "Rust",
-   "cls": "Model gateway",
-   "served": 5,
-   "total": 36,
-   "best_path": {
-    "ingress": "openai",
-    "egress": "openai",
-    "dialect": "openai"
-   },
-   "p50": 40976,
-   "p99": 41966,
-   "cpu_us": 459.0984974958264,
-   "ttft_p50_us": 707,
-   "ttft_p99_us": 746,
-   "rps_1ms": null,
-   "rps_uncapped": 12324,
-   "idle_rss_mib": 48.75390625,
-   "steady_rss_mib": 67.6171875,
-   "measured_at": "2026-11-10T17:40:04.000Z"
   }
  },
  "field": {}
