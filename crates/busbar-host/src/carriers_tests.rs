@@ -2973,3 +2973,34 @@ fn a_joined_write_copies_byte_wise_only_the_slices_not_classed_payload() {
         );
     });
 }
+
+/// A peer that sends before it reads: what it sends is taken while the answers it leaves unread wait, up to a bound.
+#[test]
+fn an_http2_connection_reads_on_while_its_peer_takes_nothing() {
+    let pings = format!("P0 {}\n", "x".repeat(60)).repeat(4 * 1024);
+    let limits = ConnLimits::default();
+    let (taken, whole) = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        let sent = async {
+            peer.wire.write_all(pings.as_bytes()).await.is_ok()
+                && peer.wire.write_all(b"H1\nE1\n").await.is_ok()
+        };
+        let taken = within(Duration::from_secs(3), sent).await == Some(true);
+        let (mut last, mut chunk) = (Vec::new(), vec![0u8; 16 * 1024]);
+        while taken && !last.ends_with(b"end 1\n") {
+            match within(Duration::from_secs(5), peer.wire.read(&mut chunk)).await {
+                Some(Ok(n)) if n > 0 => last.extend_from_slice(&chunk[..n]),
+                _ => break,
+            }
+        }
+        (taken, last.ends_with(b"end 1\n"))
+    });
+    assert!(taken, "the unread answers stopped the connection's reads");
+    assert!(whole, "and nothing was lost of them");
+
+    let flood = "P0\n".repeat(1024 * 1024);
+    let bounded = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        let sent = peer.wire.write_all(flood.as_bytes());
+        within(Duration::from_millis(500), sent).await.is_none()
+    });
+    assert!(bounded, "what a peer leaves unread is held up to a bound");
+}
