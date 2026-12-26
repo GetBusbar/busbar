@@ -471,7 +471,7 @@ unsafe_code = "forbid"
 # 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
 # `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
 # 37540d2b (llm perf-3b): hot-path optimizations on top of 087298de (zero dep delta).
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "7718470458c2f157e1a22ce8443dec4380616f6e" }
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "1f83d23f93375198b03c6410d9ad395445e6034f" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "5c8ccef2926404bd1c622baf7d094d5f6886e7ed" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "5c8ccef2926404bd1c622baf7d094d5f6886e7ed" }
@@ -497,7 +497,7 @@ busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", 
 # 029438ab2d (rc1 hotfix on 85c2ce29, busbar-transport-http!128): an HTTP/2 dial refuses a sealed query value
 # (R_UNSUPPORTED) before hyper sees it; hyper's HTTP/2 client loses the target's sealed places (W-FORK-LABELS).
 # 76e7cb5614 (dev): carries 4cdbcc7 (dial scratch removal + END waker reuse) and bd39242 (O(N) HTTP/1.1 header grouping).
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "48e057f137d8603e0a900ff99d25fbd775c7ce46" }
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "48ecd2d507605655568ef38afedca7bbbf913dee" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).

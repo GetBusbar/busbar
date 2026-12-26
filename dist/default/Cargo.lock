@@ -560,7 +560,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-models"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=7718470458c2f157e1a22ce8443dec4380616f6e#7718470458c2f157e1a22ce8443dec4380616f6e"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=1f83d23f93375198b03c6410d9ad395445e6034f#1f83d23f93375198b03c6410d9ad395445e6034f"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -742,7 +742,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=48e057f137d8603e0a900ff99d25fbd775c7ce46#48e057f137d8603e0a900ff99d25fbd775c7ce46"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=48ecd2d507605655568ef38afedca7bbbf913dee#48ecd2d507605655568ef38afedca7bbbf913dee"
 dependencies = [
  "busbar-plugin-sdk",
  "bytes",
