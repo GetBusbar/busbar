@@ -54,6 +54,8 @@ const UNPROVEN_TARGET_GRANT: u64 = 1_200;
 const UNPROVEN_MAX_DATAGRAM: usize = 600;
 const UNPROVEN_PER_SECOND: usize = 20;
 const BUDGET_TICK: Duration = Duration::from_millis(200);
+/// The datagrams of one leg taken in a row before the call looks at its standing and its timers again.
+const DRAIN_MOST: usize = 16;
 
 static GLOBAL_DATAGRAM_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
     let sem = tokio::sync::Semaphore::new(MAX_DATAGRAM_ASSOCIATIONS_GLOBAL);
@@ -785,6 +787,8 @@ impl DatagramLeg {
     }
 
     impl_one! {
+        /// Takes in the datagram read into `buf` and those that had arrived with it, in order, [`DRAIN_MOST`] at most.
+        async fn on_arrived(&mut self, (mut n, mut from): (usize, SocketAddr), buf: &mut [u8], events: &mut Vec<LegEvent>) { for left in (0..DRAIN_MOST).rev() { let _ = self.on_udp(from, &buf[..n], events).await; if left == 0 || self.closed { return; } match self.socket.try_recv_from(buf) { Ok(next) => (n, from) = next, Err(_) => return, } } }
         /// At [`MAX_PATHS`], forgets the oldest path only ever heard from (never proven, bound, secured or asked for), so
         /// unproven senders cannot hold every slot; what the transport answers to its going.
         fn reclaim_path(&mut self) -> Result<Vec<Action>, String> { let Some(at) = reclaimable(&self.paths) else { return Ok(Vec::new()); }; let gone = self.paths.remove(at); self.path_event_actions(gone.id, t::PATH_GONE, &gone.addr.to_string()) }
@@ -1372,8 +1376,8 @@ struct HeldUp {
     method: Option<String>,
     path: Option<String>,
     origin: bool,
-    headers: Vec<(String, Vec<u8>)>,
-    body: Vec<u8>,
+    headers: Vec<(String, SecureVec)>,
+    body: SecureVec,
 }
 
 impl HeldTurn {
@@ -1399,7 +1403,7 @@ impl HeldTurn {
         fn clear_effects(&mut self) { self.writes.clear(); self.signals.clear(); self.pending_runs.clear(); }
         fn absorb(&mut self, plane: &Plane, call: PlaneCall, ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { self.absorb_with(plane, call, 0, &[], ans, unit) }
         fn absorb_piece(&mut self, plane: &Plane, from: u32, flags: u32, raw_body: &[u8], ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { self.absorb_with(plane, PlaneCall::Piece(from), flags, raw_body, ans, unit) }
-        fn absorb_with(&mut self, plane: &Plane, call: PlaneCall, piece_flags: u32, raw_body: &[u8], ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { let (mut audit_cap, mut staged_usage, mut staged_run) = (false, Vec::new(), None); let mut sink = |item: PlaneOut<'_>| match item { PlaneOut::RunUsage(ru) => staged_run = Some(ru.run.to_owned()), PlaneOut::Ledger { thing, total_micros } => crate::exchange::stage_usage(&mut staged_usage, thing, total_micros), _ if audit_cap => {} PlaneOut::Forward { .. } => { self.forward = true; self.open_up = false; } PlaneOut::Want(p::W_MEMBER, FactRef::Text(m)) | PlaneOut::Fact(p::W_MEMBER, FactRef::Text(m)) => self.member = Some(m.to_owned()), PlaneOut::WakeAt(at) => self.wake_at = Some(at), PlaneOut::Finish => self.finish = true, PlaneOut::FinishClosed => { self.finish = true; self.session_closed = true; } PlaneOut::Rendezvous { exchange, flags, description } if flags & p::RV_REMOTE != 0 => self.rv_remotes.push((exchange, description.to_owned())), PlaneOut::ExMsg { exchange, stream, flags, bytes } => self.ex_msgs.push((exchange, stream, flags, SecureVec::from(bytes))), PlaneOut::UpCarrier { carrier, outbound } => self.push_up(0, carrier, outbound), PlaneOut::UpNew { exchange, carrier, outbound } => self.push_up(exchange, carrier, outbound), PlaneOut::UpMethod(m) => self.on_up(|u| u.method = Some(m.to_owned())), PlaneOut::UpPath(path) => self.on_up(|u| u.path = Some(path.to_owned())), PlaneOut::UpOriginPath => self.on_up(|u| u.origin = true), PlaneOut::Header(name, val) => self.on_up(|u| u.headers.push((name.to_owned(), val.to_vec()))), PlaneOut::UpBody(b) => self.on_up(|u| u.body.extend_from_slice(b)), PlaneOut::UpBodyUnchanged => self.on_up(|u| u.body.extend_from_slice(raw_body)), PlaneOut::BodyUnchanged => {} PlaneOut::UpEnd => self.open_up = false, PlaneOut::Lookup { flags, limit, key } => self.lookups.push((flags, limit, key.to_vec())), PlaneOut::Entitle { check, grant } => self.entitles.push((check, grant.to_owned())), PlaneOut::Store { flags, ttl_s, key, value } => self.writes.push(HeldWrite::Store(flags, key.to_vec(), value.to_vec(), ttl_s)), PlaneOut::Delete { flags, key } => self.writes.push(HeldWrite::Delete(flags, key.to_vec())), PlaneOut::Commit { check, ops } => self.writes.push(HeldWrite::Commit(check, ops.rest().to_vec())), PlaneOut::Signal { flags, key } => self.signals.push((flags, key.to_vec())), PlaneOut::Audit { verdict, action, resource } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } unit.plane_audits.push((verdict, action.to_owned(), resource.to_owned())); } PlaneOut::LedgerUnread { reason } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } let res = if reason == busbar_plugin_sdk::records::ledger::LU_TRUNCATED { "unread:truncated" } else { "unread:unreadable" }; unit.plane_audits.push((p::AUDIT_DEGRADED, "plane-usage-unread".to_owned(), res.to_owned())); } _ => {} }; let walked = match call { PlaneCall::Piece(from) => crate::exchange::walk_piece(plane, from, piece_flags, ans, &mut sink), _ => crate::exchange::walk(plane, call, ans, &mut sink), }; if let Err(why) = walked { self.clear_effects(); return Err(why); } else if let Some(run_ref) = staged_run { let mut rc = Vec::new(); for (c, m) in staged_usage { if matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } else if m > 0 { rc.push((c, m)); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } else if self.ledger.as_ref().is_some_and(|l| l.money_unavailable()) { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.push((run_ref, rc)); } else { for (c, m) in staged_usage { if !audit_cap || matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } } Ok(()) }
+        fn absorb_with(&mut self, plane: &Plane, call: PlaneCall, piece_flags: u32, raw_body: &[u8], ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { let (mut audit_cap, mut staged_usage, mut staged_run) = (false, Vec::new(), None); let mut sink = |item: PlaneOut<'_>| match item { PlaneOut::RunUsage(ru) => staged_run = Some(ru.run.to_owned()), PlaneOut::Ledger { thing, total_micros } => crate::exchange::stage_usage(&mut staged_usage, thing, total_micros), _ if audit_cap => {} PlaneOut::Forward { .. } => { self.forward = true; self.open_up = false; } PlaneOut::Want(p::W_MEMBER, FactRef::Text(m)) | PlaneOut::Fact(p::W_MEMBER, FactRef::Text(m)) => self.member = Some(m.to_owned()), PlaneOut::WakeAt(at) => self.wake_at = Some(at), PlaneOut::Finish => self.finish = true, PlaneOut::FinishClosed => { self.finish = true; self.session_closed = true; } PlaneOut::Rendezvous { exchange, flags, description } if flags & p::RV_REMOTE != 0 => self.rv_remotes.push((exchange, description.to_owned())), PlaneOut::ExMsg { exchange, stream, flags, bytes } => self.ex_msgs.push((exchange, stream, flags, SecureVec::from(bytes))), PlaneOut::UpCarrier { carrier, outbound } => self.push_up(0, carrier, outbound), PlaneOut::UpNew { exchange, carrier, outbound } => self.push_up(exchange, carrier, outbound), PlaneOut::UpMethod(m) => self.on_up(|u| u.method = Some(m.to_owned())), PlaneOut::UpPath(path) => self.on_up(|u| u.path = Some(path.to_owned())), PlaneOut::UpOriginPath => self.on_up(|u| u.origin = true), PlaneOut::Header(name, val) => self.on_up(|u| u.headers.push((name.to_owned(), val.into()))), PlaneOut::UpBody(b) => self.on_up(|u| u.body.extend_from_slice(b)), PlaneOut::UpBodyUnchanged => self.on_up(|u| u.body.extend_from_slice(raw_body)), PlaneOut::BodyUnchanged => {} PlaneOut::UpEnd => self.open_up = false, PlaneOut::Lookup { flags, limit, key } => self.lookups.push((flags, limit, key.to_vec())), PlaneOut::Entitle { check, grant } => self.entitles.push((check, grant.to_owned())), PlaneOut::Store { flags, ttl_s, key, value } => self.writes.push(HeldWrite::Store(flags, key.to_vec(), value.to_vec(), ttl_s)), PlaneOut::Delete { flags, key } => self.writes.push(HeldWrite::Delete(flags, key.to_vec())), PlaneOut::Commit { check, ops } => self.writes.push(HeldWrite::Commit(check, ops.rest().to_vec())), PlaneOut::Signal { flags, key } => self.signals.push((flags, key.to_vec())), PlaneOut::Audit { verdict, action, resource } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } unit.plane_audits.push((verdict, action.to_owned(), resource.to_owned())); } PlaneOut::LedgerUnread { reason } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } let res = if reason == busbar_plugin_sdk::records::ledger::LU_TRUNCATED { "unread:truncated" } else { "unread:unreadable" }; unit.plane_audits.push((p::AUDIT_DEGRADED, "plane-usage-unread".to_owned(), res.to_owned())); } _ => {} }; let walked = match call { PlaneCall::Piece(from) => crate::exchange::walk_piece(plane, from, piece_flags, ans, &mut sink), _ => crate::exchange::walk(plane, call, ans, &mut sink), }; if let Err(why) = walked { self.clear_effects(); return Err(why); } else if let Some(run_ref) = staged_run { let mut rc = Vec::new(); for (c, m) in staged_usage { if matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } else if m > 0 { rc.push((c, m)); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } else if self.ledger.as_ref().is_some_and(|l| l.money_unavailable()) { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.push((run_ref, rc)); } else { for (c, m) in staged_usage { if !audit_cap || matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } } Ok(()) }
         fn admit_runs(&mut self, serving: &HeldServing, subject: Option<&str>, unit: &Unit) -> Result<(), String> { let Some(ref l) = self.ledger else { self.pending_runs.clear(); return Ok(()); }; while let Some((run_ref, rc)) = self.pending_runs.first().cloned() { if l.try_admit_and_meter_run(|| crate::exchange::apply_run_usage_classes(&serving.works, subject, &run_ref, rc, unit)).is_err() { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.remove(0); } Ok(()) }
     }
 }
@@ -1437,6 +1441,7 @@ async fn drive_held_call(mut call: HeldCall) {
     (turn.plane_unused, turn.plane_slots) =
         call.hold.as_mut().map_or((0, 0), |h| h.take_plane_slots());
     let mut budget_at = Instant::now();
+    let mut timer = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
     'call: loop {
         // Once a tick, never once a datagram.
         if budget_due(&mut budget_at, Instant::now())
@@ -1663,7 +1668,10 @@ async fn drive_held_call(mut call: HeldCall) {
             let rem = Duration::from_nanos(wake.saturating_sub(vt::mono()));
             deadline = deadline.min(now + rem);
         }
-        let sleep_dur = deadline.saturating_duration_since(now);
+        let due = tokio::time::Instant::from_std(deadline);
+        if timer.deadline() != due {
+            timer.as_mut().reset(due);
+        }
         let mut leg_events = Vec::new();
         tokio::select! {
             // Liveness first: the standing cut and the timer (bound-path silence, deadlines) are never starved by
@@ -1674,20 +1682,20 @@ async fn drive_held_call(mut call: HeldCall) {
                 call.unit.end = End::Failed;
                 break;
             }
-            () = tokio::time::sleep(sleep_dur) => {
+            () = &mut timer => {
                 let _ = call.caller_leg.on_timer(&mut leg_events).await;
                 if let Some(p_leg) = provider_leg.as_mut() {
                     let _ = p_leg.on_timer(&mut leg_events).await;
                 }
             }
             res = call.caller_leg.socket.recv_from(&mut udp_c) => {
-                if let Ok((n, from)) = res {
-                    let _ = call.caller_leg.on_udp(from, &udp_c[..n], &mut leg_events).await;
+                if let Ok(first) = res {
+                    let _ = call.caller_leg.on_arrived(first, &mut udp_c, &mut leg_events).await;
                 }
             }
             res = recv_opt_leg(&mut provider_leg, &mut udp_p) => {
-                if let (Ok((n, from)), Some(p_leg)) = (res, provider_leg.as_mut()) {
-                    let _ = p_leg.on_udp(from, &udp_p[..n], &mut leg_events).await;
+                if let (Ok(first), Some(p_leg)) = (res, provider_leg.as_mut()) {
+                    let _ = p_leg.on_arrived(first, &mut udp_p, &mut leg_events).await;
                 }
             }
         }
@@ -2008,9 +2016,9 @@ async fn drain_turn(
             *st.finish = true;
             break;
         }
-        let mut pieces: Vec<(u32, Vec<u8>)> = store_failed
+        let mut pieces: Vec<(u32, SecureVec)> = store_failed
             .into_iter()
-            .map(|k| (p::P_STORE_FAILED, k))
+            .map(|k| (p::P_STORE_FAILED, k.into()))
             .collect();
         crate::exchange::append_core_pieces(
             (&serving.records, serving.snapshot.term.as_str()),
@@ -2171,7 +2179,7 @@ async fn dial_http_up(
     const MAX_RESP_HEADER_BYTES: usize = 64 * 1024;
     const HELD_DIAL_READ_TIMEOUT: Duration = Duration::from_secs(30);
     let mut status_code: Option<u16> = None;
-    let mut resp_headers: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut resp_headers: Vec<(String, SecureVec)> = Vec::new();
     let mut resp_header_bytes: usize = 0;
     let mut resp_body = SecureVec::new();
     let mut ended = false;
@@ -2218,7 +2226,7 @@ async fn dial_http_up(
                                     break;
                                 }
                                 resp_header_bytes = next_bytes;
-                                resp_headers.push((n.to_owned(), v.to_vec()));
+                                resp_headers.push((n.to_owned(), v.into()));
                             }
                         }
                     }
@@ -2241,7 +2249,7 @@ async fn dial_http_up(
                             break;
                         }
                         resp_header_bytes = next_bytes;
-                        resp_headers.push((n.to_owned(), v.to_vec()));
+                        resp_headers.push((n.to_owned(), v.into()));
                     }
                     if end {
                         ended = true;

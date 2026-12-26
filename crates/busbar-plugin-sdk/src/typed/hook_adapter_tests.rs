@@ -35,3 +35,16 @@ fn a_verb_whose_payload_does_not_fit_is_not_stated() {
         opinion.abstain().expect("and room for another opinion");
     }
 }
+
+/// A rewrite is the caller's payload: `on_io`'s answer takes it in custody, so the reply wipes wherever it drops.
+#[test]
+fn a_rewrite_is_copied_in_custody() {
+    let body = [b'r'; 900];
+    let mut opinion = Verdicts {
+        w: Reply::with_capacity(4 << 10),
+    };
+    crate::secure::reset_copied_bytes();
+    opinion.rewrite(&body).expect("fits");
+    assert_eq!(crate::secure::copied_bytes(), body.len());
+    assert!(opinion.w.as_bytes().windows(body.len()).any(|w| w == body));
+}

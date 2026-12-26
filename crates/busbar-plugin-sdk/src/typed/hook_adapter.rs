@@ -492,7 +492,7 @@ impl<W: Sink> Verdicts<W> {
     pub fn rewrite(&mut self, body: &[u8]) -> Result<(), Full> {
         self.whole(|v| {
             v.verdict(wire::VERB_REWRITE, 0)?;
-            v.w.w().put(htag::REWRITE, body)
+            v.w.w().put_parts_secret(htag::REWRITE, &[body])
         })
     }
 

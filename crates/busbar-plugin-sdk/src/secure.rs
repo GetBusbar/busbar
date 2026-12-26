@@ -84,6 +84,19 @@ impl SecureVec {
         Ok(Self { v, head: 0, end: 0 })
     }
 
+    /// An empty buffer with `cap` zeroed bytes of room, as [`SecureVec::with_capacity`], over the memory of
+    /// `block`: one a buffer gave up through [`SecureVec::into_vec`] once it held nothing.
+    #[cfg(feature = "memio")]
+    pub(crate) fn over(mut block: Vec<u8>, cap: usize) -> Self {
+        block.clear();
+        block.resize(cap, 0);
+        Self {
+            v: block,
+            head: 0,
+            end: 0,
+        }
+    }
+
     /// Append one byte.
     ///
     /// # Errors

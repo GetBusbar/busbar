@@ -513,3 +513,41 @@ fn malformed_verdict_after_rewrite_wipes_decoded_rewrite_payload() {
         "decode_verdict error after REWRITE must wipe the discarded rewrite buffer"
     );
 }
+
+/// What `write` moves by the protected copy into a reply, beside the reply it filled.
+fn protected(write: impl FnOnce(&mut Reply)) -> (usize, Reply) {
+    let mut w = Reply::with_capacity(8 << 10);
+    crate::secure::reset_copied_bytes();
+    write(&mut w);
+    (crate::secure::copied_bytes(), w)
+}
+
+/// The content a hook is shown is a caller's payload: it is copied in custody, so the reply that carried it wipes.
+#[test]
+fn the_content_and_body_of_a_view_are_copied_in_custody() {
+    let content = [b'c'; 1500];
+    for (conversation, body) in [(Some(&content[..]), None), (None, Some(&content[..]))] {
+        let v = View {
+            signals: &[],
+            fields: &[],
+            candidates: &[],
+            budgets: &[],
+            conversation,
+            content_type: None,
+            body,
+            identity: None,
+        };
+        let (copied, w) = protected(|w| encode_view(w, &v).unwrap());
+        assert_eq!(copied, content.len());
+        assert!(recs(w.as_bytes()).iter().any(|r| r.1 == content));
+    }
+}
+
+/// The overlap already released is the same payload.
+#[test]
+fn the_prior_tail_is_copied_in_custody() {
+    let tail = [b't'; 700];
+    let (copied, w) = protected(|w| encode_prior_tail(w, &tail).unwrap());
+    assert_eq!(copied, tail.len());
+    assert_eq!(recs(w.as_bytes())[0].1, tail);
+}

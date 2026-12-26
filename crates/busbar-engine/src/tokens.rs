@@ -393,11 +393,14 @@ impl Signer {
             current.delegate_kid
         );
         let signature = self.delegate_key.sign(payload.as_bytes());
-        let mut token = String::from(DELEGATE_PREFIX);
+        let len = DELEGATE_PREFIX.len() + (payload.len() + signature.len()) * 4 / 3 + 8;
+        let mut token = String::with_capacity(len);
+        token.push_str(DELEGATE_PREFIX);
         push_base64url(&mut token, payload.as_bytes());
         token.push('.');
         push_base64url(&mut token, &signature);
         if token.len() > DELEGATE_MAX {
+            drop(crate::snapshot::Secret(token));
             return Err(TOO_LARGE);
         }
         Ok((id, token))

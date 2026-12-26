@@ -10,6 +10,7 @@
 //! Wakers, tasks and timers never cross the boundary. No `unsafe`: the task wakers are `std::task::Wake`, the
 //! read side fills hyper's cursor with `put_slice`.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use crate::memio::labels::{Ended, Label, Queue, Shape};
 use crate::memio::records::{PART_MAX, RecordPut, WIRE_CONTROL, WireEnd, WirePart, WireSealed};
+use crate::secure::SecureVec;
 
 type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
@@ -29,25 +31,75 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The largest block a thread keeps for its next pipe, and how many it keeps: 64 KiB at most.
+const SPARE_BLOCK: usize = 16 * 1024;
+const SPARES: usize = 4;
+
+thread_local! {
+    /// The blocks emptied pipes gave back, wiped: the next message on this thread takes one of them.
+    static SPARE: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The smallest spare block with room for `len` bytes.
+fn spare(len: usize) -> Option<Vec<u8>> {
+    let find = |spares: &RefCell<Vec<Vec<u8>>>| {
+        let mut spares = spares.try_borrow_mut().ok()?;
+        let fits = spares
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.capacity() >= len);
+        let at = fits.min_by_key(|(_, b)| b.capacity()).map(|(at, _)| at)?;
+        Some(spares.swap_remove(at))
+    };
+    SPARE.try_with(find).ok().flatten()
+}
+
 /// A pipe that holds no block takes one of exactly the `len` bytes it is about to be given: a conn carries
 /// one small message at a time, and the block goes once the bytes are read or written out, so nothing is
-/// zeroed or held past them. A pipe that already holds a block grows as a `SecureVec` does. Were the
-/// exact block refused, the append makes its own (and fails as it always has).
-fn fit(pipe: &mut crate::secure::SecureVec, len: usize) {
-    if pipe.capacity() == 0
-        && let Ok(block) = crate::secure::SecureVec::with_capacity(len)
-    {
+/// zeroed or held past them. The memory is a spare block's where the thread has one with the room. A pipe
+/// that already holds a block grows as a `SecureVec` does. Were the exact block refused, the append makes
+/// its own (and fails as it always has).
+fn fit(pipe: &mut SecureVec, len: usize) {
+    if pipe.capacity() != 0 || len == 0 {
+        return;
+    }
+    if let Some(block) = spare(len) {
+        *pipe = SecureVec::over(block, len);
+    } else if let Ok(block) = SecureVec::with_capacity(len) {
         *pipe = block;
     }
+}
+
+/// An emptied pipe gives its block back, wiped as it was read or written out: to the thread's spares, where
+/// it may take the place of a smaller one, else to the allocator. The conn holds none either way.
+fn release(pipe: &mut SecureVec) {
+    if !pipe.is_empty() || pipe.capacity() == 0 {
+        return;
+    }
+    let block = std::mem::take(pipe).into_vec();
+    let _ = SPARE.try_with(|spares| {
+        if let Ok(mut spares) = spares.try_borrow_mut() {
+            if block.capacity() > SPARE_BLOCK {
+                return;
+            }
+            if spares.len() < SPARES {
+                spares.push(block);
+            } else if let Some(least) = spares.iter_mut().min_by_key(|b| b.capacity())
+                && least.capacity() < block.capacity()
+            {
+                *least = block;
+            }
+        }
+    });
 }
 
 #[derive(Default)]
 struct Pipes {
     /// The far end's bytes not yet read: wiped as they are read and when the conn is released.
-    read: crate::secure::SecureVec,
+    read: SecureVec,
     eof: bool,
     reader: Option<Waker>,
-    write: crate::secure::SecureVec,
+    write: SecureVec,
     writer: Option<Waker>,
     /// The labels of the bytes in `write` and of the bytes the serializer encoded and has not written yet.
     labels: Queue,
@@ -350,7 +402,7 @@ impl MemIo {
         }
         // Everything written has left: the pipe's block goes (all zero, wiped as it was taken), so a
         // conn whose answer is out holds none.
-        p.write.shrink_when_empty(0);
+        release(&mut p.write);
         if p.write.len() < before
             && let Some(waker) = p.writer.take()
         {
@@ -502,7 +554,7 @@ impl hyper::rt::Read for MemStream {
             p.read.consume(n);
             // Read to the end: the pipe's block goes (all zero, wiped as it was read), so a conn
             // between requests holds none.
-            p.read.shrink_when_empty(0);
+            release(&mut p.read);
             return Poll::Ready(Ok(()));
         }
         if p.eof {
@@ -749,6 +801,10 @@ pub async fn within<T>(
     })
     .await
 }
+
+#[cfg(test)]
+#[path = "exec_pool_tests.rs"]
+mod pool_tests;
 
 #[cfg(test)]
 mod tests {

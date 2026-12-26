@@ -356,6 +356,9 @@
 # Hot path steps T2 to T6 (!4542): new paths beside the ones that stay for every other shape. Rows re-taken as CI counted them (pipeline 140958,
 # macos-native 700356): busbar-engine 33350 -> 33352, busbar-host 9900 -> 9903, busbar-plugin-sdk 45156 -> 45325; total 159734 -> 159908 (+174).
 # RC3 60394 / 60500, zero budget row raises. Recorded in CORE-SIZE-PLAN Admissions; ACK pending.
+# HTTP transport and host carrier (!4545, side branch for a possible 18): pooled wiped pipe blocks, custody copies and the carrier fixes. Rows re-taken as CI
+# counted them (pipeline 141303, macos-native 703386): busbar-engine 33352 -> 33357, busbar-host 9903 -> 9908, busbar-plugin-sdk 45325 -> 45394;
+# total 159908 -> 159987 (+79). RC3 60404 / 60500, zero budget row raises. Recorded in CORE-SIZE-PLAN Admissions; ACK pending.
 busbar	1811
 busbar-admin	9455
 busbar-artifact-verifier	4727
@@ -363,12 +366,12 @@ busbar-config	5731
 busbar-contract	16516
 busbar-crypto	3482
 busbar-crypto-backend	1796
-busbar-engine	33352
+busbar-engine	33357
 busbar-ffi	5328
-busbar-host	9903
+busbar-host	9908
 busbar-kernel-breaker	776
-busbar-plugin-sdk	45325
+busbar-plugin-sdk	45394
 busbar-ports	2556
 busbar-seal	41
 plugin-loader	19109
-total	159908
+total	159987

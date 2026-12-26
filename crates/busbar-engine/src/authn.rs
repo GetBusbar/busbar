@@ -17,7 +17,7 @@ use busbar_config::Member;
 use busbar_host::errors::Refusal;
 use busbar_host::kinds::{Auth, AuthIn, Facts, Verdict};
 use busbar_host::Image;
-use busbar_plugin_sdk::codec::hex_lower;
+use busbar_plugin_sdk::codec::{hex_lower, push_hex_lower};
 use busbar_plugin_sdk::ffi::KindCode;
 use busbar_plugin_sdk::records::{tag as g, Records};
 use busbar_plugin_sdk::secure::SecureVec;
@@ -1030,7 +1030,8 @@ pub struct Keys {
     replays: ReplayTable,
     issued: Mutex<Vec<Issued>>,
     issued_by_id: arc_swap::ArcSwap<HashMap<String, Vec<Issued>>>,
-    tickets: Mutex<HashMap<String, Ticket>>,
+    /// Keyed by the ticket's digest: a map key is moved and dropped unwiped.
+    tickets: Mutex<HashMap<[u8; 32], Ticket>>,
     ticket_seq: AtomicU64,
     changed: tokio::sync::watch::Sender<u64>,
     store: Mutex<Option<Arc<crate::store::CoreStore>>>,
@@ -1442,7 +1443,9 @@ impl Keys {
         if spec.resource.is_empty() {
             return None;
         }
-        let token = format!("bbt1.{}", hex_lower(&busbar_crypto::random::<16>().ok()?));
+        let mut token = String::with_capacity(37);
+        token.push_str("bbt1.");
+        push_hex_lower(&mut token, &busbar_crypto::random::<16>().ok()?);
         let now = now_s();
         let ttl = if spec.ttl_s == 0 {
             60
@@ -1463,7 +1466,7 @@ impl Keys {
             owner_of(spec.key.as_deref(), spec.provider.as_deref(), &spec.subject)
         {
             let mut count = 0usize;
-            let mut oldest: Option<(u64, String)> = None;
+            let mut oldest: Option<(u64, [u8; 32])> = None;
             for (k, t) in guard.iter() {
                 if t.expires_at_s > now
                     && !t.consumed
@@ -1472,7 +1475,7 @@ impl Keys {
                 {
                     count += 1;
                     if oldest.as_ref().is_none_or(|(seq, _)| t.issued_seq < *seq) {
-                        oldest = Some((t.issued_seq, k.clone()));
+                        oldest = Some((t.issued_seq, *k));
                     }
                 }
             }
@@ -1490,7 +1493,7 @@ impl Keys {
         }
         let issued_seq = self.ticket_seq.fetch_add(1, Ordering::Relaxed);
         guard.insert(
-            token.clone(),
+            busbar_crypto::sha256(token.as_bytes()),
             Ticket {
                 token: crate::snapshot::Secret(token.clone()),
                 subject: spec.subject,
@@ -1517,7 +1520,7 @@ impl Keys {
         token: &str,
         accept: impl FnOnce(&Ticket) -> bool,
     ) -> Option<Ticket> {
-        let token = bare_ticket(token)?;
+        let token = &busbar_crypto::sha256(bare_ticket(token)?.as_bytes());
         let now = now_s();
         let mut guard = locked(&self.tickets);
         let found = guard.get(token)?;

@@ -11,8 +11,8 @@
 
 use base64::Engine as _;
 use base64::alphabet;
-use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
+use base64::engine::{Config as _, DecodePaddingMode};
 
 use crate::secure::SecureVec;
 
@@ -36,9 +36,21 @@ fn decode_with(engine: &GeneralPurpose, input: &[u8]) -> Option<SecureVec> {
     Some(out)
 }
 
+/// Append `input` as `engine` writes it, straight into `out`: a token part leaves no copy in a scratch block.
+fn push_encoded(engine: &GeneralPurpose, out: &mut String, input: &[u8]) {
+    let mut text = core::mem::take(out).into_bytes();
+    let at = text.len();
+    let len = base64::encoded_len(input.len(), engine.config().encode_padding());
+    text.resize(at + len.expect("base64 text fits in memory"), 0);
+    engine
+        .encode_slice(input, &mut text[at..])
+        .expect("the room is the encoded length");
+    *out = String::from_utf8(text).expect("base64 is ASCII");
+}
+
 /// Append `input` as standard, padded base64 (RFC 4648 section 4).
 pub fn push_base64(out: &mut String, input: &[u8]) {
-    STANDARD.encode_string(input, out);
+    push_encoded(&STANDARD, out, input);
 }
 
 /// `input` as standard, padded base64 (RFC 4648 section 4).
@@ -56,7 +68,7 @@ pub fn base64_decode(input: &[u8]) -> Option<SecureVec> {
 
 /// Append `input` as URL-safe base64 without padding (RFC 4648 section 5).
 pub fn push_base64url(out: &mut String, input: &[u8]) {
-    URL_SAFE.encode_string(input, out);
+    push_encoded(&URL_SAFE, out, input);
 }
 
 /// `input` as URL-safe base64 without padding (RFC 4648 section 5).

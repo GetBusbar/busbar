@@ -167,10 +167,10 @@ pub fn encode_view<'a, F: Copy + Into<ViewFact<'a>>>(
             abi::S_CONTENT_TYPE,
             v.content_type.unwrap_or(CONVERSATION_TYPE),
         )?;
-        w.put(tag::CONTENT, c)?;
+        w.put_parts_secret(tag::CONTENT, &[c])?;
     }
     if let Some(b) = v.body {
-        w.put(tag::BODY, b)?;
+        w.put_parts_secret(tag::BODY, &[b])?;
     }
     if let Some(ids) = v.identity {
         // Core-built ID_SUBJECT, ID_GROUP*, ID_CLAIM* records, copied record for record. A malformed
@@ -188,7 +188,7 @@ pub fn encode_prior_tail(w: &mut impl Writer, tail: &[u8]) -> Result<(), Full> {
     if tail.is_empty() {
         return Ok(());
     }
-    w.put(tag::PRIOR_TAIL, tail)
+    w.put_parts_secret(tag::PRIOR_TAIL, &[tail])
 }
 
 /// Bind-time rejection reason for a send or output hook definition.

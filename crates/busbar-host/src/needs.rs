@@ -347,7 +347,11 @@ type NeedRes = Result<(), NeedErr>;
 
 /// Hook child-dispatch handler for `op::CHILD` NEEDs.
 pub trait ChildDispatch: Send + Sync {
-    fn dispatch<'a>(&'a self, cx: &'a Caller<'_>, payload: &'a [u8]) -> Answer<'a, (u16, Vec<u8>)>;
+    fn dispatch<'a>(
+        &'a self,
+        cx: &'a Caller<'_>,
+        payload: &'a [u8],
+    ) -> Answer<'a, (u16, SecureVec)>;
 }
 
 /// Delegates all NEEDs to [`Bound`] while answering `op::CHILD` through a per-call [`ChildDispatch`].

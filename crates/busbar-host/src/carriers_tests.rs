@@ -1963,7 +1963,8 @@ fn stamped_head_and_vectored_write_protect_credentials() {
                 let hdr = b"GET / HTTP/1.1\r\nAuthorization: Bearer topsecret\r\n\r\n";
                 let body = vec![b'x'; total - hdr.len()];
                 let iov = [std::io::IoSlice::new(hdr), std::io::IoSlice::new(&body)];
-                let n = try_write_vectored_plain(&cli, &iov, all_payload).expect("writev");
+                let public = if all_payload { u8::MAX } else { 0 };
+                let n = try_write_vectored_plain(&cli, &iov, public).expect("writev");
                 assert_eq!(n, total);
                 let mut got = vec![0u8; total];
                 tokio::io::AsyncReadExt::read_exact(&mut srv, &mut got)
@@ -2404,12 +2405,17 @@ fn small_bodies_of_one_connection_do_not_make_the_next_one_too_large() {
 
 /// A scripted client session over a loopback socket, and its peer's end.
 async fn scripted_upstream() -> (Upstream, TcpStream) {
+    scripted_upstream_as(None).await
+}
+
+/// [`scripted_upstream`] on the explicit wire protocol `proto` (`h2c`: a multiplexed session).
+async fn scripted_upstream_as(proto: Option<&str>) -> (Upstream, TcpStream) {
     let transport = crate::script_tests::opened("scripted-upstream");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("address");
     let socket = TcpStream::connect(addr).await.expect("connect");
     let (peer, _) = listener.accept().await.expect("accept");
-    let up = Upstream::over(&transport, "localhost", socket, None, None)
+    let up = Upstream::over(&transport, "localhost", socket, None, proto)
         .await
         .expect("a session");
     (up, peer)
@@ -2800,4 +2806,201 @@ fn up_event_head_body_trailers_wipe_on_drop_and_pending_error() {
         5,
         "dropping undelivered UpCold.pending_events must wipe Head, Body, Trailers, and Whole payloads"
     );
+}
+
+/// Reads `peer` until `mark` was seen, or two seconds passed without it.
+async fn peer_sees(peer: &mut TcpStream, mark: &str) -> bool {
+    let mut seen = Vec::new();
+    let due = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !String::from_utf8_lossy(&seen).contains(mark) {
+        let mut chunk = [0u8; 256];
+        match tokio::time::timeout_at(due, peer.read(&mut chunk)).await {
+            Ok(Ok(n)) if n > 0 => seen.extend_from_slice(&chunk[..n]),
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[test]
+fn body_the_timer_hands_over_gives_its_credit_back() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, mut peer) = scripted_upstream_as(Some("h2c")).await;
+        up.send(b"", b"").await.expect("the request is sent");
+        peer.write_all(b"H1\nB1 four\nQB1 seven b\nQB1 five!\nT0\n")
+            .await
+            .expect("write");
+        let mut got = Vec::new();
+        while got.len() < 16 {
+            let more = up
+                .read(&mut |event| {
+                    if let Event::Body { bytes, .. } = event {
+                        got.extend_from_slice(bytes);
+                    }
+                })
+                .await
+                .expect("a read");
+            assert!(more, "the answer has not ended");
+        }
+        assert_eq!(got, b"fourseven bfive!");
+        assert!(peer_sees(&mut peer, "credit 1 5").await, "the last piece");
+    });
+}
+
+#[test]
+fn what_the_transport_still_holds_when_the_upstream_closes_is_handed_over() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, mut peer) = scripted_upstream_as(Some("h2c")).await;
+        up.send(b"", b"").await.expect("the request is sent");
+        peer.write_all(b"H1\nQB1 one\nQB1 two\nQE1\n")
+            .await
+            .expect("write");
+        peer.shutdown().await.expect("the peer closes its side");
+        let (mut got, mut ended) = (Vec::new(), false);
+        let mut on = |event: Event<'_>| match event {
+            Event::Body { bytes, .. } => got.extend_from_slice(bytes),
+            Event::End(1) => ended = true,
+            _ => {}
+        };
+        while up.read(&mut on).await.expect("a read") {}
+        assert_eq!(got, b"onetwo", "body held back past the close is not lost");
+        assert!(ended, "nor is the end that makes the answer whole");
+        assert!(!up.reusable(), "the connection is over");
+    });
+}
+
+#[test]
+fn credit_of_interleaved_streams_is_summed_per_stream_in_the_order_they_came() {
+    let mut inbox = Inbox::default();
+    for (stream, bytes) in [
+        (1, &b"four"[..]),
+        (3, b"six by"),
+        (1, b"five!"),
+        (5, b""),
+        (3, b"1"),
+    ] {
+        inbox.take(Event::Body {
+            stream,
+            flags: 0,
+            bytes,
+        });
+    }
+    assert_eq!(inbox.credits, [(1, 9), (3, 7)]);
+}
+
+#[test]
+fn a_transport_that_never_stops_asking_for_its_timer_cannot_hold_a_closed_upstream() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, mut peer) = scripted_upstream_as(Some("h2c")).await;
+        up.send(b"", b"").await.expect("the request is sent");
+        let frames = "QP0\n".repeat(20_000);
+        peer.write_all(frames.as_bytes()).await.expect("write");
+        peer.shutdown().await.expect("the peer closes its side");
+        let mut reads = 0;
+        while up.read(&mut |_| {}).await.unwrap_or(false) {
+            reads += 1;
+            assert!(reads < 20_000, "the close ends the connection");
+        }
+        assert!(up.closed);
+    });
+}
+
+#[test]
+fn each_full_http2_stream_goes_on_with_its_own_window() {
+    let limits = ConnLimits::default();
+    let (third, early, first) = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        peer.send("H1\nB1 full\nE1\nH3\nB3 full\nE3\n").await;
+        assert!(peer.sees("head 1 200").await && peer.sees("head 3 200").await);
+        peer.send("W3\n").await;
+        let third = peer.sees("body 3 after").await && peer.sees("end 3").await;
+        let early = peer.sees_in("body 1 after", 100).await;
+        peer.send("W1\n").await;
+        (third, early, peer.sees("end 1").await)
+    });
+    assert!(third, "the stream with a window goes on");
+    assert!(!early, "the other still waits for its own");
+    assert!(first, "and goes on once it has it");
+}
+
+#[test]
+fn a_reset_http2_stream_leaves_the_others_waiting_for_their_own_window() {
+    let limits = ConnLimits::default();
+    let whole = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        peer.send("H1\nB1 full\nE1\nH3\nB3 full\nE3\n").await;
+        assert!(peer.sees("head 1 200").await && peer.sees("head 3 200").await);
+        peer.send("R1\n").await;
+        assert!(!peer.sees_in("body 3 after", 100).await);
+        peer.send("W3\n").await;
+        peer.sees("end 3").await
+    });
+    assert!(whole, "a reset wakes nobody else and loses nobody");
+}
+
+/// Each slice is copied as it is classed: a payload beside a head costs no byte-wise copy, the head always does, and a
+/// slice past the mask is never taken for public.
+#[test]
+fn a_joined_write_copies_byte_wise_only_the_slices_not_classed_payload() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cli = TcpStream::connect(addr).await.expect("connect");
+        let (mut srv, _) = listener.accept().await.expect("accept");
+        let (head, body) = ([b'h'; 96], [b'b'; 800]);
+        for (public, secret) in [(0b10, head.len()), (0b01, body.len()), (0b11, 0), (0, 896)] {
+            busbar_plugin_sdk::secure::reset_copied_bytes();
+            let iov = [std::io::IoSlice::new(&head), std::io::IoSlice::new(&body)];
+            let n = try_write_vectored_plain(&cli, &iov, public).expect("writev");
+            assert_eq!(
+                (n, busbar_plugin_sdk::secure::copied_bytes()),
+                (896, secret)
+            );
+            let mut got = vec![0u8; n];
+            tokio::io::AsyncReadExt::read_exact(&mut srv, &mut got)
+                .await
+                .expect("read");
+            assert!(got.starts_with(&head) && got.ends_with(&body));
+        }
+        let ninth: Vec<_> = (0..9).map(|_| std::io::IoSlice::new(&head)).collect();
+        busbar_plugin_sdk::secure::reset_copied_bytes();
+        let n = try_write_vectored_plain(&cli, &ninth, u8::MAX).expect("writev");
+        assert_eq!(
+            (n, busbar_plugin_sdk::secure::copied_bytes()),
+            (864, head.len())
+        );
+    });
+}
+
+/// A peer that sends before it reads: what it sends is taken while the answers it leaves unread wait, up to a bound.
+#[test]
+fn an_http2_connection_reads_on_while_its_peer_takes_nothing() {
+    let pings = format!("P0 {}\n", "x".repeat(60)).repeat(4 * 1024);
+    let limits = ConnLimits::default();
+    let (taken, whole) = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        let sent = async {
+            peer.wire.write_all(pings.as_bytes()).await.is_ok()
+                && peer.wire.write_all(b"H1\nE1\n").await.is_ok()
+        };
+        let taken = within(Duration::from_secs(3), sent).await == Some(true);
+        let (mut last, mut chunk) = (Vec::new(), vec![0u8; 16 * 1024]);
+        while taken && !last.ends_with(b"end 1\n") {
+            match within(Duration::from_secs(5), peer.wire.read(&mut chunk)).await {
+                Some(Ok(n)) if n > 0 => last.extend_from_slice(&chunk[..n]),
+                _ => break,
+            }
+        }
+        (taken, last.ends_with(b"end 1\n"))
+    });
+    assert!(taken, "the unread answers stopped the connection's reads");
+    assert!(whole, "and nothing was lost of them");
+
+    let flood = "P0\n".repeat(1024 * 1024);
+    let bounded = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        let sent = peer.wire.write_all(flood.as_bytes());
+        within(Duration::from_millis(500), sent).await.is_none()
+    });
+    assert!(bounded, "what a peer leaves unread is held up to a bound");
 }
