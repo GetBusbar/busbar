@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::net::{SocketAddr, ToSocketAddrs as _};
-use std::pin::Pin;
+use std::pin::{pin, Pin};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
@@ -1935,6 +1935,8 @@ async fn refuse_late(
 
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 const H2_MAX_CONCURRENT: usize = 256;
+/// Unsent output past which a connection whose write is blocked reads no more until the peer took it.
+const H2_OUT_HIGH: usize = 256 * 1024;
 
 struct H2Shared {
     session: Session,
@@ -1965,6 +1967,10 @@ impl H2Shared {
         fn await_batch(&mut self, stream: u64, batch: u64) { if let Some(wait) = self.waits.get_mut(&stream) { wait.0 = batch; } }
         /// Wakes the answers `due` picks by their stream and awaited batch, and no other.
         fn wake(&self, due: impl Fn(u64, u64) -> bool) { for (stream, (batch, waiter)) in &self.waits { if due(*stream, *batch) { waiter.notify_one(); } } }
+        /// Whether another read may be taken in: what waits for a task and what waits for the peer are both bounded.
+        fn takes_more(&self, inbox: &Inbox) -> bool { !self.rd_closed && inbox.done.len() < H2_MAX_CONCURRENT && self.out.len() < H2_OUT_HIGH }
+        /// The peer closed its side: the transport learns it, and what it still had goes to `inbox`.
+        fn peer_closed(&mut self, inbox: &mut Inbox) { self.rd_closed = true; self.close |= self.feed(inbox, |session, out, on| session.ingest(&[], out, on)).is_err(); }
         /// The session's WAKE_AT has passed.
         fn wake_due(&self) -> bool { let now = busbar_plugin_sdk::host_side::refresh_mono_ns(); self.wake.is_some_and(|at| at <= now) }
     }
@@ -2226,6 +2232,10 @@ async fn serve_conn_h2<E: Exchange>(
         }
     };
     let ingest = |inbox: &mut Inbox, input: &mut InputBuf, buf: &[u8]| -> Result<(), String> {
+        if buf.is_empty() {
+            shared.borrow_mut().peer_closed(inbox);
+            return Ok(());
+        }
         feed_chunks(input, buf, |slice| {
             let mut st = shared.borrow_mut();
             st.feed(inbox, |session, out, on| session.ingest(slice, out, on))
@@ -2246,12 +2256,9 @@ async fn serve_conn_h2<E: Exchange>(
     }
     spawn_ready(&mut inbox);
     loop {
-        {
-            let mut st = shared.borrow_mut();
-            // A body that came too late ends its own stream, never the others'.
-            for late in inbox.expired.drain(..) {
-                st.control(late, t::E_RESET, 0);
-            }
+        // A body that came too late ends its own stream, never the others'.
+        for late in inbox.expired.drain(..) {
+            shared.borrow_mut().control(late, t::E_RESET, 0);
         }
         if !draining && stopped.is_stopped() {
             // GOAWAY: streams already sent are still answered, so reading goes on until they are.
@@ -2265,22 +2272,35 @@ async fn serve_conn_h2<E: Exchange>(
                 std::mem::swap(&mut st.out, &mut write_buf);
                 st.taken_gen
             };
-            let began = Instant::now();
-            if write_batch(&mut wr, &mut write_buf, limits.write_timeout)
-                .await
-                .is_err()
-            {
+            let (began, mut fed) = (Instant::now(), Ok(()));
+            let (sent, unread) = {
+                let mut write = pin!(write_batch(&mut wr, &mut write_buf, limits.write_timeout));
+                loop {
+                    // The peer may take no more until it is read: reading goes on beside a blocked write, up to a bound.
+                    let reads = fed.is_ok() && shared.borrow().takes_more(&inbox);
+                    let unread = (!reads).then(Instant::now);
+                    let n = tokio::select! {
+                        biased;
+                        sent = &mut write => break (sent, unread),
+                        read = rd.read(&mut chunk), if reads => read.unwrap_or_default(),
+                    };
+                    rd_eof = n == 0;
+                    fed = ingest(&mut inbox, &mut input, chunk.get(..n).unwrap_or_default())
+                        .inspect_err(|e| warn("ingest", e));
+                    spawn_ready(&mut inbox);
+                }
+            };
+            if sent.is_err() || fed.is_err() {
                 break;
             }
-            // Nothing was read meanwhile: an upload is not late for it, nor is a stream the peer had no chance to take.
-            let spent = began.elapsed();
-            inbox.pause(spent);
+            // A body is not late for the time nothing was read, nor is a stream the peer had no chance to take.
+            inbox.pause(unread.map_or(Duration::ZERO, |since: Instant| since.elapsed()));
             if write_buf.capacity() > 16 * 1024 {
                 write_buf = WipedVec(Vec::with_capacity(2048));
             }
             let mut st = shared.borrow_mut();
             st.flushed_gen = batch;
-            st.progress += spent;
+            st.progress += began.elapsed();
             st.wake(|stream, awaited| awaited <= batch && !st.full.contains(&stream));
             continue;
         }
@@ -2348,15 +2368,8 @@ async fn serve_conn_h2<E: Exchange>(
                     ReadStep::Read(r) => r,
                 };
                 let Ok(n) = read else { break };
-                if n == 0 {
-                    rd_eof = true;
-                    let mut st = shared.borrow_mut();
-                    st.rd_closed = true;
-                    let ended = st.feed(&mut inbox, |session, out, on| session.ingest(&[], out, on));
-                    if ended.is_err() {
-                        st.close = true;
-                    }
-                } else if let Err(e) = ingest(&mut inbox, &mut input, chunk.get(..n).unwrap_or_default()) {
+                rd_eof = n == 0;
+                if let Err(e) = ingest(&mut inbox, &mut input, chunk.get(..n).unwrap_or_default()) {
                     warn("ingest", &e);
                     break;
                 }
