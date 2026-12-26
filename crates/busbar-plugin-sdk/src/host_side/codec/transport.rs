@@ -702,6 +702,64 @@ fn states_whole(body: &[u8]) -> bool {
     })
 }
 
+/// Checked borrowed view of a sole `TRANSPORT_EMIT` slab with `flags == 0`, `n_ext == 0`, and only
+/// wire/opened parts (`WIRE_CONTROL`, `WIRE_PAYLOAD`, `WIRE_END`, `STREAM_OPENED`).
+#[derive(Clone, Copy, Debug)]
+pub struct EmitSlab<'o> {
+    pub slab: ValidatedSlab<'o>,
+}
+
+/// Decodes a deferred OK `emit` answer that is one [`EmitSlab`], validating every part against
+/// `wire` and the envelope without building a [`TransportBatch`]. `None`: another shape (with
+/// `wire` untouched); [`decode_unwalked_batch_into`] decodes it.
+pub fn decode_unwalked_emit<'o>(
+    unwalked: &Unwalked<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+) -> Result<Option<EmitSlab<'o>>, DecodeUnwalkedErr> {
+    use crate::slab::{AnswerSlab, op, part_cls};
+    use zerocopy::FromBytes as _;
+    const EMIT_PARTS: u16 = (1 << part_cls::WIRE_CONTROL)
+        | (1 << part_cls::WIRE_PAYLOAD)
+        | (1 << part_cls::WIRE_END)
+        | (1 << part_cls::STREAM_OPENED);
+
+    let mut recs = unwalked.records();
+    let Some(Ok(rec)) = recs.next() else {
+        return Ok(None);
+    };
+    let fast = rec.tag == generic::ANSWER_SLAB
+        && AnswerSlab::read_from_prefix(rec.body).is_ok_and(|(h, _)| {
+            h.op == op::TRANSPORT_EMIT && h.flags == 0 && h.n_ext == 0 && h.n_parts > 0
+        });
+    if !fast {
+        return Ok(None);
+    }
+    let slab = judged(unwalked, sole_slab(recs, rec.body, call, wire))?;
+    if slab.part_mask() & !EMIT_PARTS != 0 {
+        return Ok(None);
+    }
+    for part in slab.parts() {
+        match part.cls {
+            part_cls::WIRE_CONTROL | part_cls::WIRE_PAYLOAD => {
+                wire.check_part(
+                    part.stream,
+                    part.cls == part_cls::WIRE_PAYLOAD,
+                    slab.bytes_span(part.bytes),
+                )
+                .map_err(|e| DecodeUnwalkedErr::Transport(Bad::Wire(e)))?;
+            }
+            part_cls::WIRE_END => {
+                wire.check_end(part.stream, part.bytes.off, part.bytes.len)
+                    .map_err(|e| DecodeUnwalkedErr::Transport(Bad::Wire(e)))?;
+            }
+            part_cls::STREAM_OPENED => wire.note_opened(part.stream),
+            _ => return Err(DecodeUnwalkedErr::Transport(GRAMMAR)),
+        }
+    }
+    Ok(Some(EmitSlab { slab }))
+}
+
 /// Fuses all three transport FFI answer walks into ONE pass over a deferred OK answer (`Unwalked`),
 /// returning a borrowed [`TransportBatch`].
 pub fn decode_unwalked_batch<'o>(

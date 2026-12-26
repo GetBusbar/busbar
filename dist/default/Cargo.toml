@@ -471,7 +471,7 @@ unsafe_code = "forbid"
 # 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
 # `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
 # 37540d2b (llm perf-3b): hot-path optimizations on top of 087298de (zero dep delta).
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "1f83d23f93375198b03c6410d9ad395445e6034f" }
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "9135a78a9a58d20639feb8df550c64dcc5d84a8e" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "5c8ccef2926404bd1c622baf7d094d5f6886e7ed" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "5c8ccef2926404bd1c622baf7d094d5f6886e7ed" }
@@ -497,7 +497,7 @@ busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", 
 # 029438ab2d (rc1 hotfix on 85c2ce29, busbar-transport-http!128): an HTTP/2 dial refuses a sealed query value
 # (R_UNSUPPORTED) before hyper sees it; hyper's HTTP/2 client loses the target's sealed places (W-FORK-LABELS).
 # 76e7cb5614 (dev): carries 4cdbcc7 (dial scratch removal + END waker reuse) and bd39242 (O(N) HTTP/1.1 header grouping).
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "48ecd2d507605655568ef38afedca7bbbf913dee" }
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "129ea61f3e1951c5b29631d8ce77e1719ac962ec" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
@@ -535,14 +535,14 @@ busbar-hook-guardrails-plugin = { git = "https://github.com/GetBusbar/busbar-hoo
 # 0.11.0, busbar-transport-webrtc!119: the crates.io sctp-proto this root names, one copy; line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
 # that repo's plugin CI. Its media stack (str0m, aes) is pinned in that repo's own manifest.
-busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "939934fe1dfd7719b68ac5c1589821782f9f1a02" }
+busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "701f864b737fa3099d816d29aad48812c1ff1a9a" }
 # THE WEBSOCKET TRANSPORT (kind: transport), a MIN-3 image in the framed-duplex role (RFC 6455 over upgraded
 # HTTP/1.1), pulled at a pinned rev; the logic crate whose `PLUGIN` header the root admits. Uses the workspace's
 # patched tungstenite and draws its handshake SHA-1 and client frame masks through the host.
-busbar-transport-ws = { git = "https://github.com/GetBusbar/busbar-transport-ws", rev = "8504b8993be2406725403714f6a05d1e472c434a" }
+busbar-transport-ws = { git = "https://github.com/GetBusbar/busbar-transport-ws", rev = "9ffc5ec201d2a49141328080d23bcde0487281fe" }
 # THE GRPC TRANSPORT (kind: transport), a MIN-3 image in the framed-messages role (gRPC over HTTP/2), pulled at
 # a pinned rev; the logic crate whose `PLUGIN` header the root admits. Rides hyper/h2 over the SDK's MemIo.
-busbar-transport-grpc = { git = "https://github.com/GetBusbar/busbar-transport-grpc", rev = "655c8d4b916e91e15ebe95750b966ca2254b1a20" }
+busbar-transport-grpc = { git = "https://github.com/GetBusbar/busbar-transport-grpc", rev = "dfd6d53c0d647ea3bafdf73638d287acfb5626f8" }
 # THE MEMORY STORE (kind: store), pulled at a pinned rev: the logic crate the root links on its store
 # axis in every build (`[package.metadata.busbar.linked] store-memory`) and the plugin loader's `store`
 # both-ways fixture. The kernel names it under no name: its tests link the external testkit's R-FIX3

@@ -16,8 +16,8 @@ use busbar_plugin_sdk::host_side::{
         export as xcodec, hook as hcodec, secret as scodec,
         transport::{
             decode_batch_into, decode_declares, decode_offer, decode_unwalked_batch_into,
-            decode_unwalked_whole, Call, DecodeUnwalkedErr, TransportBatch, TransportOut,
-            WholeSlab,
+            decode_unwalked_emit, decode_unwalked_whole, Call, DecodeUnwalkedErr, TransportBatch,
+            TransportOut, WholeSlab,
         },
     },
     driver::Instance,
@@ -508,7 +508,7 @@ impl_one! {
 }
 
 impl_one! {
-    fn absorb_direct<W: FnOnce(&[std::io::IoSlice<'_>], u8) -> Result<usize, String>>(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; let (mut flow, mut parts, mut nparts, mut direct, mut public, mut direct_len, mut direct_stream_at) = (Flow::default(), [&[][..]; 8], 0usize, out.is_empty(), 0u8, 0usize, None::<usize>); for item in batch { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, payload, bytes } if !bytes.is_empty() => if direct && nparts < parts.len() { if stream != 0 { direct_stream_at.get_or_insert(direct_len); } parts[nparts] = bytes; public |= u8::from(payload) << nparts; nparts += 1; direct_len += bytes.len(); } else { if direct { if let Some(at) = direct_stream_at { flow.stream_at.get_or_insert(out.len() + at); } for p in &parts[..nparts] { append_wiped(out, p); } nparts = 0; direct = false; }; if stream != 0 { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); }, TransportOut::WirePart { .. } => {} TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN, TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => on(Event::Head { stream, end, head }), TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, false, None, on), TransportOut::StreamBody { stream, flags, bytes } => on(Event::Body { stream, flags, bytes }), TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, not_processed, .. } => on(Event::Reset(stream, not_processed)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } }; if direct && nparts > 0 { let mut iov = [std::io::IoSlice::new(&[]); 8]; for (dst, &src) in iov[..nparts].iter_mut().zip(&parts[..nparts]) { *dst = std::io::IoSlice::new(src); } let written = write_slices(&iov[..nparts], public)?; if let Some(k) = direct_stream_at { if written > k { flow.wrote_stream = true; } else { flow.stream_at = Some(k - written); } } let mut skip = written; for &p in &parts[..nparts] { if skip >= p.len() { skip -= p.len(); } else { append_wiped(out, &p[skip..]); skip = 0; } } } Ok(flow) }
+    fn absorb_direct<W: FnOnce(&[std::io::IoSlice<'_>], u8) -> Result<usize, String>>(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let (mut flow, mut parts, mut nparts, mut direct, mut public, mut direct_len, mut direct_stream_at) = (Flow::default(), [&[][..]; 8], 0usize, out.is_empty(), 0u8, 0usize, None::<usize>); if let DeferredAnswer::Unwalked(unwalked) = &answer { if let Some(emit) = decode_unwalked_emit(unwalked, call, wire).map_err(|err| answer_refused(who, err))? { use busbar_plugin_sdk::slab::part_cls; for part in emit.slab.parts() { match part.cls { part_cls::WIRE_CONTROL | part_cls::WIRE_PAYLOAD => { let (payload, bytes) = (part.cls == part_cls::WIRE_PAYLOAD, emit.slab.bytes_span(part.bytes)); if direct && nparts < parts.len() { if part.stream != 0 { direct_stream_at.get_or_insert(direct_len); } parts[nparts] = bytes; public |= u8::from(payload) << nparts; nparts += 1; direct_len += bytes.len(); } else { if direct { if let Some(at) = direct_stream_at { flow.stream_at.get_or_insert(out.len() + at); } for p in &parts[..nparts] { append_wiped(out, p); } nparts = 0; direct = false; }; if part.stream != 0 { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); } } part_cls::WIRE_END => flow.close |= part.bytes.off == t::END_SHUTDOWN, part_cls::STREAM_OPENED => on(Event::Opened(part.stream)), _ => {} } } if direct && nparts > 0 { let mut iov = [std::io::IoSlice::new(&[]); 8]; for (dst, &src) in iov[..nparts].iter_mut().zip(&parts[..nparts]) { *dst = std::io::IoSlice::new(src); } let written = write_slices(&iov[..nparts], public)?; if let Some(k) = direct_stream_at { if written > k { flow.wrote_stream = true; } else { flow.stream_at = Some(k - written); } } let mut skip = written; for &p in &parts[..nparts] { if skip >= p.len() { skip -= p.len(); } else { append_wiped(out, &p[skip..]); skip = 0; } } } return Ok(flow); } } let mut batch = TransportBatch::empty(); decode_deferred_into(who, answer, call, wire, &mut batch)?; for item in batch { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { stream, payload, bytes } if !bytes.is_empty() => if direct && nparts < parts.len() { if stream != 0 { direct_stream_at.get_or_insert(direct_len); } parts[nparts] = bytes; public |= u8::from(payload) << nparts; nparts += 1; direct_len += bytes.len(); } else { if direct { if let Some(at) = direct_stream_at { flow.stream_at.get_or_insert(out.len() + at); } for p in &parts[..nparts] { append_wiped(out, p); } nparts = 0; direct = false; }; if stream != 0 { flow.stream_at.get_or_insert(out.len()); } append_wiped(out, bytes); }, TransportOut::WirePart { .. } => {} TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN, TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => on(Event::Head { stream, end, head }), TransportOut::SlabHead { stream, end_stream: end, slab } => deliver_slab_head(stream, end, slab, false, None, on), TransportOut::StreamBody { stream, flags, bytes } => on(Event::Body { stream, flags, bytes }), TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, not_processed, .. } => on(Event::Reset(stream, not_processed)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } }; if direct && nparts > 0 { let mut iov = [std::io::IoSlice::new(&[]); 8]; for (dst, &src) in iov[..nparts].iter_mut().zip(&parts[..nparts]) { *dst = std::io::IoSlice::new(src); } let written = write_slices(&iov[..nparts], public)?; if let Some(k) = direct_stream_at { if written > k { flow.wrote_stream = true; } else { flow.stream_at = Some(k - written); } } let mut skip = written; for &p in &parts[..nparts] { if skip >= p.len() { skip -= p.len(); } else { append_wiped(out, &p[skip..]); skip = 0; } } } Ok(flow) }
 }
 
 /// A request head's method and target (H_METHOD, H_PATH), read from its records.
@@ -658,11 +658,17 @@ static PLANE_OUT_CAP: std::sync::atomic::AtomicUsize =
 macro_rules! plane_fwd {
     ($($(#[$m:meta])* fn $f:ident<$o:lifetime>(&self $(, $a:ident: $t:ty)*) -> $r:ty;)*) => {
         $($(#[$m])* pub fn $f<$o>(&self, buf: &$o mut HostOut $(, $a: $t)*) -> Result<$r, String> {
+            if !buf.is_held() {
+                *buf = Self::buffer();
+            }
             self.proxy.$f(buf $(, $a)*).map_err(|e| format!("{}: {e:?}", stringify!($f)))
         })*
     };
     (sess $($(#[$m:meta])* fn $f:ident<$o:lifetime>($($a:ident: $t:ty),*) -> $r:ty;)*) => {
         $($(#[$m])* pub fn $f<$o>(session: &mut p::SessionHandle, buf: &$o mut HostOut $(, $a: $t)*) -> Result<$r, String> {
+            if !buf.is_held() {
+                *buf = Self::buffer();
+            }
             session.$f(buf $(, $a)*).map_err(|e| format!("{}: {e:?}", stringify!($f)))
         })*
     };
@@ -704,40 +710,19 @@ impl Plane {
         fn channel<'o>(target: &Target<'_>) -> Answer<'o>;
     }
 
-    /// `piece`: bytes or core events for exchange 0.
-    pub fn piece<'o>(
-        session: &mut p::SessionHandle,
-        buf: &'o mut HostOut,
-        from: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, String> {
-        Self::piece_on(session, buf, from, 0, flags, bytes)
-    }
-
-    /// `piece`: bytes or core events for `exchange` (exchange 0, or one the plane's UP_NEW opened).
-    pub fn piece_on<'o>(
-        session: &mut p::SessionHandle,
-        buf: &'o mut HostOut,
-        from: u32,
-        exchange: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, String> {
-        session
-            .piece(buf, from, exchange, flags, bytes)
-            .map_err(|e| format!("piece: {e:?}"))
-    }
-
     impl_one! {
+        /// `piece`: bytes or core events for exchange 0.
+        pub fn piece<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, flags: u32, bytes: &[u8]) -> Result<Answer<'o>, String> { Self::piece_on(session, buf, from, 0, flags, bytes) }
+        /// `piece`: bytes or core events for `exchange` (exchange 0, or one the plane's UP_NEW opened).
+        pub fn piece_on<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, exchange: u32, flags: u32, bytes: &[u8]) -> Result<Answer<'o>, String> { if !buf.is_held() { *buf = Self::buffer(); } session.piece(buf, from, exchange, flags, bytes).map_err(|e| format!("piece: {e:?}")) }
         pub fn piece_deferred<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, flags: u32, bytes: &[u8]) -> Result<DeferredAnswer<'o>, String> { Self::piece_on_deferred(session, buf, from, 0, flags, bytes) }
-        pub fn piece_on_deferred<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, exchange: u32, flags: u32, bytes: &[u8]) -> Result<DeferredAnswer<'o>, String> { session.piece_deferred(buf, from, exchange, flags, bytes).map_err(|e| format!("piece: {e:?}")) }
-        pub fn end_deferred(session: p::SessionHandle, buf: &mut HostOut) -> Result<DeferredAnswer<'_>, String> { session.end_deferred(buf).map_err(|e| format!("end: {e:?}")) }
+        pub fn piece_on_deferred<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, exchange: u32, flags: u32, bytes: &[u8]) -> Result<DeferredAnswer<'o>, String> { if !buf.is_held() { *buf = Self::buffer(); } session.piece_deferred(buf, from, exchange, flags, bytes).map_err(|e| format!("piece: {e:?}")) }
+        pub fn end_deferred(session: p::SessionHandle, buf: &mut HostOut) -> Result<DeferredAnswer<'_>, String> { if !buf.is_held() { *buf = Self::buffer(); } session.end_deferred(buf).map_err(|e| format!("end: {e:?}")) }
         pub fn charge_fault(&self, reason: busbar_plugin_sdk::fail::FaultReason) -> String { format!("the plane's answer is refused: {:?}", self.proxy.instance().charge(reason)) }
         /// Method bitmask declared by this plane image (`M_*` bits).
         pub fn methods(&self) -> u64 { self.proxy.instance().methods }
         /// `end`: the request is over; the session is consumed.
-        pub fn end(session: p::SessionHandle, buf: &mut HostOut) -> Result<Answer<'_>, String> { session.end(buf).map_err(|e| format!("end: {e:?}")) }
+        pub fn end(session: p::SessionHandle, buf: &mut HostOut) -> Result<Answer<'_>, String> { if !buf.is_held() { *buf = Self::buffer(); } session.end(buf).map_err(|e| format!("end: {e:?}")) }
     }
 
     /// `admin(ADMIN_TICK)`: the plane's periodic tick (every D_TICK_S it states): the PUSHes it answers

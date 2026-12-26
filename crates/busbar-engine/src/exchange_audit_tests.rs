@@ -423,13 +423,21 @@ fn lent(
         value: Bytes::EMPTY,
     };
     let (mut inline, mut spill) = ([blank; 8], Vec::new());
-    let (method, target, len) = extract_req_head(&scan, strips, snap, &mut inline, &mut spill);
-    assert_eq!((method, target), ("POST", "/v1/chat?x=1"));
+    let (method, path, query, len, has_upgrade) =
+        extract_req_head(&scan, strips, snap, &mut inline, &mut spill);
+    assert_eq!((method, scan.target), ("POST", "/v1/chat?x=1"));
+    assert_eq!((path, query), ("/v1/chat", "x=1"));
     let pairs = if spill.is_empty() {
         &inline[..len]
     } else {
         &spill[..]
     };
+    assert_eq!(
+        has_upgrade,
+        pairs
+            .iter()
+            .any(|pair| pair.name.get().eq_ignore_ascii_case("upgrade"))
+    );
     pairs
         .iter()
         .map(|pair| (pair.name.get().to_owned(), pair.value.get().to_vec()))

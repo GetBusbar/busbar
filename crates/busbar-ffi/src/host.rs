@@ -1046,7 +1046,7 @@ fn grown_block(
     had: usize,
     max_out: usize,
 ) -> Vec<u8> {
-    let class = CLASSES[..3]
+    let class = CLASSES[..2]
         .iter()
         .copied()
         .find(|&class| class >= want && class <= max_out);
@@ -1058,9 +1058,9 @@ fn grown_block(
     vec![0u8; grown_cap(want, had).min(max_out)]
 }
 
-// Smallest pooled class (`<= 1 MiB`) fitting `want`, or next power of two past 1 MiB to avoid 16 MiB page-fault jumps for 1-8 MiB answers.
+// Smallest pooled class (`<= 64 KiB`) fitting `want`, or next power of two past 64 KiB to avoid 1 MiB / 16 MiB page-fault jumps.
 fn grown_cap(want: usize, had: usize) -> usize {
-    CLASSES[..3]
+    CLASSES[..2]
         .iter()
         .copied()
         .find(|&class| class >= want)

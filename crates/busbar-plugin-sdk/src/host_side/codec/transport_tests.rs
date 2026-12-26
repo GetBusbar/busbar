@@ -1441,5 +1441,69 @@ mod session {
                 assert_eq!(wire.open_streams(), 0);
             }
         }
+
+        #[test]
+        fn direct_emit_slab_matches_batch_and_leaves_other_shapes_untouched() {
+            let emit_call = |stream: u64| Call::Emit {
+                piece: t::E_HEAD | t::E_BODY | t::E_END,
+                stream,
+                head: &[],
+            };
+            let dial_wire = || {
+                let mut w = session();
+                w.asked(0, t::E_HEAD | t::E_BODY | t::E_END, 2, &[]);
+                w
+            };
+            let mut fast = SlabBuilder::new(op::TRANSPORT_EMIT);
+            fast.stream_opened(1)
+                .wire_control(1, b"POST / HTTP/1.1\r\n\r\n")
+                .wire_payload(1, b"{}")
+                .wire_end(1, t::END_FLUSH, 0);
+            let fast_out = answer(|w| fast.finish_raw(w));
+
+            let (mut w_direct, mut w_batch) = (dial_wire(), dial_wire());
+            let got =
+                decode_unwalked_emit(&deferred(fast_out.as_bytes()), emit_call(0), &mut w_direct)
+                    .expect("direct emit ok")
+                    .expect("fast emit shape");
+            assert_eq!(got.slab.parts().len(), 4);
+            let batch_items =
+                batched(&mut w_batch, fast_out.as_bytes(), emit_call(0)).expect("batch emit ok");
+            assert_eq!(batch_items.len(), 4);
+            assert_eq!(w_direct.open_streams(), w_batch.open_streams());
+
+            // Non-zero flags fall back cleanly without touching wire.
+            let mut closing = SlabBuilder::new(op::TRANSPORT_EMIT);
+            closing
+                .flag(sf::T_CLOSE_GRACEFUL)
+                .stream_opened(1)
+                .wire_control(1, b"POST / HTTP/1.1\r\n\r\n")
+                .wire_payload(1, b"{}")
+                .wire_end(1, t::END_FLUSH, 0);
+            let close_out = answer(|w| closing.finish_raw(w));
+            let mut w_other = dial_wire();
+            assert!(
+                decode_unwalked_emit(&deferred(close_out.as_bytes()), emit_call(0), &mut w_other)
+                    .expect("no error")
+                    .is_none()
+            );
+            assert_eq!(w_other.open_streams(), 0);
+            assert!(batched(&mut w_other, close_out.as_bytes(), emit_call(0)).is_ok());
+
+            // Envelope fault outranks emit decoding.
+            let mut forged = Reply::new();
+            forged.put_records(&fast_out).expect("fits");
+            let token = TokenRec {
+                token: (1 << 63) | 1,
+            };
+            forged.put_pod(generic::TOKEN, &token).expect("fits");
+            let mut w_bad = dial_wire();
+            let err = decode_unwalked_emit(&deferred(forged.as_bytes()), emit_call(0), &mut w_bad)
+                .expect_err("forged token refused");
+            assert_eq!(
+                err,
+                DecodeUnwalkedErr::Envelope(FaultReason::UnknownTag(generic::TOKEN))
+            );
+        }
     }
 }

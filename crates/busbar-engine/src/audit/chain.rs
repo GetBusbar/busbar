@@ -16,8 +16,8 @@ use busbar_host::carriers::{self, Running};
 use busbar_host::errors::Refusal;
 
 #[cfg(test)]
-use super::{decimal, target};
-use super::{delivery, lock, now_ms, quote, write_decimal, End, Ledger, Sealed, ADMIN, MICROS};
+use super::{decimal, target, MICROS};
+use super::{delivery, lock, now_ms, quote, End, Ledger, Sealed, ADMIN};
 use crate::journal::{Class, Journal, Tail, HEADER};
 use crate::pipeline::{warn, Node};
 
@@ -123,7 +123,6 @@ pub(super) struct Chain {
     cut_tails_from: u64,
     heads: Option<super::heads::Current>,
     frame: Writer,
-    text_buf: String,
     hash_buf: Vec<u8>,
 }
 
@@ -352,6 +351,8 @@ impl Chain {
             fn frame(h: &mut Vec<u8>, bytes: &[u8]) { h.extend_from_slice(&length(bytes)); h.extend_from_slice(bytes); }
             fn put_text(w: &mut Writer, h: &mut Vec<u8>, s: &str) { w.text(s); frame(h, s.as_bytes()); }
             fn put_num(w: &mut Writer, h: &mut Vec<u8>, n: u64) { w.num(n); frame(h, &n.to_be_bytes()); }
+            fn put_parts(w: &mut Writer, h: &mut Vec<u8>, parts: &[&[u8]]) { let len: usize = parts.iter().map(|p| p.len()).sum(); w.extend(&u32::try_from(len).unwrap_or(u32::MAX).to_be_bytes()); h.extend_from_slice(&u64::try_from(len).unwrap_or(u64::MAX).to_be_bytes()); for &p in parts { w.extend(p); h.extend_from_slice(p); } }
+            fn fmt_micros(micros: u64, buf: &mut [u8; 24]) -> &[u8] { let (mut whole, mut frac) = (micros / 1_000_000, (micros % 1_000_000) as u32); let (mut rev, mut wn) = ([0u8; 16], 0usize); loop { rev[wn] = b'0' + (whole % 10) as u8; wn += 1; whole /= 10; if whole == 0 { break; } } let mut n = 0usize; while wn > 0 { wn -= 1; buf[n] = rev[wn]; n += 1; } if frac != 0 { buf[n] = b'.'; n += 1; let mut unit = 100_000u32; while frac > 0 && unit > 0 { buf[n] = b'0' + (frac / unit) as u8; n += 1; frac %= unit; unit /= 10; } } &buf[..n] }
             let (unit, (outcome, step, finish)) = (&sealed.unit, ended(sealed.unit.end));
             let ((tag, val), op_class, wall) = (unit.key.as_deref().map_or(("arrival", ""), |k| ("principal", k)), if unit.instance == ADMIN { "admin" } else { "data" }, unit.arrived_ms / 1000);
             let step_lower = match step { Some("Approve") => "approve", Some("Route") => "route", Some("Admit") => "admit", _ => "" };
@@ -362,14 +363,15 @@ impl Chain {
             self.frame.bytes(&[0u8; 32]).num(linked_ms);
             let (w, h) = (&mut self.frame, &mut self.hash_buf);
             for s in [tag, val] { put_text(w, h, s); } for n in [unit.request_id, 0] { put_num(w, h, n); } put_text(w, h, op_class);
-            self.text_buf.clear(); let has_dest = if let Some(member) = &unit.member { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); self.text_buf.push_str(member); true } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); true } else { false };
-            w.opt_text(has_dest.then_some(self.text_buf.as_str())); frame(h, self.text_buf.as_bytes()); w.extend(&SCRATCH_ZERO3); h.extend_from_slice(&HASH_ZERO_EMPTY2);
+            if let Some(member) = &unit.member { w.num(1); put_parts(w, h, &[unit.instance.as_bytes(), b"\x1f", member.as_bytes()]); } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed { w.num(1); put_parts(w, h, &[unit.instance.as_bytes(), b"\x1f"]); } else { w.num(0); frame(h, &[]); }
+            w.extend(&SCRATCH_ZERO3); h.extend_from_slice(&HASH_ZERO_EMPTY2);
             for n in [wall, 0, node] { put_num(w, h, n); } for s in ["request", outcome] { put_text(w, h, s); } w.opt_text(step); frame(h, step_lower.as_bytes()); put_text(w, h, finish); put_num(w, h, 0); put_text(w, h, "0");
             for n in [0, u64::try_from(unit.classes.len()).unwrap_or(u64::MAX)] { put_num(w, h, n); }
-            for (class, micros) in &unit.classes { put_text(w, h, class); self.text_buf.clear(); write_decimal(&mut self.text_buf, u128::from(*micros), MICROS); put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO2); h.extend_from_slice(&HASH_COUNT_ZERO); }
+            let mut num_buf = [0u8; 24];
+            for (class, micros) in &unit.classes { put_text(w, h, class); let q = fmt_micros(*micros, &mut num_buf); w.bytes(q); frame(h, q); w.extend(&SCRATCH_ZERO2); h.extend_from_slice(&HASH_COUNT_ZERO); }
             for n in [0, u64::from(sealed.fee_count), 0] { put_num(w, h, n); } w.extend(&SCRATCH_EMPTY_ZERO10); h.extend_from_slice(&HASH_MID_ZEROS); put_num(w, h, unit.arrived_ms);
-            self.text_buf.clear(); self.text_buf.push_str(unit.group.as_deref().unwrap_or_default()); self.text_buf.push('\u{1f}'); self.text_buf.push_str(unit.named.as_deref().unwrap_or_default()); self.text_buf.push('\u{1f}'); self.text_buf.push_str(unit.provider.as_deref().unwrap_or_default());
-            put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO16); h.extend_from_slice(&HASH_ZERO32);
+            put_parts(w, h, &[unit.group.as_deref().unwrap_or_default().as_bytes(), b"\x1f", unit.named.as_deref().unwrap_or_default().as_bytes(), b"\x1f", unit.provider.as_deref().unwrap_or_default().as_bytes()]);
+            w.extend(&SCRATCH_ZERO16); h.extend_from_slice(&HASH_ZERO32);
             for n in [u64::from(unit.status), 0, unit.total_us, 0, u64::from(unit.attempts)] { put_num(w, h, n); }
             w.extend(&SCRATCH_ZERO2); let (state, reason) = delivery(unit); for s in [state, reason.unwrap_or_default()] { put_text(w, h, s); } put_num(w, h, unit.body_bytes);
             for raw in [&linked_ms.to_be_bytes()[..], &seq.to_be_bytes()[..], &prev[..]] { frame(h, raw); }

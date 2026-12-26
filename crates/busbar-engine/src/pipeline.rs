@@ -1844,10 +1844,10 @@ impl Node {
 impl_one! {
     /// One walk of a request head: its method, its target, whether a field is named `trailer`, and its first eight pairs,
     /// each beside its known header id. `whole`: every record read, and those are all the pairs.
-    pub(crate) struct HeadScan<'h> { pub(crate) raw: &'h [u8], pub(crate) method: &'h str, pub(crate) target: &'h str, trailer: bool, pairs: [(u16, &'h str, &'h [u8]); 8], len: usize, whole: bool }
+    pub(crate) struct HeadScan<'h> { pub(crate) raw: &'h [u8], pub(crate) method: &'h str, pub(crate) target: &'h str, pub(crate) path: &'h str, pub(crate) query: &'h str, trailer: bool, pairs: [(u16, &'h str, &'h [u8]); 8], len: usize, whole: bool }
     /// Every pair of the head, in order; `None` when there are more than the scan keeps or a record did not read (`raw` is walked then).
     impl<'h> HeadScan<'h> { pub(crate) fn pairs(&self) -> Option<&[(u16, &'h str, &'h [u8])]> { self.whole.then(|| &self.pairs[..self.len]) } }
-    pub(crate) fn scan_head(raw: &[u8]) -> HeadScan<'_> { let mut scan = HeadScan { raw, method: "", target: "", trailer: false, pairs: [(0, "", &[]); 8], len: 0, whole: true }; for rec in Records::new(raw) { let Ok(rec) = rec else { scan.whole = false; break; }; match rec.tag { g::H_METHOD => scan.method = rec.text().unwrap_or_default(), g::H_PATH => scan.target = rec.text().unwrap_or_default(), g::PAIR => { if let Ok((name, value)) = rec.pair() { scan.trailer |= name.eq_ignore_ascii_case("trailer"); if let Some(slot) = scan.pairs.get_mut(scan.len) { *slot = (busbar_plugin_sdk::slab::known_header::from_str(name), name, value); scan.len += 1; } else { scan.whole = false; } } else { scan.whole = false; } } _ => {} } } scan }
+    pub(crate) fn scan_head(raw: &[u8]) -> HeadScan<'_> { let mut scan = HeadScan { raw, method: "", target: "", path: "", query: "", trailer: false, pairs: [(0, "", &[]); 8], len: 0, whole: true }; for rec in Records::new(raw) { let Ok(rec) = rec else { scan.whole = false; break; }; match rec.tag { g::H_METHOD => scan.method = rec.text().unwrap_or_default(), g::H_PATH => { scan.target = rec.text().unwrap_or_default(); (scan.path, scan.query) = scan.target.split_once('?').unwrap_or((scan.target, "")); } g::PAIR => { if let Ok((name, value)) = rec.pair() { scan.trailer |= name.eq_ignore_ascii_case("trailer"); if let Some(slot) = scan.pairs.get_mut(scan.len) { *slot = (busbar_plugin_sdk::slab::known_header::from_str(name), name, value); scan.len += 1; } else { scan.whole = false; } } else { scan.whole = false; } } _ => {} } } scan }
 }
 
 /// One admitted request: it holds a place under [`INBOUND_MAX`] until dropped.
@@ -1888,8 +1888,7 @@ impl Node {
     /// One request's answer, through the locked steps.
     async fn answer(&self, request: &Request, out: &mut DynOut<'_>) {
         let scan = scan_head(&request.head);
-        let (method, target) = (scan.method, scan.target);
-        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        let (method, target, path) = (scan.method, scan.target, scan.path);
         if let Some((status, body)) = self.probe(method, path) {
             whole(out, status, TEXT, body, &[]);
         } else if request.budget_exhausted {

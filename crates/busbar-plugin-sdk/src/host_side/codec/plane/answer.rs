@@ -493,162 +493,71 @@ fn decode_plane_slab<'o>(
         }
     }
     let inline = cx.call == Call::Request && s.forward && s.inline_ok;
+    const ADDED_FLAGS: u32 =
+        sf::UP_ORIGIN_PATH | sf::UP_BODY_UNCHANGED | sf::CL_BODY_UNCHANGED | sf::FINISH_CLOSED;
+    let (allowed, known) = plane_flag_masks(cx.call, cx.declaration, &s, (upstream, inline, flow));
+    if (f & !allowed) != 0
+        || ((f & ADDED_FLAGS) & !known) != 0
+        || (!s.head && hdr.method_id != method::NONE)
+    {
+        return Err(first_flag_fault(f, allowed, known, hdr.method_id, s.head));
+    }
+    seed_seen_flags(cx.call, f, hdr.method_id, &mut s);
 
-    if f & sf::UP_ORIGIN_PATH != 0 {
-        if !cx.declaration.additions().knows(t::UP_ORIGIN_PATH) {
-            return Err(FaultReason::UnknownTag(t::UP_ORIGIN_PATH));
-        }
-        if !s.head || !(upstream || inline || flow) {
-            return Err(misplaced(t::UP_ORIGIN_PATH));
-        }
-        s.up = true;
-    }
-    if f & sf::UP_BODY_UNCHANGED != 0 {
-        if !cx.declaration.additions().knows(t::UP_BODY_UNCHANGED) {
-            return Err(FaultReason::UnknownTag(t::UP_BODY_UNCHANGED));
-        }
-        if !(cx.call == Call::Upstream || inline) {
-            return Err(misplaced(t::UP_BODY_UNCHANGED));
-        }
-        s.up = true;
-        s.up_body_unchanged = true;
-    }
-    if f & sf::CL_BODY_UNCHANGED != 0 {
-        if !cx.declaration.additions().knows(t::CL_BODY_UNCHANGED) {
-            return Err(FaultReason::UnknownTag(t::CL_BODY_UNCHANGED));
-        }
-        if cx.call != Call::Piece(p::FROM_UPSTREAM) || !s.piece_has_body {
-            return Err(misplaced(t::CL_BODY_UNCHANGED));
-        }
-        s.client = true;
-        s.cl_body_unchanged = true;
-    }
-    if f & sf::FINISH_CLOSED != 0 {
-        if !cx.declaration.additions().knows(t::FINISH_CLOSED) {
-            return Err(FaultReason::UnknownTag(t::FINISH_CLOSED));
-        }
-        if !flow {
-            return Err(misplaced(t::FINISH_CLOSED));
-        }
-        s.finish_closed = true;
-    }
-    if f & sf::RESPOND != 0 {
-        s.client = true;
-        if cx.call == Call::Render {
-            s.render = 1;
-        }
-    }
-    if f & sf::BODY != 0 {
-        s.client = true;
-        s.cl_body = true;
-        if cx.call == Call::Render {
-            s.render = 2;
-        }
-    }
-    if f & sf::TRAILERS != 0 {
-        s.client = true;
-        s.trailers = true;
-        s.render = 3;
-    }
-    if f & sf::END != 0 {
-        s.client = true;
-        s.render = 4;
-    }
-    if f & sf::UP_BODY != 0 {
-        if cx.call == Call::Request && !inline {
-            return Err(misplaced(t::UP_BODY));
-        }
-        s.up = true;
-        s.up_body = true;
-    }
-    if f & sf::UP_OPEN != 0 {
-        if cx.call != Call::Upstream {
-            return Err(misplaced(t::UP_OPEN));
-        }
-        s.up = true;
-        s.open_body = true;
-    }
-    if f & (sf::UP_END | sf::UP_CUT) != 0 {
-        if cx.call == Call::Request && !inline {
-            return Err(misplaced(if f & sf::UP_END != 0 {
-                t::UP_END
-            } else {
-                t::UP_CUT
-            }));
-        }
-        s.up = true;
-    }
-    if f & sf::HAS_PATH != 0 || hdr.method_id != method::NONE {
-        if !s.head {
-            return Err(misplaced(if hdr.method_id != method::NONE {
-                g::H_METHOD
-            } else {
-                g::H_PATH
-            }));
-        }
-        s.up = true;
-    }
-    if f & sf::HAS_WAKE_AT != 0 {
-        if !flow {
-            return Err(misplaced(t::WAKE_AT));
-        }
-        s.needs_session = true;
-    }
-    if f & (sf::LEDGER_UNREAD_UNREADABLE | sf::LEDGER_UNREAD_TRUNCATED) != 0 {
-        s.usage_unread = true;
-    }
-
-    for fl in slab.facts() {
-        let is_text = fl.kind == fact_kind::TEXT;
-        let text = is_text.then(|| slab.str_span(Span::unpack_u64(fl.value)));
-        if cx.call == Call::Request && PROJECTION_FACTS.contains(&fl.key) {
-            let bit = 1u32 << (fl.key - PROJECTION_FACTS.start());
-            if s.projected & bit != 0 {
-                let synth = Rec {
-                    tag: if is_text { g::FACT_TEXT } else { g::FACT },
-                    body: text.map_or(&[], str::as_bytes),
-                };
-                return Err(over_cap(cx.declaration, "facts", &synth, false, notes));
+    let fflags = slab.fact_flags();
+    if fflags & 2 != 0 || (fflags & 1 != 0 && !s.forward) {
+        for fl in slab.facts() {
+            let is_text = fl.kind == fact_kind::TEXT;
+            let text = is_text.then(|| slab.str_span(Span::unpack_u64(fl.value)));
+            if cx.call == Call::Request && PROJECTION_FACTS.contains(&fl.key) {
+                let bit = 1u32 << (fl.key - PROJECTION_FACTS.start());
+                if s.projected & bit != 0 {
+                    let synth = Rec {
+                        tag: if is_text { g::FACT_TEXT } else { g::FACT },
+                        body: text.map_or(&[], str::as_bytes),
+                    };
+                    return Err(over_cap(cx.declaration, "facts", &synth, false, notes));
+                }
+                s.projected |= bit;
             }
-            s.projected |= bit;
-        }
-        if fl.key == p::W_PROVIDER
-            && (s.provider_unknown || !is_text || core::mem::replace(&mut s.provider, true))
-        {
-            return Err(misplaced(g::FACT_TEXT));
-        }
-        if fl.key == p::F_MEMBER_REFUSAL {
-            let ok = !s.member_refusal_unknown
-                && text.is_some_and(|t| !t.is_empty() && t.len() <= p::MEMBER_REFUSAL_MAX)
-                && cx.call == Call::Piece(p::FROM_UPSTREAM)
-                && !core::mem::replace(&mut s.member_refusal, true);
-            if !ok {
+            if fl.key == p::W_PROVIDER
+                && (s.provider_unknown || !is_text || core::mem::replace(&mut s.provider, true))
+            {
                 return Err(misplaced(g::FACT_TEXT));
             }
-        }
-        if fl.key == p::F_ASK_PENDING {
-            let ok = !s.ask_pending_unknown
-                && !is_text
-                && fl.value <= 1
-                && matches!(cx.call, Call::Piece(p::FROM_UPSTREAM | p::FROM_CORE))
-                && !core::mem::replace(&mut s.ask_pending, true);
-            if !ok {
-                return Err(misplaced(g::FACT));
-            }
-            s.ask_pending_set = fl.value == 1;
-        }
-        if is_want(fl.key) {
-            if !s.forward {
-                if fl.key != p::W_NEEDS || cx.call != Call::Piece(p::FROM_UPSTREAM) {
-                    return Err(misplaced(if is_text { g::FACT_TEXT } else { g::FACT }));
+            if fl.key == p::F_MEMBER_REFUSAL {
+                let ok = !s.member_refusal_unknown
+                    && text.is_some_and(|t| !t.is_empty() && t.len() <= p::MEMBER_REFUSAL_MAX)
+                    && cx.call == Call::Piece(p::FROM_UPSTREAM)
+                    && !core::mem::replace(&mut s.member_refusal, true);
+                if !ok {
+                    return Err(misplaced(g::FACT_TEXT));
                 }
-                s.raised = true;
             }
-            if fl.key == p::W_NEEDS {
-                let Some(text) = text else {
-                    return Err(fault(RecErr::Size));
-                };
-                validate_need_text(text, cx.declaration).map_err(fault)?;
+            if fl.key == p::F_ASK_PENDING {
+                let ok = !s.ask_pending_unknown
+                    && !is_text
+                    && fl.value <= 1
+                    && matches!(cx.call, Call::Piece(p::FROM_UPSTREAM | p::FROM_CORE))
+                    && !core::mem::replace(&mut s.ask_pending, true);
+                if !ok {
+                    return Err(misplaced(g::FACT));
+                }
+                s.ask_pending_set = fl.value == 1;
+            }
+            if is_want(fl.key) {
+                if !s.forward {
+                    if fl.key != p::W_NEEDS || cx.call != Call::Piece(p::FROM_UPSTREAM) {
+                        return Err(misplaced(if is_text { g::FACT_TEXT } else { g::FACT }));
+                    }
+                    s.raised = true;
+                }
+                if fl.key == p::W_NEEDS {
+                    let Some(text) = text else {
+                        return Err(fault(RecErr::Size));
+                    };
+                    validate_need_text(text, cx.declaration).map_err(fault)?;
+                }
             }
         }
     }
@@ -811,7 +720,7 @@ fn decode_plane_slab<'o>(
     if f & sf::RESPOND != 0 {
         sink(PlaneOut::Respond { status: hdr.status });
     }
-    if !upstream && slab.has_non_upstream_pair() {
+    if !upstream && slab.has_client_header_pair() {
         for (name, val, pair) in slab.pairs() {
             if pair.flags & (pair_flags::UPSTREAM | pair_flags::TRAILER) == 0 {
                 sink(header(name, val, pair.known_id));
@@ -835,9 +744,11 @@ fn decode_plane_slab<'o>(
     }
     if f & sf::TRAILERS != 0 {
         sink(PlaneOut::Trailers);
-        for (name, val, pair) in slab.pairs() {
-            if pair.flags & pair_flags::TRAILER != 0 {
-                sink(header(name, val, pair.known_id));
+        if slab.has_trailer_pair() {
+            for (name, val, pair) in slab.pairs() {
+                if pair.flags & pair_flags::TRAILER != 0 {
+                    sink(header(name, val, pair.known_id));
+                }
             }
         }
     }
@@ -908,6 +819,45 @@ fn decode_plane_slab<'o>(
         sink(PlaneOut::FinishClosed);
     }
     Ok(())
+}
+
+sdk_one! {
+    #[inline] fn plane_flag_masks(call: Call, decl: Declaration<'_>, s: &Seen, (upstream, inline, flow): (bool, bool, bool)) -> (u32, u32) { use crate::slab::flags as sf; let add = decl.additions(); let known = (sf::UP_ORIGIN_PATH * u32::from(add.knows(t::UP_ORIGIN_PATH))) | (sf::UP_BODY_UNCHANGED * u32::from(add.knows(t::UP_BODY_UNCHANGED))) | (sf::CL_BODY_UNCHANGED * u32::from(add.knows(t::CL_BODY_UNCHANGED))) | (sf::FINISH_CLOSED * u32::from(add.knows(t::FINISH_CLOSED))); let allowed = sf::FORWARD | sf::FWD_STREAM | sf::RESPOND | sf::BODY | sf::TRAILERS | sf::END | sf::FINISH | sf::BODY_SECRET | sf::LEDGER_UNREAD_UNREADABLE | sf::LEDGER_UNREAD_TRUNCATED | (sf::HAS_PATH * u32::from(s.head)) | (sf::UP_ORIGIN_PATH * u32::from(s.head && (upstream || inline || flow))) | (sf::UP_BODY_UNCHANGED * u32::from(call == Call::Upstream || inline)) | (sf::CL_BODY_UNCHANGED * u32::from(call == Call::Piece(p::FROM_UPSTREAM) && s.piece_has_body)) | ((sf::FINISH_CLOSED | sf::HAS_WAKE_AT) * u32::from(flow)) | ((sf::UP_BODY | sf::UP_END | sf::UP_CUT) * u32::from(call != Call::Request || inline)) | (sf::UP_OPEN * u32::from(call == Call::Upstream)); (allowed, known) }
+    #[inline] fn seed_seen_flags(call: Call, f: u32, method_id: u16, s: &mut Seen) { use crate::slab::{flags as sf, method}; s.up |= f & (sf::UP_ORIGIN_PATH | sf::UP_BODY_UNCHANGED | sf::UP_BODY | sf::UP_OPEN | sf::UP_END | sf::UP_CUT | sf::HAS_PATH) != 0 || method_id != method::NONE; s.client |= f & (sf::CL_BODY_UNCHANGED | sf::RESPOND | sf::BODY | sf::TRAILERS | sf::END) != 0; s.up_body_unchanged |= f & sf::UP_BODY_UNCHANGED != 0; s.cl_body_unchanged |= f & sf::CL_BODY_UNCHANGED != 0; s.finish_closed |= f & sf::FINISH_CLOSED != 0; s.cl_body |= f & sf::BODY != 0; s.trailers |= f & sf::TRAILERS != 0; s.up_body |= f & sf::UP_BODY != 0; s.open_body |= f & sf::UP_OPEN != 0; s.needs_session |= f & sf::HAS_WAKE_AT != 0; s.usage_unread |= f & (sf::LEDGER_UNREAD_UNREADABLE | sf::LEDGER_UNREAD_TRUNCATED) != 0; if f & sf::END != 0 { s.render = 4; } else if f & sf::TRAILERS != 0 { s.render = 3; } else if call == Call::Render { if f & sf::BODY != 0 { s.render = 2; } else if f & sf::RESPOND != 0 { s.render = 1; } } }
+}
+
+#[cold]
+fn first_flag_fault(f: u32, allowed: u32, known: u32, method_id: u16, head: bool) -> FaultReason {
+    use crate::slab::{flags as sf, method};
+    const TABLE: [(u32, u16, bool); 9] = [
+        (sf::UP_ORIGIN_PATH, t::UP_ORIGIN_PATH, true),
+        (sf::UP_BODY_UNCHANGED, t::UP_BODY_UNCHANGED, true),
+        (sf::CL_BODY_UNCHANGED, t::CL_BODY_UNCHANGED, true),
+        (sf::FINISH_CLOSED, t::FINISH_CLOSED, true),
+        (sf::UP_BODY, t::UP_BODY, false),
+        (sf::UP_OPEN, t::UP_OPEN, false),
+        (sf::UP_END, t::UP_END, false),
+        (sf::UP_CUT, t::UP_CUT, false),
+        (sf::HAS_WAKE_AT, t::WAKE_AT, false),
+    ];
+    for (bit, tag, is_added) in TABLE {
+        if bit == sf::HAS_WAKE_AT && !head && (f & sf::HAS_PATH != 0 || method_id != method::NONE) {
+            return misplaced(if method_id != method::NONE {
+                g::H_METHOD
+            } else {
+                g::H_PATH
+            });
+        }
+        if f & bit != 0 {
+            if is_added && known & bit == 0 {
+                return FaultReason::UnknownTag(tag);
+            }
+            if allowed & bit == 0 {
+                return misplaced(tag);
+            }
+        }
+    }
+    misplaced(g::ANSWER_SLAB)
 }
 
 /// Retired plane record tag encountered in a refused answer.
