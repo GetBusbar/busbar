@@ -82,8 +82,6 @@ crates/busbar-host/src/mint.rs	2
 crates/busbar-host/src/needs.rs	4
 crates/busbar-host/src/needs/conn.rs	3
 crates/busbar-host/src/tls.rs	8
-crates/busbar-plugin-bench/src/lib.rs	1
-crates/busbar-plugin-bench/src/workers.rs	4
 crates/busbar-plugin-conformance/src/cases.rs	6
 crates/busbar-plugin-conformance/src/cases_more.rs	6
 crates/busbar-plugin-conformance/src/echo.rs	2

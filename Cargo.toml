@@ -22,7 +22,6 @@ members = [
     "crates/busbar-plugin-sdk",
     # The one crate that may hold `unsafe` (SDK-CRATE-DESIGN §10).
     "crates/busbar-ffi",
-    "crates/busbar-plugin-bench",
     "crates/busbar-plugin-test",
     # The plugin conformance runner (SDK-CRATE-DESIGN s5): a separate test binary, never a product dependency.
     "crates/busbar-plugin-conformance",
@@ -30,8 +29,6 @@ members = [
     "tools/ci-checks",
     # The additive-only gate for the admin OpenAPI document (#309), one CI job line.
     "tools/openapi-diff",
-    # The release scripts' evidence tools, ported from scripts/release/*.py (NOPY-RELEASE-SCRIPTS).
-    "tools/release-tools",
     # The canonical contract text of the plugin ABI and its diff (SDK-CRATE-DESIGN §4).
     "tools/abi-canon",
     # Standalone 1.5.5 -> 1.6.0 config migrator and rollback CLI (extracted out of daily busbar binary).

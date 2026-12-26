@@ -12,10 +12,9 @@ documented below specifies the offline verification rules for captured audit API
 starting the busbar server, loading plugins, contacting a node, or reading any signing secret. It
 uses the published [v7](audit-chain-digest-v7.md), [link-v1](audit-link-v1.md) and
 [billing-link-v1](audit-billing-link-v1.md) digest contracts, SHA-256 and strict Ed25519
-verification. The older recipe pages ([v2](audit-chain-digest-v2.md), [v4](audit-chain-digest-v4.md),
-[v5](audit-chain-digest-v5.md), [v6](audit-chain-digest-v6.md)) describe what 1.6.0 development
-builds sealed; no release wrote them (1.5.5 named no recipe), and a compliant verifier refuses a
-record naming one as an unknown recipe.
+verification. Earlier pre-release recipe versions (including [v4](audit-chain-digest-v4.md))
+were only sealed by 1.6.0 development builds; no release wrote them (1.5.5 named no recipe), and a
+compliant verifier refuses a record naming one as an unknown recipe.
 Linked windows support page stamps signed by the Bootstrap key, `live` and `final` pages signed by
 a per-boot notary key the Bootstrap key certified, break notices, and the node's seal row.
 

@@ -24,6 +24,4 @@ busbar-ports	3
 busbar-abi-canon	2
 busbar-ci-hop	1
 busbar-openapi-diff	1
-busbar-plugin-bench	1
-busbar-release-tools	1
 busbar-seal	1

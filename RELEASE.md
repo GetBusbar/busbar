@@ -10,8 +10,7 @@ restored to reconstruct a release workflow.
 
 - [Default distribution](dist/default/Cargo.toml): the assembled product and its
   plugin dependency graph. A core-only binary is not the complete distribution.
-- [Product input builder](scripts/ci-product-inputs.sh) and
-  [immutable input pins](scripts/ci-product-pins.json): build the actual artifacts
+- [Immutable product input pins](scripts/ci-product-pins.json): pins the actual artifacts
   used by product tests.
 - [Conformance registry](conformance/registry.toml): binds conformance evidence to the
   release and shipped plugin revisions.

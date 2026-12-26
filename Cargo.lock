@@ -402,17 +402,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-plugin-bench"
-version = "1.6.0"
-dependencies = [
- "busbar-plugin-loader",
- "busbar-plugin-sdk",
- "busbar-plugin-test",
- "busbar-ports",
- "sharded-slab",
-]
-
-[[package]]
 name = "busbar-plugin-conformance"
 version = "1.6.0"
 dependencies = [
@@ -525,13 +514,6 @@ dependencies = [
  "tracing",
  "zerocopy",
  "zeroize",
-]
-
-[[package]]
-name = "busbar-release-tools"
-version = "1.6.0"
-dependencies = [
- "busbar-plugin-sdk",
 ]
 
 [[package]]
