@@ -101,7 +101,7 @@ fn a_dropped_answer_leaves_only_the_bytes_that_were_sent() {
 
     let mut cut = client(&state);
     cut.began = true;
-    cut.cold_mut().output_gate_buf = Some(Vec::new());
+    cut.cold_mut().output_gate_buf = Some(SecureVec::new());
     cut.unit.body_bytes = 7;
     cut.take(PlaneOut::Body(b"held"));
     cut.clear_pending_response();
@@ -112,7 +112,7 @@ fn a_dropped_answer_leaves_only_the_bytes_that_were_sent() {
 fn a_gated_body_past_its_bound_fails_the_answer() {
     let state = idle();
     let mut gated = client(&state);
-    gated.cold_mut().output_gate_buf = Some(Vec::new());
+    gated.cold_mut().output_gate_buf = Some(SecureVec::new());
     gated.take(PlaneOut::Body(&vec![0u8; MAX_OUTPUT_GATE_BYTES]));
     assert!(gated.error.is_none(), "the bound itself fits");
     gated.take(PlaneOut::Body(b"x"));
@@ -122,7 +122,7 @@ fn a_gated_body_past_its_bound_fails_the_answer() {
     );
 
     let mut framed = client(&state);
-    framed.cold_mut().output_gate_buf = Some(Vec::new());
+    framed.cold_mut().output_gate_buf = Some(SecureVec::new());
     let piece = vec![0u8; MAX_OUTPUT_GATE_BYTES / 2];
     for _ in 0..2 {
         framed.take(PlaneOut::Msg {
@@ -140,14 +140,14 @@ fn a_gated_body_past_its_bound_fails_the_answer() {
 
 #[test]
 fn an_output_tail_keeps_its_last_bytes_and_no_more() {
-    let mut tail = b"abc".to_vec();
+    let mut tail = SecureVec::from(b"abc".as_slice());
     push_output_tail(&mut tail, b"de", 4);
-    assert_eq!(tail, b"bcde");
+    assert_eq!(tail.as_slice(), b"bcde");
     push_output_tail(&mut tail, b"0123456789", 4);
-    assert_eq!(tail, b"6789");
+    assert_eq!(tail.as_slice(), b"6789");
     push_output_tail(&mut tail, b"", 4);
     push_output_tail(&mut tail, b"zz", 0);
-    assert_eq!(tail, b"6789");
+    assert_eq!(tail.as_slice(), b"6789");
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn head_of_strips_conflicting_authorization_when_member_credential_attached() {
 fn combined_output_gate_body_and_msgs_enforce_shared_limit() {
     let state = idle();
     let mut client = client(&state);
-    client.cold_mut().output_gate_buf = Some(Vec::new());
+    client.cold_mut().output_gate_buf = Some(SecureVec::new());
     let body_chunk = vec![b'a'; 10 << 20];
     client.take(PlaneOut::Body(&body_chunk));
     assert!(client.error.is_none(), "10 MiB body fits");
@@ -900,4 +900,146 @@ fn four_staged_usage_rows_need_no_spill() {
     }
     staged.clear();
     assert!(staged.is_empty(), "a refused answer states no usage");
+}
+
+#[test]
+fn output_gate_buffers_and_tail_wipe_on_clear_error_veto_and_drop() {
+    let state = idle();
+    let mut c = client(&state);
+    c.cold_mut().output_gate_buf = Some(Default::default());
+    c.take(PlaneOut::Body(b"output-gate-body-secret"));
+    c.take(PlaneOut::Msg {
+        flags: t::MSG_TEXT | t::MSG_FIN,
+        bytes: b"output-gate-msg-secret-1",
+    });
+    c.take(PlaneOut::Msg {
+        flags: t::MSG_BINARY | t::MSG_FIN,
+        bytes: b"output-gate-msg-secret-2",
+    });
+    push_output_tail(
+        &mut c.cold_mut().output_gate_tail,
+        b"output-gate-tail-secret",
+        64,
+    );
+
+    // Veto / error refusal clears output_gate_buf and output_gate_msgs.
+    let before_clear = busbar_plugin_sdk::secure::wipe_counts().1;
+    c.clear_pending_response();
+    let after_clear = busbar_plugin_sdk::secure::wipe_counts().1;
+    assert_eq!(
+        after_clear - before_clear,
+        3,
+        "clear_pending_response must wipe output_gate_buf and all output_gate_msgs"
+    );
+
+    // Re-populate and drop whole ToClient (cancelled / undelivered path).
+    c.cold_mut().output_gate_buf = Some(Default::default());
+    c.take(PlaneOut::Body(b"cancelled-body-secret"));
+    c.take(PlaneOut::Msg {
+        flags: t::MSG_TEXT,
+        bytes: b"cancelled-msg-secret",
+    });
+    let before_drop = busbar_plugin_sdk::secure::wipe_counts().1;
+    drop(c);
+    let after_drop = busbar_plugin_sdk::secure::wipe_counts().1;
+    assert_eq!(
+        after_drop - before_drop,
+        3,
+        "dropping ToClient must wipe output_gate_buf, output_gate_msgs, and output_gate_tail"
+    );
+}
+
+#[test]
+fn owned_up_events_wipe_on_drop_and_early_veto() {
+    let mut head_reply = Reply::new();
+    head_reply
+        .put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .expect("status");
+    let mut trailer_reply = Reply::new();
+    trailer_reply
+        .put_pair(g::PAIR, "x-trailer", b"trailer-secret")
+        .expect("trailer");
+
+    let events: Vec<UpEvent> = [
+        Event::Head {
+            stream: 0,
+            end: false,
+            head: Records::new(head_reply.as_bytes()),
+        },
+        Event::Body {
+            stream: 0,
+            flags: 0,
+            bytes: b"deferred-up-body-secret",
+        },
+        Event::Trailers {
+            stream: 0,
+            pairs: Records::new(trailer_reply.as_bytes()),
+        },
+    ]
+    .into_iter()
+    .filter_map(to_owned_up_event)
+    .collect();
+    assert_eq!(events.len(), 3);
+
+    let before = busbar_plugin_sdk::secure::wipe_counts().1;
+    drop(events);
+    assert_eq!(
+        busbar_plugin_sdk::secure::wipe_counts().1 - before,
+        3,
+        "dropping owned UpEvents on veto or error must wipe Head, Body, and Trailers"
+    );
+}
+
+#[test]
+fn relay_up_chunks_wipe_on_write_failure_and_drop() {
+    let serving = super::tests::inline_pool(0);
+    let mut relay = Relay::new(0, None, (&serving, "m"));
+    relay
+        .up_chunks
+        .push((None, b"up-chunk-1".as_slice().into()));
+    relay.up_chunks.push((
+        Some(t::MSG_TEXT | t::MSG_FIN),
+        b"up-chunk-2".as_slice().into(),
+    ));
+    let before = busbar_plugin_sdk::secure::wipe_counts().1;
+    let mut drained = relay.up_chunks.drain(..);
+    if let Some((_, failed)) = drained.next() {
+        drop(failed);
+    }
+    drop(drained);
+    assert_eq!(
+        busbar_plugin_sdk::secure::wipe_counts().1 - before,
+        2,
+        "failed and remaining Relay.up_chunks must wipe on drop"
+    );
+}
+
+#[test]
+fn push_output_tail_and_holdback_truncate_wipe_evicted_bytes() {
+    let mut tail = SecureVec::new();
+    push_output_tail(&mut tail, b"FIRST-SECRET-PREFIX", 16);
+    push_output_tail(&mut tail, b"SECOND-KEEP", 16);
+    assert_eq!(tail.as_slice(), b"REFIXSECOND-KEEP");
+    let live = tail.live_range();
+    assert!(
+        tail.allocation()[..live.start].iter().all(|&b| b == 0),
+        "consumed prefix bytes in output_gate_tail must be wiped"
+    );
+    assert!(
+        tail.allocation()[live.end..].iter().all(|&b| b == 0),
+        "unused tail bytes in output_gate_tail must remain zeroed"
+    );
+
+    // Holdback split via copy + truncate wipes the moved suffix in the original allocation.
+    let mut chunk = SecureVec::from(b"released-part|held-overlap-secret".as_slice());
+    let release_len = b"released-part|".len();
+    let held = SecureVec::from(&chunk[release_len..]);
+    chunk.truncate(release_len);
+    assert_eq!(chunk.as_slice(), b"released-part|");
+    assert_eq!(held.as_slice(), b"held-overlap-secret");
+    let chunk_live = chunk.live_range();
+    assert!(
+        chunk.allocation()[chunk_live.end..].iter().all(|&b| b == 0),
+        "truncated suffix bytes after holdback split must be wiped in spare capacity"
+    );
 }

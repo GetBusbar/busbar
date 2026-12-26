@@ -167,7 +167,7 @@ fn every_sets_rewrite_hook_runs_once_a_request_on_the_document_so_far() {
     let mut run = |attached: &[&str]| {
         let ran = hooks.rewrite_request((attached, None), &[], doc, &mut done);
         let changed = rt.block_on(ran).expect("no hook refuses");
-        (changed, done.doc.clone())
+        (changed, done.doc.as_deref().map(<[u8]>::to_vec))
     };
     let marked = Some(b"card#".to_vec());
     assert_eq!(run(&[]), (false, None), "the first set lists no such hook");

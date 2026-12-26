@@ -73,7 +73,7 @@ pub struct HookVerdict<'a> {
     pub order: Vec<u32>,
     pub restrict: Vec<Box<str>>,
     pub message: Option<&'a str>,
-    pub rewrite: Option<Vec<u8>>,
+    pub rewrite: Option<crate::secure::SecureVec>,
 }
 
 /// The D_POINTS mask bit of a decision point.
@@ -333,7 +333,7 @@ pub fn decode_verdict(recs: Records<'_>) -> Result<(HookVerdict<'_>, bool), RecE
                 if core::mem::replace(&mut rewrite, true) {
                     return Err(RecErr::Size);
                 }
-                out.rewrite = Some(rec.body.to_vec());
+                out.rewrite = Some(crate::secure::SecureVec::from(rec.body));
             }
             gtag::METRIC => has_metrics = true,
             gtag::LEDGER | gtag::LEDGER_UNREAD => {}

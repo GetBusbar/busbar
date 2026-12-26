@@ -24,6 +24,9 @@ tokio = { version = "1", default-features = false, features = ["sync", "time", "
 # The quantile sketch of the metric registry's distributions, with rc1's parameters (rc1 reaches it through metrics-util).
 sketches-ddsketch = "0.3"
 
+[dev-dependencies]
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "codec", "config", "date", "net", "test-support"] }
+
 [features]
 dtls = ["busbar-crypto/dtls", "dep:dimpl"]
 release-engine = []

@@ -578,3 +578,107 @@ fn a_hooks_metrics_reach_the_hooks_scope_and_its_status() {
     drop(reloaded);
     assert_eq!(crate::metrics::hook_samples_json("scoped"), "");
 }
+
+#[test]
+fn output_gate_rewrite_and_refusal_wipe_secure_vec() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio");
+    let local = tokio::task::LocalSet::new();
+    let t_img = busbar_host::admit(
+        busbar_host::Linked {
+            alias: "hooks-test-dummy-transport",
+            plugin: &dummy_transport_fx::PLUGIN,
+        },
+        0,
+    )
+    .expect("admit transport");
+    let h_img = busbar_host::admit(
+        busbar_host::Linked {
+            alias: "hooks-test-rewriting",
+            plugin: &rewriting_hook_fx::PLUGIN,
+        },
+        1,
+    )
+    .expect("admit hook");
+    let yaml = "\
+config_version: 1
+auth:
+  chain: [anonymous]
+hooks:
+  rw_out:
+    module: hooks-test-rewriting
+    kind: gate
+    stages: [output]
+    prompt: rw
+  ro_out:
+    module: hooks-test-rewriting
+    kind: gate
+    stages: [output]
+    prompt: ro
+";
+    let settled = busbar_config::load::read(yaml).expect("config");
+    let transport = Arc::new(Transport::open(&t_img, "listen").expect("transport"));
+    let opening = Opening::new(transport, Arc::new(settled.outbound.clone()), None);
+    let hooks = HookRuntime::open(&[h_img], &settled, &opening, None).expect("hooks open");
+
+    rt.block_on(local.run_until(async {
+        let meta = HookMeta {
+            plane: "decisions",
+            provider: "opa",
+            direction: "output",
+            origin: "opa",
+            destination: "client",
+            message_kind: Some(hook::MESSAGE_TEXT),
+        };
+        let mut body =
+            busbar_plugin_sdk::secure::SecureVec::from(b"{\"card\":\"4111\"}".as_slice());
+        let before_rewrite = busbar_plugin_sdk::secure::wipe_counts().1;
+        let changed = hooks
+            .gate_output(
+                (&["rw_out"], None),
+                ("decisions", "application/json", "/v1/decide"),
+                &[],
+                &mut body,
+                true,
+                meta,
+            )
+            .await
+            .expect("rw rewrite succeeds");
+        assert!(changed);
+        assert_eq!(body.as_slice(), b"{\"card\":\"[MASKED]\"}");
+        assert!(
+            busbar_plugin_sdk::secure::wipe_counts().1 > before_rewrite,
+            "rewriting a SecureVec must wipe the replaced allocation"
+        );
+        let before_drop = busbar_plugin_sdk::secure::wipe_counts().1;
+        drop(body);
+        assert_eq!(
+            busbar_plugin_sdk::secure::wipe_counts().1 - before_drop,
+            1,
+            "dropping rewritten SecureVec must wipe the replacement allocation"
+        );
+
+        let mut refused =
+            busbar_plugin_sdk::secure::SecureVec::from(b"{\"card\":\"4111\"}".as_slice());
+        assert!(hooks
+            .gate_output(
+                (&["ro_out"], None),
+                ("decisions", "application/json", "/v1/decide"),
+                &[],
+                &mut refused,
+                true,
+                meta,
+            )
+            .await
+            .is_err());
+        let before_refused = busbar_plugin_sdk::secure::wipe_counts().1;
+        drop(refused);
+        assert_eq!(
+            busbar_plugin_sdk::secure::wipe_counts().1 - before_refused,
+            1,
+            "dropping refused SecureVec must wipe its payload"
+        );
+    }));
+}

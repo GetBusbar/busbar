@@ -100,10 +100,11 @@ pub struct RouteView<'a> {
 pub struct Rewrites {
     pub ran: Vec<String>,
     /// `None` until a hook changed it.
-    pub doc: Option<Vec<u8>>,
+    pub doc: Option<SecureVec>,
     /// Tag restrictions accumulated from `restrict` gates, enforced across all fallback sets in the walk.
     pub restrict_tags: Vec<Vec<String>>,
 }
+impl_one! { pub trait GateBuf: std::ops::DerefMut<Target = [u8]> { fn replace(&mut self, next: SecureVec); } impl GateBuf for SecureVec { fn replace(&mut self, next: SecureVec) { *self = next; } } impl GateBuf for Vec<u8> { fn replace(&mut self, next: SecureVec) { busbar_plugin_sdk::secure::wipe_bytes(self); *self = next.into_vec(); } } }
 
 impl Rewrites {
     /// Returns whether a member carrying `tags` satisfies every active `restrict` gate in this walk.
@@ -672,21 +673,21 @@ impl_one! {
 impl HookRuntime {
     impl_one! {
         /// Shows one send or output gate `body` and applies its answer; returns whether `body` changed. A gate that cannot be asked is the inner `Err`.
-        async fn run_content_gate(bound: &BoundHook, (sigs, fields): ViewFacts<'_>, mime: &str, body: &mut Vec<u8>, prior_tail: Option<&[u8]>, stage: &str) -> Result<Result<bool, String>, HookReject> {
-            let granted = bound.grant != HookGrant::None;
-            let hv = hook_view_with_fields(sigs, fields, &[], granted.then_some(body.as_slice()), Some(mime));
+        async fn run_content_gate<B: GateBuf>(bound: &BoundHook, (sigs, fields): ViewFacts<'_>, mime: &str, body: &mut B, prior_tail: Option<&[u8]>, stage: &str) -> Result<Result<bool, String>, HookReject> {
+            let (granted, slice): (bool, &[u8]) = (bound.grant != HookGrant::None, body);
+            let hv = hook_view_with_fields(sigs, fields, &[], granted.then_some(slice), Some(mime));
             let Some(view) = encode_view_bytes(&hv, granted.then_some(prior_tail).flatten()) else { return Ok(Err(format!("its {stage} view exceeded the limit"))); };
             match bound.hook.call(h::POINT_ROUTE, &view, bound.timeout).await {
                 Ok(out) if out.verb == h::VERB_REJECT => Err(verb_reject(bound, &out)),
-                Ok(out) if out.verb == h::VERB_REWRITE => if bound.grant != HookGrant::Rw { Err(reject(Some(&bound.name), 500, format!("{stage} hook rewrite is not permitted"))) } else { Ok(Ok(out.rewrite.map(|next| *body = next).is_some())) },
+                Ok(out) if out.verb == h::VERB_REWRITE => if bound.grant != HookGrant::Rw { Err(reject(Some(&bound.name), 500, format!("{stage} hook rewrite is not permitted"))) } else { Ok(Ok(out.rewrite.map(|next| body.replace(next)).is_some())) },
                 Ok(_) => Ok(Ok(false)),
                 Err(why) => Ok(Err(why)),
             }
         }
         /// Runs inline `STAGE_SEND` gates (fail-closed; `GRANT_RO` refuses rewrites) and send taps; returns whether `body` changed.
-        pub async fn gate_send(&self, scope: (&[&str], Option<&str>), line: (&str, &str, &str), body: &mut Vec<u8>, resend: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> { self.gate_send_ct(scope, line, "", body, resend, meta).await }
+        pub async fn gate_send<B: GateBuf>(&self, scope: (&[&str], Option<&str>), line: (&str, &str, &str), body: &mut B, resend: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> { self.gate_send_ct(scope, line, "", body, resend, meta).await }
         /// Like [`Self::gate_send`], stating the request's actual `content_type` when present.
-        pub async fn gate_send_ct(&self, (attached, group): (&[&str], Option<&str>), (method, path, wire_format): (&str, &str, &str), content_type: &str, body: &mut Vec<u8>, resend: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
+        pub async fn gate_send_ct<B: GateBuf>(&self, (attached, group): (&[&str], Option<&str>), (method, path, wire_format): (&str, &str, &str), content_type: &str, body: &mut B, resend: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
             let (mut rewritten, fields) = (false, meta_fields(meta));
             let mime = content_mime(wire_format, content_type, meta.message_kind == Some(h::MESSAGE_BINARY));
             for first in self.send_gates.iter().filter(|b| in_scope(b, attached, group)) {
@@ -703,16 +704,16 @@ impl HookRuntime {
                 let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_SEND)), (h::S_GRANT, Vf::U(h::GRANT_RO)), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_METHOD, Vf::Text(method)), (h::S_PATH, Vf::Text(path)), (h::S_FINAL, Vf::U(1))];
                 if resend { sigs.push((h::S_RESEND, Vf::U(1))); }
                 if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
-                emit_taps(&self.send_taps, (attached, group), (&sigs, &fields), (body, None, mime));
+                let slice: &[u8] = body; emit_taps(&self.send_taps, (attached, group), (&sigs, &fields), (slice, None, mime));
             }
             Ok(rewritten)
         }
         /// Screens a `STAGE_OUTPUT` response chunk/window with optional `PRIOR_TAIL` (fail-closed); returns whether `body` changed.
-        pub async fn gate_output(&self, (attached, group): (&[&str], Option<&str>), (wire_format, content_type, path): (&str, &str, &str), prior_tail: &[u8], body: &mut Vec<u8>, final_window: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
+        pub async fn gate_output<B: GateBuf>(&self, (attached, group): (&[&str], Option<&str>), (wire_format, content_type, path): (&str, &str, &str), prior_tail: &[u8], body: &mut B, final_window: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
             self.gate_output_window((attached, group), (wire_format, content_type, path), prior_tail, body, (0, final_window), meta).await
         }
         /// Screens a `STAGE_OUTPUT` response window with `holdback` trailing bytes retained before release (`S_RELEASE_LEN`).
-        pub async fn gate_output_window(&self, (attached, group): (&[&str], Option<&str>), (wire_format, content_type, path): (&str, &str, &str), prior_tail: &[u8], body: &mut Vec<u8>, (holdback, final_window): (usize, bool), meta: HookMeta<'_>) -> Result<bool, HookReject> {
+        pub async fn gate_output_window<B: GateBuf>(&self, (attached, group): (&[&str], Option<&str>), (wire_format, content_type, path): (&str, &str, &str), prior_tail: &[u8], body: &mut B, (holdback, final_window): (usize, bool), meta: HookMeta<'_>) -> Result<bool, HookReject> {
             let (mut rewritten, fields) = (false, meta_fields(meta));
             let mime = content_mime(wire_format, content_type, meta.message_kind == Some(h::MESSAGE_BINARY));
             for bound in self.output_gates.iter().filter(|b| in_scope(b, attached, group)) {

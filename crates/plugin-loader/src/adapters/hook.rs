@@ -17,6 +17,7 @@ use busbar_plugin_sdk::host_side::out_bufs::{sync_bufs, BufQueues};
 use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
 use busbar_plugin_sdk::kinds::hook::hook::M_ON_IO;
 use busbar_plugin_sdk::records::{tag as gtag, RecErr, Records};
+use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::types::Status;
 
 use crate::call::kinds::hook::Proxy;
@@ -24,8 +25,7 @@ use crate::instance::ErrorBook;
 use busbar_ports::codec::hook::encode_view;
 use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
 use busbar_ports::metric::InstanceMetrics;
-use busbar_ports::PluginCode;
-use busbar_ports::{CallCx, PortError};
+use busbar_ports::{CallCx, PluginCode, PortError};
 
 /// [`HookPort`] implementation over a native hook plugin proxy.
 pub struct HookAdapter<N: Needs> {
@@ -242,7 +242,7 @@ fn decode_fields(recs: Records<'_>, scrub: &Scrub) -> Result<(HookAnswer, bool),
         order: read.order,
         restrict: read.restrict,
         message: read.message.map(|m| fail_text(scrub, m).as_ref().into()),
-        rewrite: read.rewrite,
+        rewrite: read.rewrite.map(SecureVec::into_vec),
     };
     Ok((out, has_metrics))
 }

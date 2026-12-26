@@ -4166,7 +4166,10 @@ mod fix1_serving_tests {
                 if std::mem::replace(&mut self.0, true) {
                     return Msg::Closed;
                 }
-                let (flags, bytes) = (t::MSG_TEXT | t::MSG_FIN, b"first".to_vec());
+                let (flags, bytes) = (
+                    t::MSG_TEXT | t::MSG_FIN,
+                    busbar_plugin_sdk::secure::SecureVec::from(b"first".as_slice()),
+                );
                 Msg::Message { flags, bytes }
             }
             fn cut(&mut self) {}
@@ -4200,7 +4203,7 @@ mod fix1_serving_tests {
             drive_loop(&cell, &state, inner).await;
         });
         let flags = t::MSG_TEXT | t::MSG_FIN;
-        let bytes = b"first".to_vec();
+        let bytes = busbar_plugin_sdk::secure::SecureVec::from(b"first".as_slice());
         assert_eq!(got.into_inner(), Some(Msg::Message { flags, bytes }));
     }
 }

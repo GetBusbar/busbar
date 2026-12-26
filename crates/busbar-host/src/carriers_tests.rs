@@ -2472,7 +2472,7 @@ fn what_an_upstream_said_is_not_lost_to_the_write_that_fails_after_it() {
         let (more, events) = up.read_events().await.expect("the events come first");
         assert!(more, "the failure is still to be told");
         assert!(
-            matches!(&events[..], [UpEvent::Body { bytes, .. }] if bytes == b"the last words"),
+            matches!(&events[..], [UpEvent::Body { bytes, .. }] if bytes.as_slice() == b"the last words"),
             "{events:?}"
         );
         assert!(up.read_events().await.is_err(), "then the failure");
@@ -2699,4 +2699,105 @@ fn a_cached_upstream_is_handed_out_from_where_it_was_dialled() {
         up.release_judged(&transport, "warm.test", 80, None, public);
         assert!(Upstream::take_cached(&transport, "warm.test", 80, None, public).is_none());
     });
+}
+
+#[test]
+fn ws_message_wipes_on_drop_and_undelivered_queue() {
+    let mut ws = WsState::default();
+    take_ws_event(
+        Event::Body {
+            stream: 0,
+            flags: t::MSG_TEXT | t::MSG_FIN,
+            bytes: b"ws-secret-1",
+        },
+        &mut ws.msg_queue,
+        &mut ws.ws_closed,
+        &mut ws.ws_gone,
+    );
+    take_ws_event(
+        Event::Body {
+            stream: 0,
+            flags: t::MSG_BINARY | t::MSG_FIN,
+            bytes: b"ws-secret-2",
+        },
+        &mut ws.msg_queue,
+        &mut ws.ws_closed,
+        &mut ws.ws_gone,
+    );
+    assert_eq!(ws.msg_queue.len(), 2);
+
+    // Popping and dropping a single message (error / veto path) must wipe its payload.
+    let first = ws.msg_queue.pop_front().expect("first queued ws message");
+    let before_one = busbar_plugin_sdk::secure::wipe_counts().1;
+    drop(first);
+    assert_eq!(
+        busbar_plugin_sdk::secure::wipe_counts().1 - before_one,
+        1,
+        "dropping a single Msg::Message must wipe its payload"
+    );
+
+    // Dropping undelivered remaining queue entries (cancelled / closed path) must wipe each one.
+    let remaining = std::mem::take(&mut ws.msg_queue);
+    let before_queue = busbar_plugin_sdk::secure::wipe_counts().1;
+    drop(remaining);
+    assert_eq!(
+        busbar_plugin_sdk::secure::wipe_counts().1 - before_queue,
+        1,
+        "dropping undelivered WsState.msg_queue entries must wipe each payload"
+    );
+}
+
+#[test]
+fn up_event_head_body_trailers_wipe_on_drop_and_pending_error() {
+    let mut head_reply = Reply::new();
+    head_reply
+        .put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .expect("status");
+    let mut trailer_reply = Reply::new();
+    trailer_reply
+        .put_pair(g::PAIR, "x-trailer", b"trailer-secret")
+        .expect("trailer");
+
+    let mut cold = UpCold::default();
+    up_events(
+        Event::Head {
+            stream: 1,
+            end: false,
+            head: Records::new(head_reply.as_bytes()),
+        },
+        &mut cold.pending_events,
+    );
+    up_events(
+        Event::Body {
+            stream: 1,
+            flags: 0,
+            bytes: b"upstream-body-secret",
+        },
+        &mut cold.pending_events,
+    );
+    up_events(
+        Event::Trailers {
+            stream: 1,
+            pairs: Records::new(trailer_reply.as_bytes()),
+        },
+        &mut cold.pending_events,
+    );
+    up_events(
+        Event::Whole {
+            stream: 1,
+            end: true,
+            head: Records::new(head_reply.as_bytes()),
+            body: b"upstream-whole-secret",
+        },
+        &mut cold.pending_events,
+    );
+    assert_eq!(cold.pending_events.len(), 6);
+
+    let before = busbar_plugin_sdk::secure::wipe_counts().1;
+    drop(cold);
+    assert_eq!(
+        busbar_plugin_sdk::secure::wipe_counts().1 - before,
+        5,
+        "dropping undelivered UpCold.pending_events must wipe Head, Body, Trailers, and Whole payloads"
+    );
 }

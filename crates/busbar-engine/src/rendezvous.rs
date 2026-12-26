@@ -22,14 +22,14 @@ use busbar_plugin_sdk::host_side::codec::plane::answer::Call as PlaneCall;
 use busbar_plugin_sdk::host_side::codec::plane::out::{FactRef, PlaneOut};
 use busbar_plugin_sdk::host_side::codec::plane::{encode_refusal, encode_upstream_head};
 use busbar_plugin_sdk::host_side::codec::transport::{
-    decode_batch as decode_transport_batch, encode_keying,
+    decode_batch as decode_transport_batch, encode_keying, encode_path, encode_rendezvous,
+    Call as TransportCall, TransportOut,
 };
-use busbar_plugin_sdk::host_side::codec::transport::{encode_path, encode_rendezvous};
-use busbar_plugin_sdk::host_side::codec::transport::{Call as TransportCall, TransportOut};
 use busbar_plugin_sdk::host_side::{host_vt::vt, BufQueues};
 use busbar_plugin_sdk::plane::{self as p, SessionHandle as PlaneSession};
 use busbar_plugin_sdk::records::commit::APPLIED;
 use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer as _};
+use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::transport::{self as t, ConnInfo, SessionHandle as TransportSession};
 use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_plugin_sdk::wire::Wire;
@@ -156,16 +156,16 @@ struct DtlsState {
     cert_checked: bool,
     cert_ok: bool,
     connected: bool,
-    pending_keying: Option<(u32, busbar_plugin_sdk::secure::SecureVec)>,
-    pending_app: VecDeque<Vec<u8>>,
+    pending_keying: Option<(u32, SecureVec)>,
+    pending_app: VecDeque<SecureVec>,
     next_timeout: Option<Instant>,
 }
 
 #[derive(Default)]
 struct DtlsPolled {
     packets: Vec<Vec<u8>>,
-    app_data: Vec<Vec<u8>>,
-    keying: Option<(u32, busbar_plugin_sdk::secure::SecureVec)>,
+    app_data: Vec<SecureVec>,
+    keying: Option<(u32, SecureVec)>,
     rejected: bool,
     closed: bool,
 }
@@ -235,7 +235,7 @@ impl DtlsState {
                 }
                 dimpl::Output::KeyingMaterial(mat, profile) => {
                     if let Some(code) = srtp_profile_code(profile) {
-                        let pair = (code, busbar_plugin_sdk::secure::SecureVec::from(&mat[..]));
+                        let pair = (code, SecureVec::from(&mat[..]));
                         if self.cert_checked {
                             if self.cert_ok {
                                 out.keying = Some(pair);
@@ -246,7 +246,7 @@ impl DtlsState {
                     }
                 }
                 dimpl::Output::ApplicationData(plain) if self.peer_verified() => {
-                    out.app_data.push(plain.to_vec());
+                    out.app_data.push(SecureVec::from(plain));
                 }
                 dimpl::Output::CloseNotify => out.closed = true,
                 _ => {}
@@ -283,9 +283,9 @@ impl DtlsState {
     fn send_app(&mut self, bytes: &[u8]) -> DtlsPolled {
         let sent = self.peer_verified() && self.pending_app.is_empty();
         let sent = sent && self.dtls.send_application_data(bytes) == Ok(bytes.len());
-        let held = self.pending_app.iter().map(Vec::len).sum::<usize>() + bytes.len();
+        let held = self.pending_app.iter().map(SecureVec::len).sum::<usize>() + bytes.len();
         if !sent && self.pending_app.len() < MAX_PENDING_APP.0 && held <= MAX_PENDING_APP.1 {
-            self.pending_app.push_back(bytes.to_vec());
+            self.pending_app.push_back(SecureVec::from(bytes));
         } else if !sent {
             crate::metrics::count("busbar_datagram_secured_dropped_total", &[], 1);
         }
@@ -413,7 +413,7 @@ enum Action {
     SendTo {
         path: u32,
         secured: bool,
-        bytes: Vec<u8>,
+        bytes: SecureVec,
     },
     Secure {
         path: u32,
@@ -427,12 +427,12 @@ enum Action {
     PathBind(u32),
     StreamHead {
         stream: u64,
-        raw_pairs: Vec<u8>,
+        raw_pairs: SecureVec,
     },
     StreamBody {
         stream: u64,
         flags: u32,
-        bytes: Vec<u8>,
+        bytes: SecureVec,
     },
     StreamEnd(u64),
     WakeAt(u64),
@@ -444,44 +444,24 @@ pub(crate) enum LegEvent {
     Head {
         exchange: u32,
         from: u32,
-        bytes: Vec<u8>,
+        bytes: SecureVec,
     },
     Msg {
         exchange: u32,
         from: u32,
         flags: u32,
-        bytes: Vec<u8>,
+        bytes: SecureVec,
     },
     End {
         exchange: u32,
         from: u32,
-        bytes: Vec<u8>,
+        bytes: SecureVec,
     },
     Closed,
 }
 
-impl LegEvent {
-    fn into_piece(self) -> Option<(u32, u32, u32, Vec<u8>)> {
-        match self {
-            Self::Head {
-                exchange,
-                from,
-                bytes,
-            } => Some((exchange, from, p::P_HEAD, bytes)),
-            Self::Msg {
-                exchange,
-                from,
-                flags,
-                bytes,
-            } => Some((exchange, from, flags, bytes)),
-            Self::End {
-                exchange,
-                from,
-                bytes,
-            } => Some((exchange, from, p::P_END, bytes)),
-            Self::Closed => None,
-        }
-    }
+crate::impl_one! {
+    impl LegEvent { fn into_piece(self) -> Option<(u32, u32, u32, SecureVec)> { match self { Self::Head { exchange, from, bytes } => Some((exchange, from, p::P_HEAD, bytes)), Self::Msg { exchange, from, flags, bytes } => Some((exchange, from, flags, bytes)), Self::End { exchange, from, bytes } => Some((exchange, from, p::P_END, bytes)), Self::Closed => None } } }
 }
 
 /// One live `ROLE_DATAGRAM` transport leg (either caller `CONN_ACCEPT` or provider `CONN_DIAL`).
@@ -1073,8 +1053,8 @@ impl DatagramLeg {
                             &p::StreamKindRec { kind, line },
                             word.as_bytes(),
                         );
-                        let mut bytes =
-                            Vec::with_capacity(8 + rec_buf.as_bytes().len() + raw_pairs.len());
+                        let cap = 8 + rec_buf.as_bytes().len() + raw_pairs.len();
+                        let mut bytes = SecureVec::with_capacity(cap).unwrap_or_default();
                         bytes.extend_from_slice(&stream.to_le_bytes());
                         bytes.extend_from_slice(rec_buf.as_bytes());
                         bytes.extend_from_slice(&raw_pairs);
@@ -1094,7 +1074,7 @@ impl DatagramLeg {
                     if pflags == 0 {
                         pflags = p::P_BINARY | p::P_FIN;
                     }
-                    let mut bytes = Vec::with_capacity(8 + body.len());
+                    let mut bytes = SecureVec::with_capacity(8 + body.len()).unwrap_or_default();
                     bytes.extend_from_slice(&stream.to_le_bytes());
                     bytes.extend_from_slice(&body);
                     events.push(LegEvent::Msg {
@@ -1108,7 +1088,7 @@ impl DatagramLeg {
                     events.push(LegEvent::End {
                         exchange: self.exchange,
                         from: self.from_side,
-                        bytes: stream.to_le_bytes().to_vec(),
+                        bytes: SecureVec::from(stream.to_le_bytes().as_slice()),
                     });
                 }
             }
@@ -1221,7 +1201,7 @@ fn decode_actions(
             } => actions.push(Action::SendTo {
                 path,
                 secured,
-                bytes: bytes.to_vec(),
+                bytes: SecureVec::from(bytes),
             }),
             TransportOut::Secure {
                 path,
@@ -1240,7 +1220,7 @@ fn decode_actions(
             TransportOut::PathBind { path, .. } => actions.push(Action::PathBind(path)),
             TransportOut::StreamHead { stream, head, .. } => actions.push(Action::StreamHead {
                 stream,
-                raw_pairs: head.rest().to_vec(),
+                raw_pairs: SecureVec::from(head.rest()),
             }),
             TransportOut::SlabHead { stream, slab, .. } => {
                 let mut reply = Reply::new();
@@ -1248,7 +1228,7 @@ fn decode_actions(
                     .map_err(|_| "datagram slab head overflow".to_owned())?;
                 actions.push(Action::StreamHead {
                     stream,
-                    raw_pairs: reply.as_bytes().to_vec(),
+                    raw_pairs: SecureVec::from(reply.as_bytes()),
                 });
             }
             TransportOut::StreamBody {
@@ -1258,7 +1238,7 @@ fn decode_actions(
             } => actions.push(Action::StreamBody {
                 stream,
                 flags,
-                bytes: bytes.to_vec(),
+                bytes: SecureVec::from(bytes),
             }),
             TransportOut::StreamEnd(stream) => actions.push(Action::StreamEnd(stream)),
             TransportOut::WakeAt(at) => actions.push(Action::WakeAt(at)),
@@ -1287,7 +1267,7 @@ impl_one! {
     /// Datagram media frames (audio, binary) without `MSG_TEXT` are tagged binary so
     /// screening hooks apply their opaque/binary policy instead of misparsing media as JSON.
     fn held_msg_kind(flags: u32) -> u64 { if flags & p::MSG_TEXT != 0 && flags & p::MSG_BINARY == 0 { busbar_plugin_sdk::hook::MESSAGE_TEXT } else { busbar_plugin_sdk::hook::MESSAGE_BINARY } }
-    async fn gate_held_frame(serving: &HeldServing, (unit, group, active_member): (&mut Unit, Option<&str>, Option<usize>), (output, flags): (bool, Option<u32>), (method, path): (&str, &str), bytes: &mut Vec<u8>) -> Result<(), crate::hooks::HookReject> {
+    async fn gate_held_frame<B: crate::hooks::GateBuf>(serving: &HeldServing, (unit, group, active_member): (&mut Unit, Option<&str>, Option<usize>), (output, flags): (bool, Option<u32>), (method, path): (&str, &str), bytes: &mut B) -> Result<(), crate::hooks::HookReject> {
         let Some(hooks) = serving.hooks.as_ref() else { return Ok(()); };
         let attached = held_hooks(serving, unit, active_member);
         if (output && !hooks.has_output_work(&attached)) || (!output && !hooks.has_send_work(&attached)) { return Ok(()); }
@@ -1367,7 +1347,7 @@ struct HeldTurn {
     finish: bool,
     session_closed: bool,
     rv_remotes: Vec<(u32, String)>,
-    ex_msgs: Vec<(u32, u64, u32, Vec<u8>)>,
+    ex_msgs: Vec<(u32, u64, u32, SecureVec)>,
     ups: Vec<HeldUp>,
     lookups: Vec<(u32, u32, Vec<u8>)>,
     entitles: Vec<(u32, String)>,
@@ -1419,7 +1399,7 @@ impl HeldTurn {
         fn clear_effects(&mut self) { self.writes.clear(); self.signals.clear(); self.pending_runs.clear(); }
         fn absorb(&mut self, plane: &Plane, call: PlaneCall, ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { self.absorb_with(plane, call, 0, &[], ans, unit) }
         fn absorb_piece(&mut self, plane: &Plane, from: u32, flags: u32, raw_body: &[u8], ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { self.absorb_with(plane, PlaneCall::Piece(from), flags, raw_body, ans, unit) }
-        fn absorb_with(&mut self, plane: &Plane, call: PlaneCall, piece_flags: u32, raw_body: &[u8], ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { let (mut audit_cap, mut staged_usage, mut staged_run) = (false, Vec::new(), None); let mut sink = |item: PlaneOut<'_>| match item { PlaneOut::RunUsage(ru) => staged_run = Some(ru.run.to_owned()), PlaneOut::Ledger { thing, total_micros } => crate::exchange::stage_usage(&mut staged_usage, thing, total_micros), _ if audit_cap => {} PlaneOut::Forward { .. } => { self.forward = true; self.open_up = false; } PlaneOut::Want(p::W_MEMBER, FactRef::Text(m)) | PlaneOut::Fact(p::W_MEMBER, FactRef::Text(m)) => self.member = Some(m.to_owned()), PlaneOut::WakeAt(at) => self.wake_at = Some(at), PlaneOut::Finish => self.finish = true, PlaneOut::FinishClosed => { self.finish = true; self.session_closed = true; } PlaneOut::Rendezvous { exchange, flags, description } if flags & p::RV_REMOTE != 0 => self.rv_remotes.push((exchange, description.to_owned())), PlaneOut::ExMsg { exchange, stream, flags, bytes } => self.ex_msgs.push((exchange, stream, flags, bytes.to_vec())), PlaneOut::UpCarrier { carrier, outbound } => self.push_up(0, carrier, outbound), PlaneOut::UpNew { exchange, carrier, outbound } => self.push_up(exchange, carrier, outbound), PlaneOut::UpMethod(m) => self.on_up(|u| u.method = Some(m.to_owned())), PlaneOut::UpPath(path) => self.on_up(|u| u.path = Some(path.to_owned())), PlaneOut::UpOriginPath => self.on_up(|u| u.origin = true), PlaneOut::Header(name, val) => self.on_up(|u| u.headers.push((name.to_owned(), val.to_vec()))), PlaneOut::UpBody(b) => self.on_up(|u| u.body.extend_from_slice(b)), PlaneOut::UpBodyUnchanged => self.on_up(|u| u.body.extend_from_slice(raw_body)), PlaneOut::BodyUnchanged => {} PlaneOut::UpEnd => self.open_up = false, PlaneOut::Lookup { flags, limit, key } => self.lookups.push((flags, limit, key.to_vec())), PlaneOut::Entitle { check, grant } => self.entitles.push((check, grant.to_owned())), PlaneOut::Store { flags, ttl_s, key, value } => self.writes.push(HeldWrite::Store(flags, key.to_vec(), value.to_vec(), ttl_s)), PlaneOut::Delete { flags, key } => self.writes.push(HeldWrite::Delete(flags, key.to_vec())), PlaneOut::Commit { check, ops } => self.writes.push(HeldWrite::Commit(check, ops.rest().to_vec())), PlaneOut::Signal { flags, key } => self.signals.push((flags, key.to_vec())), PlaneOut::Audit { verdict, action, resource } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } unit.plane_audits.push((verdict, action.to_owned(), resource.to_owned())); } PlaneOut::LedgerUnread { reason } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } let res = if reason == busbar_plugin_sdk::records::ledger::LU_TRUNCATED { "unread:truncated" } else { "unread:unreadable" }; unit.plane_audits.push((p::AUDIT_DEGRADED, "plane-usage-unread".to_owned(), res.to_owned())); } _ => {} }; let walked = match call { PlaneCall::Piece(from) => crate::exchange::walk_piece(plane, from, piece_flags, ans, &mut sink), _ => crate::exchange::walk(plane, call, ans, &mut sink), }; if let Err(why) = walked { self.clear_effects(); return Err(why); } else if let Some(run_ref) = staged_run { let mut rc = Vec::new(); for (c, m) in staged_usage { if matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } else if m > 0 { rc.push((c, m)); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } else if self.ledger.as_ref().is_some_and(|l| l.money_unavailable()) { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.push((run_ref, rc)); } else { for (c, m) in staged_usage { if !audit_cap || matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } } Ok(()) }
+        fn absorb_with(&mut self, plane: &Plane, call: PlaneCall, piece_flags: u32, raw_body: &[u8], ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { let (mut audit_cap, mut staged_usage, mut staged_run) = (false, Vec::new(), None); let mut sink = |item: PlaneOut<'_>| match item { PlaneOut::RunUsage(ru) => staged_run = Some(ru.run.to_owned()), PlaneOut::Ledger { thing, total_micros } => crate::exchange::stage_usage(&mut staged_usage, thing, total_micros), _ if audit_cap => {} PlaneOut::Forward { .. } => { self.forward = true; self.open_up = false; } PlaneOut::Want(p::W_MEMBER, FactRef::Text(m)) | PlaneOut::Fact(p::W_MEMBER, FactRef::Text(m)) => self.member = Some(m.to_owned()), PlaneOut::WakeAt(at) => self.wake_at = Some(at), PlaneOut::Finish => self.finish = true, PlaneOut::FinishClosed => { self.finish = true; self.session_closed = true; } PlaneOut::Rendezvous { exchange, flags, description } if flags & p::RV_REMOTE != 0 => self.rv_remotes.push((exchange, description.to_owned())), PlaneOut::ExMsg { exchange, stream, flags, bytes } => self.ex_msgs.push((exchange, stream, flags, SecureVec::from(bytes))), PlaneOut::UpCarrier { carrier, outbound } => self.push_up(0, carrier, outbound), PlaneOut::UpNew { exchange, carrier, outbound } => self.push_up(exchange, carrier, outbound), PlaneOut::UpMethod(m) => self.on_up(|u| u.method = Some(m.to_owned())), PlaneOut::UpPath(path) => self.on_up(|u| u.path = Some(path.to_owned())), PlaneOut::UpOriginPath => self.on_up(|u| u.origin = true), PlaneOut::Header(name, val) => self.on_up(|u| u.headers.push((name.to_owned(), val.to_vec()))), PlaneOut::UpBody(b) => self.on_up(|u| u.body.extend_from_slice(b)), PlaneOut::UpBodyUnchanged => self.on_up(|u| u.body.extend_from_slice(raw_body)), PlaneOut::BodyUnchanged => {} PlaneOut::UpEnd => self.open_up = false, PlaneOut::Lookup { flags, limit, key } => self.lookups.push((flags, limit, key.to_vec())), PlaneOut::Entitle { check, grant } => self.entitles.push((check, grant.to_owned())), PlaneOut::Store { flags, ttl_s, key, value } => self.writes.push(HeldWrite::Store(flags, key.to_vec(), value.to_vec(), ttl_s)), PlaneOut::Delete { flags, key } => self.writes.push(HeldWrite::Delete(flags, key.to_vec())), PlaneOut::Commit { check, ops } => self.writes.push(HeldWrite::Commit(check, ops.rest().to_vec())), PlaneOut::Signal { flags, key } => self.signals.push((flags, key.to_vec())), PlaneOut::Audit { verdict, action, resource } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } unit.plane_audits.push((verdict, action.to_owned(), resource.to_owned())); } PlaneOut::LedgerUnread { reason } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } let res = if reason == busbar_plugin_sdk::records::ledger::LU_TRUNCATED { "unread:truncated" } else { "unread:unreadable" }; unit.plane_audits.push((p::AUDIT_DEGRADED, "plane-usage-unread".to_owned(), res.to_owned())); } _ => {} }; let walked = match call { PlaneCall::Piece(from) => crate::exchange::walk_piece(plane, from, piece_flags, ans, &mut sink), _ => crate::exchange::walk(plane, call, ans, &mut sink), }; if let Err(why) = walked { self.clear_effects(); return Err(why); } else if let Some(run_ref) = staged_run { let mut rc = Vec::new(); for (c, m) in staged_usage { if matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } else if m > 0 { rc.push((c, m)); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } else if self.ledger.as_ref().is_some_and(|l| l.money_unavailable()) { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.push((run_ref, rc)); } else { for (c, m) in staged_usage { if !audit_cap || matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } } Ok(()) }
         fn admit_runs(&mut self, serving: &HeldServing, subject: Option<&str>, unit: &Unit) -> Result<(), String> { let Some(ref l) = self.ledger else { self.pending_runs.clear(); return Ok(()); }; while let Some((run_ref, rc)) = self.pending_runs.first().cloned() { if l.try_admit_and_meter_run(|| crate::exchange::apply_run_usage_classes(&serving.works, subject, &run_ref, rc, unit)).is_err() { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.remove(0); } Ok(()) }
     }
 }
@@ -2193,7 +2173,7 @@ async fn dial_http_up(
     let mut status_code: Option<u16> = None;
     let mut resp_headers: Vec<(String, Vec<u8>)> = Vec::new();
     let mut resp_header_bytes: usize = 0;
-    let mut resp_body: Vec<u8> = Vec::new();
+    let mut resp_body = SecureVec::new();
     let mut ended = false;
     let mut overflowed = false;
     let mut failed_err: Option<String> = None;
@@ -2654,7 +2634,7 @@ mod dtls_queue_tests {
             let _ = state.send_app(&datagram);
         }
         assert!(!state.connected, "nothing completed the handshake");
-        let held: usize = state.pending_app.iter().map(Vec::len).sum();
+        let held: usize = state.pending_app.iter().map(super::SecureVec::len).sum();
         assert!(
             state.pending_app.len() <= 64,
             "pending_app is capped by count: {} held",
@@ -2729,19 +2709,19 @@ mod dtls_migration_tests {
 
 #[cfg(test)]
 mod dtls_peer_verification_tests {
-    use super::{dtls_self_signed, t, DtlsCert, DtlsState};
+    use super::{dtls_self_signed, t, DtlsCert, DtlsState, SecureVec};
 
     const QUEUED: &[u8] = b"queued before the handshake completed";
 
     /// A gateway (DTLS server) holding the far end's last handshake flight, not yet polled: its next poll cycle
     /// yields `PeerCert` and `Connected` together. The certificates live as long as the associations using their keys.
-    struct Handshake {
-        gateway: DtlsState,
-        far: DtlsState,
-        _certs: [DtlsCert; 2],
+    pub(super) struct Handshake {
+        pub(super) gateway: DtlsState,
+        pub(super) far: DtlsState,
+        pub(super) _certs: [DtlsCert; 2],
     }
 
-    fn feed(state: &mut DtlsState, packets: &[Vec<u8>]) {
+    pub(super) fn feed(state: &mut DtlsState, packets: &[Vec<u8>]) {
         for packet in packets {
             state.dtls.handle_packet(packet).expect("a valid flight");
         }
@@ -2762,7 +2742,7 @@ mod dtls_peer_verification_tests {
     }
 
     /// Runs the handshake up to that last flight, with [`QUEUED`] sent by the gateway while it is in progress.
-    fn handshake(far_cert_matches: bool) -> Handshake {
+    pub(super) fn handshake(far_cert_matches: bool) -> Handshake {
         let gateway_cert = dtls_self_signed().expect("the gateway's certificate");
         let far_cert = dtls_self_signed().expect("the far end's certificate");
         let pin = |cert: &DtlsCert| busbar_crypto::sha256(cert.der()).to_vec();
@@ -2805,7 +2785,16 @@ mod dtls_peer_verification_tests {
         assert_eq!(app_records(&polled.packets), 1, "the queue is flushed");
         assert!(matching.gateway.pending_app.is_empty());
         feed(&mut matching.far, &polled.packets);
-        assert_eq!(matching.far.poll().app_data, [QUEUED]);
+        assert_eq!(
+            matching
+                .far
+                .poll()
+                .app_data
+                .iter()
+                .map(SecureVec::as_slice)
+                .collect::<Vec<_>>(),
+            [QUEUED]
+        );
         let again = matching.gateway.poll().packets;
         assert_eq!(app_records(&again), 0, "it is flushed exactly once");
 
@@ -2838,7 +2827,9 @@ mod dtls_peer_verification_tests {
             _certs,
         } = handshake(true);
         let sent: Vec<Vec<u8>> = (0u8..40).map(|n| vec![n; 1000]).collect();
-        gateway.pending_app.extend(sent.iter().cloned());
+        gateway
+            .pending_app
+            .extend(sent.iter().map(|v| SecureVec::from(v.as_slice())));
         let polled = gateway.poll();
         assert!(
             gateway.pending_app.is_empty(),
@@ -2848,7 +2839,7 @@ mod dtls_peer_verification_tests {
         let mut heard = Vec::new();
         for packet in &polled.packets {
             feed(&mut far, std::slice::from_ref(packet));
-            heard.extend(far.poll().app_data);
+            heard.extend(far.poll().app_data.into_iter().map(SecureVec::into_vec));
         }
         assert_eq!(heard.len(), 41, "every record arrives");
         assert_eq!(heard[0], QUEUED);
@@ -2888,3 +2879,7 @@ mod dtls_peer_verification_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "rendezvous_wipe_tests.rs"]
+mod wipe_tests;

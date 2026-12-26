@@ -254,10 +254,10 @@ pub trait Respond {
 }
 
 /// What the caller's side of an upgraded connection did, as the relay is told it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Msg {
     /// One piece of a message: MSG_TEXT or MSG_BINARY on every piece, MSG_FIN on its last.
-    Message { flags: u32, bytes: Vec<u8> },
+    Message { flags: u32, bytes: SecureVec },
     /// The caller closed in order.
     Closed,
     /// The caller is gone without closing.
@@ -265,6 +265,7 @@ pub enum Msg {
     /// The node drains: the session ends as a restart.
     Draining,
 }
+impl_one! { impl Eq for Msg {} impl PartialEq for Msg { fn eq(&self, o: &Self) -> bool { match (self, o) { (Self::Message { flags: a, bytes: x }, Self::Message { flags: b, bytes: y }) => a == b && x.as_slice() == y.as_slice(), (Self::Closed, Self::Closed) | (Self::Gone, Self::Gone) | (Self::Draining, Self::Draining) => true, _ => false } } } }
 
 /// The engine's side of a request.
 pub trait Exchange: Send + Sync + 'static {
@@ -856,7 +857,7 @@ struct Inbox {
 
 impl_one! {
     fn write_slab_head(dst: &mut Vec<u8>, slab: busbar_plugin_sdk::slab::ValidatedSlab<'_>) { clear_wiped(dst); let bound = busbar_plugin_sdk::slab::slab_head_encoded_bound(slab); if dst.capacity() < bound { *dst = vec![0u8; bound.max(256)]; } else { dst.resize(bound, 0); } let mut w = busbar_plugin_sdk::records::Fixed::new(dst.as_mut_slice()); if busbar_plugin_sdk::slab::encode_slab_head_fixed(slab, &mut w).is_ok() { let len = w.len(); dst.truncate(len); } else { clear_wiped(dst); } }
-    fn slab_head_to_vec(slab: busbar_plugin_sdk::slab::ValidatedSlab<'_>) -> Vec<u8> { let mut v = Vec::new(); write_slab_head(&mut v, slab); v }
+    fn slab_head_to_secure(slab: busbar_plugin_sdk::slab::ValidatedSlab<'_>) -> SecureVec { let mut v = SecureVec::zeroed(busbar_plugin_sdk::slab::slab_head_encoded_bound(slab)); let mut w = busbar_plugin_sdk::records::Fixed::new(&mut v); if busbar_plugin_sdk::slab::encode_slab_head_fixed(slab, &mut w).is_ok() { let len = w.len(); v.truncate(len); } else { v.clear(); } v }
 }
 
 impl Inbox {
@@ -1100,21 +1101,8 @@ impl Inbox {
     }
 }
 
-fn take_ws_event(
-    event: Event<'_>,
-    queue: &mut VecDeque<Msg>,
-    ws_closed: &mut bool,
-    ws_gone: &mut bool,
-) {
-    match event {
-        Event::Body { flags, bytes, .. } => queue.push_back(Msg::Message {
-            flags,
-            bytes: bytes.to_vec(),
-        }),
-        Event::End(_) => *ws_closed = true,
-        Event::Reset(_, _) => *ws_gone = true,
-        _ => {}
-    }
+impl_one! {
+    fn take_ws_event(event: Event<'_>, queue: &mut VecDeque<Msg>, ws_closed: &mut bool, ws_gone: &mut bool) { match event { Event::Body { flags, bytes, .. } => queue.push_back(Msg::Message { flags, bytes: SecureVec::from(bytes) }), Event::End(_) => *ws_closed = true, Event::Reset(_, _) => *ws_gone = true, _ => {} } }
 }
 
 #[derive(Default)]
@@ -2680,16 +2668,16 @@ impl_one! {
 /// Owned upstream session event for borrow-free `select!` in duplex relay loops.
 #[derive(Debug)]
 pub enum UpEvent {
-    Head { end: bool, head: Vec<u8> },
-    Body { flags: u32, bytes: Vec<u8> },
-    Trailers(Vec<u8>),
+    Head { end: bool, head: SecureVec },
+    Body { flags: u32, bytes: SecureVec },
+    Trailers(SecureVec),
     End,
     Reset(bool),
 }
 
 impl_one! {
     /// Keeps `event` owned in `events`.
-    fn up_events(event: Event<'_>, events: &mut Vec<UpEvent>) { match event { Event::Head { end, head, .. } => events.push(UpEvent::Head { end, head: head.rest().to_vec() }), Event::SlabHead { end, slab, .. } => events.push(UpEvent::Head { end, head: slab_head_to_vec(slab) }), Event::Whole { end, head, body, .. } => { events.push(UpEvent::Head { end: false, head: head.rest().to_vec() }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: body.to_vec() }); }; if end { events.push(UpEvent::End); } } Event::SlabWhole { end, slab, body, .. } => { events.push(UpEvent::Head { end: false, head: slab_head_to_vec(slab) }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: body.to_vec() }); }; if end { events.push(UpEvent::End); } } Event::Body { flags, bytes, .. } => events.push(UpEvent::Body { flags, bytes: bytes.to_vec() }), Event::Trailers { pairs, .. } => events.push(UpEvent::Trailers(pairs.rest().to_vec())), Event::End(_) => events.push(UpEvent::End), Event::Reset(_, np) => events.push(UpEvent::Reset(np)), Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) | Event::Full(_) | Event::Writable(_) => {} } }
+    fn up_events(event: Event<'_>, events: &mut Vec<UpEvent>) { match event { Event::Head { end, head, .. } => events.push(UpEvent::Head { end, head: SecureVec::from(head.rest()) }), Event::SlabHead { end, slab, .. } => events.push(UpEvent::Head { end, head: slab_head_to_secure(slab) }), Event::Whole { end, head, body, .. } => { events.push(UpEvent::Head { end: false, head: SecureVec::from(head.rest()) }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: SecureVec::from(body) }); }; if end { events.push(UpEvent::End); } } Event::SlabWhole { end, slab, body, .. } => { events.push(UpEvent::Head { end: false, head: slab_head_to_secure(slab) }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: SecureVec::from(body) }); }; if end { events.push(UpEvent::End); } } Event::Body { flags, bytes, .. } => events.push(UpEvent::Body { flags, bytes: SecureVec::from(bytes) }), Event::Trailers { pairs, .. } => events.push(UpEvent::Trailers(SecureVec::from(pairs.rest()))), Event::End(_) => events.push(UpEvent::End), Event::Reset(_, np) => events.push(UpEvent::Reset(np)), Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) | Event::Full(_) | Event::Writable(_) => {} } }
 }
 
 impl Upstream {
