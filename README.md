@@ -4,126 +4,111 @@
 
 <h1 align="center">Busbar</h1>
 
-<p align="center"><a href="http://www.GetBusbar.com?utm_source=github.com">GetBusbar.com</a></p>
+<p align="center"><strong>The self-hosted execution boundary for AI systems, in one Rust binary.</strong><br>
+Point any SDK at one URL, reach any model, MCP tool, or A2A agent, keep provider credentials at the boundary, and keep serving when an upstream does not.</p>
 
 <p align="center">
-  <strong>The self-hosted execution boundary for AI systems.</strong><br>
-  Control where AI can go, what it may use, what authority it receives,
-  what it may cost, and what evidence is retained—before it acts.
+  <a href="https://github.com/GetBusbar/busbar/releases"><img src="https://img.shields.io/github/v/release/GetBusbar/busbar?style=flat-square&logo=github&label=release&color=0A66C2" alt="Release"></a>
+  <a href="https://hub.docker.com/r/getbusbar/busbar"><img src="https://img.shields.io/docker/pulls/getbusbar/busbar?style=flat-square&logo=docker&logoColor=white&label=docker%20pulls&color=2496ED" alt="Docker Pulls"></a>
+  <a href="https://hub.docker.com/r/getbusbar/busbar"><img src="https://img.shields.io/docker/image-size/getbusbar/busbar?sort=semver&style=flat-square&logo=docker&logoColor=white&label=image&color=0EA5E9" alt="Image Size"></a>
+  <a href="https://www.bestpractices.dev/projects/14739"><img src="https://www.bestpractices.dev/projects/14739/badge" alt="OpenSSF Best Practices"></a>
+  <a href="https://getbusbar.com/security/"><img src="https://img.shields.io/badge/provenance-Cosign%20%2B%20SLSA-6366F1?style=flat-square&logo=sigstore&logoColor=white" alt="Cosign + SLSA Provenance"></a>
 </p>
-
 <p align="center">
-<a href="https://github.com/GetBusbar/busbar/actions/workflows/ci.yml"><img src="https://github.com/GetBusbar/busbar/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-<a href="https://codecov.io/gh/GetBusbar/busbar"><img src="https://codecov.io/gh/GetBusbar/busbar/branch/main/graph/badge.svg" alt="Coverage"></a>
-<a href="https://github.com/GetBusbar/busbar/releases"><img src="https://img.shields.io/github/v/release/GetBusbar/busbar?include_prereleases" alt="Release"></a>
-<a href="https://hub.docker.com/r/getbusbar/busbar"><img src="https://img.shields.io/docker/image-size/getbusbar/busbar?sort=semver&label=image" alt="Image size"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache 2.0"></a>
-<a href="https://getbusbar.com"><img src="https://img.shields.io/badge/website-getbusbar.com-0A66C2" alt="Website"></a>
-<a href="https://discord.com/invite/nnK5evXERp"><img src="https://img.shields.io/badge/Discord-join%20chat-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://github.com/GetBusbar/busbar"><img src="https://img.shields.io/badge/Rust-single%20binary-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust single binary"></a>
+  <a href="https://github.com/GetBusbar/busbar-plane-llm"><img src="https://img.shields.io/badge/protocols-36%20LLM%20%C2%B7%20MCP%20%C2%B7%20A2A%20%C2%B7%20Decisions%20%C2%B7%20Streams-10B981?style=flat-square" alt="Protocols: 36 LLM, MCP, A2A, Decisions, Streams"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2563EB?style=flat-square" alt="License: Apache 2.0"></a>
+  <a href="https://getbusbar.com/docs/"><img src="https://img.shields.io/badge/docs-getbusbar.com-0A66C2?style=flat-square&logo=bookstack&logoColor=white" alt="Docs"></a>
+  <a href="https://discord.com/invite/nnK5evXERp"><img src="https://img.shields.io/badge/Discord-community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
-
-Busbar sits between AI applications and the destinations they can reach:
 
 ```text
-Applications and agents → Busbar → Models, MCP tools, and A2A agents
+Applications and agents → Busbar → Models (36 pairs), MCP tools, A2A agents, Decisions, and Realtime streams
 ```
-
-For traffic routed through Busbar, operators can verify, govern, route,
-and record model calls, tool use, and agent delegation before they reach
-approved destinations.
-
-Busbar is a self-hosted, customer-operated static Rust binary. It keeps
-provider credentials at the boundary, preserves supported native SDK
-workflows, and puts policy, budgets, routing, resilience, and execution
-evidence in one enforcement point.
-
-> **What this README demonstrates today:** Busbar's model execution
-> plane—native provider protocols, credential boundary, routing,
-> budgets, resilience, and audit evidence. MCP tool governance and A2A
-> agent trust use the same execution-boundary model.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/matrix-dark.svg">
   <img src="assets/readme/matrix-light.svg" alt="Six by six matrix of ingress protocol against upstream protocol. All 36 pairs served. The same-protocol diagonal is forwarded byte for byte.">
 </picture>
 
-Six model wire protocols, first class on both sides: OpenAI, OpenAI
-Responses, Anthropic, Gemini, Cohere, and Bedrock Converse.
+Six model wire protocols, first class on both sides: OpenAI, OpenAI Responses, Anthropic, Gemini, Cohere, and Bedrock Converse, plus Realtime voice and media over WebRTC, WebSocket, and Twilio Media Streams. Full matrix: [protocols](https://github.com/GetBusbar/busbar-plane-llm/blob/dev/docs/protocols.md).
 
-Same-protocol routes are byte-for-byte identical to calling the provider
-directly, because Busbar forwards the original request bytes rather than
-re-serializing them. Cross-protocol routes translate modelled fields into
-the target provider's native shape.
+Same-protocol routes are byte-for-byte identical to calling the provider directly, because Busbar forwards your original bytes rather than re-serializing them. Cross-protocol, every modelled field arrives in the target's native shape.
 
-Self-hosted, always. No hosted service, no signup, and nothing phones
-home. Provider credentials stay in your infrastructure, at the
-enforcement boundary.
+### Five execution planes, one boundary
+
+In **Busbar 1.6.0**, the same single-binary enforcement boundary ships **five compiled-in execution planes** alongside **modular signed plugins** (all admitted through one Ed25519-signed memory ABI):
+
+- **Models (`llm` / `pools:`):** Six native model wire protocols on both ingress and upstream (OpenAI Chat, OpenAI Responses, Anthropic, Gemini, Cohere v2, Bedrock Converse), covering all 36 protocol pairs. Same-protocol traffic streams byte for byte; cross-protocol requests translate through a superset IR so native features survive wherever the target supports them. Weighted pools, fault-attributed circuit breaking, pre-first-byte in-flight failover, virtual keys, and hierarchical group spend budgets run on one hot path ([protocols](https://github.com/GetBusbar/busbar-plane-llm/blob/dev/docs/protocols.md)).
+- **MCP tools (`mcp` / `tools:`):** Governs Model Context Protocol tool servers at the network boundary with caller grants, OAuth 2.1 and OIDC caller connections, and pinned tool schemas. Schema-drift quarantine blocks silent tool-definition changes until reviewed, per-tool approval gates and budgets bound execution before a tool runs, and verified failover pools reroute across identical deployments only when their approved schema digests match ([MCP guide](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)).
+- **A2A agents (`a2a` / `agents:`):** Fronts external Agent2Agent servers over JSON-RPC, HTTP+JSON (A2A 0.3 and 1.0), and gRPC (A2A 1.0) with agent-card verification and SPKI pinning. Busbar keeps caller push-notification webhooks and credentials off remote agents by proxying callbacks through its own SSRF-guarded push queue, tracks task ownership per caller scope, and pins accepted tasks to the member that accepted them ([A2A guide](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md)).
+- **Decisions (`decisions` / `decisions:`):** Routes and meters structured decision and classification traffic (`jev`, `nanojev`, `openai-decisions`, opt-in `gemini-decisions`, and versioned `/busbar/decisions/v1/classify`) through the same provider catalog, auth bindings, rate cards, and policy hooks as model traffic. Supports JSON and multipart image payloads while billing exact micro-unit decision counts and token usage ([Decisions guide](https://github.com/GetBusbar/busbar-plane-decisions/blob/main/docs/decisions.md)).
+- **Realtime and voice streams (`streaming` / `streams:`):** Runs live, bidirectional voice and realtime sessions across OpenAI Realtime (WebSocket, browser WebRTC SDP calls, ephemeral tickets, and sideband sockets), Gemini Live, and Twilio Media Streams telephony (8 kHz u-law). Bridges callers and backends across dialects with automatic sample-rate transcoding, enforces locked server-side session instructions and duration ceilings (up to 3,600 seconds), and meters every turn and audio second at the boundary ([Voice guide](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md)).
+- **Modular signed plugins:** Seven plugin kinds (`store`, `secret`, `auth`, `hook`, `export`, `plane`, `transport`) share one Ed25519-signed `.tar.gz` artifact format, one memory ABI (`busbar_plugin`), and one fail-closed loader. Extend the binary with durable stores, secret managers, OIDC / FAPI 2.0 / DPoP auth, policy hooks, telemetry exporters, or gRPC and WebSocket transports without recompiling ([plugins](docs/plugins.md)).
+
+Self-hosted, always. No hosted service, no signup, nothing phones home. Provider credentials stay in your config, inside your infrastructure, at the enforcement boundary.
 
 ---
 
-## Built for the governed hot path
+## The numbers
 
-An enforcement boundary only works if teams can deploy it on every
-governed request path. Busbar is designed to make the decision in the
-path without becoming the bottleneck.
-
+<!-- onthebench:numbers:start -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/perf-dark.svg">
-  <img src="assets/readme/perf-light.svg" alt="73 microseconds added latency p50, 65.1 microseconds of gateway CPU per request, 67,837 requests per second sustained with zero failures.">
+  <img src="assets/readme/perf-light.svg" alt="81 microseconds added latency p50, 71.1 microseconds of gateway CPU per request, 61,336 requests per second sustained with zero failures.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/memory-dark.svg">
-  <img src="assets/readme/memory-light.svg" alt="Resident set size flat at 7.3 MiB idle, 22.4 MiB under sustained load, returning to 16.1 MiB when the load stops.">
+  <img src="assets/readme/memory-light.svg" alt="Resident set size flat at 7.4 MiB idle, 21.5 MiB steady state under sustained load, returning to 16.1 MiB when the load stops.">
 </picture>
 
-*Busbar 1.5.1, AWS m7g.4xlarge (Graviton3), 4-core pin, measured 2026-08-03. Same-protocol OpenAI cell. Across all 36 cells idle stayed between 7.32 and 7.42 MiB.*
+*Published baseline: Busbar 1.5.5, AWS m7g.4xlarge (Graviton3), 4-core pin, measured 2026-12-26 (same-protocol OpenAI cell; across all 36 cells idle stayed between 7.41 and 7.45 MiB). Updated Busbar 1.6.0 benchmark numbers will replace this baseline once the 1.6.0 release run publishes. Live benchmark series and methodology: [getbusbar.com/performance](https://getbusbar.com/performance/).*
+<!-- onthebench:numbers:end -->
 
 ---
 
-## A boundary, not just a proxy
+<!-- onthebench:field:start -->
+## Why not LiteLLM, Kong or Bifrost
+
+Most gateways ask you to pick between protocol breadth, raw overhead, and operational simplicity. Python gateways add hundreds of megabytes of dependencies and millisecond latency; general API gateways bolt LLM plugins onto proxies that were never designed for streaming model protocols or tool-contract governance; narrower proxies cover only a handful of wire pairs. Busbar puts all 36 native model protocol pairs, five governed execution planes, and fault-attributed failover inside one Rust binary with sub-100 µs p99 overhead.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/field-dark.svg">
-  <img src="assets/readme/field-light.svg" alt="Wire protocol pairs served, idle resident memory and container image size, comparing Busbar with LiteLLM, Kong and Portkey.">
+  <img src="assets/readme/field-light.svg" alt="Wire protocol pairs served, idle resident memory and container image size, comparing Busbar with LiteLLM, Kong and Bifrost.">
 </picture>
 
-| | Busbar | LiteLLM&nbsp;Py | LiteLLM&nbsp;Rust | Kong | Portkey |
+| | Busbar *(1.5.5 baseline)* | LiteLLM&nbsp;Py 1.115.1 | LiteLLM&nbsp;Rust 1.115.1 | Kong 3.9.5 | Bifrost 2.9.2 |
 |---|---|---|---|---|---|
-| Wire protocol pairs served, of 36 | **36** | 8 | 1 | 4 | 8 |
-| Added latency p99, µs | **82** | 8,221 | 106 | 389 | 3,720 |
-| CPU per request at c=8, µs | **65** | 6,775 | 89 | 210 | 1,486 |
-| Requests/sec, zero failures | **67,837** | 170 | 48,354 | 22,418 | 855 |
-| Time to first token p50, µs | **129** | 9,088 | 181 | 105,907 | 27,908 |
-| Idle resident memory | **7.3 MiB** | 1,080 MiB | 253 MiB | 403 MiB | 124 MiB |
+| Wire protocol pairs served, of 36 | **36** | 26 | 1 | 7 | 34 |
+| Added latency p99, µs | **91** | 18,220 | 1,493 | 408 | 958 |
+| CPU per request at c=8, µs | **71** | 17,083 | 1,550 | 225 | 902 |
+| Requests/sec, zero failures | **61,336** | 63 | 2,568 | 22,208 | 4,540 |
+| Time to first token p50, µs | **158** | 18,310 | 1,717 | 105,866 | 781 |
+| Idle resident memory | **7.4 MiB** | 841 MiB | 95.4 MiB | 405 MiB | 167 MiB |
 
 | | Container image | Install |
 |---|---|---|
-| Busbar | **5.74 MiB**, 3 layers | one **12.39 MiB** binary, no runtime |
+| Busbar | **5.74 MiB**, 3 layers *(1.5.x scratch image; 1.6.0 uses a glibc base for runtime plugin loading)* | one **12.39 MiB** binary *(1.5.x baseline)* |
 | LiteLLM | 360.77 MiB, 21 layers | **558 MiB** across 107 packages |
 
-Measured 2026-08-03 on an m7g.4xlarge pinned to 4 cores. Image sizes are compressed registry layers for `getbusbar/busbar:latest` and `ghcr.io/berriai/litellm:main-latest`, linux/amd64.
+Measured 2026-12-26 on an m7g.4xlarge pinned to 4 cores, published at [onthebench.ai](https://onthebench.ai) (1.6.0 release measurements will refresh the Busbar column upon publication). Image sizes are compressed registry layers for `getbusbar/busbar:latest` and `ghcr.io/berriai/litellm:main-latest`, linux/amd64.
 
-Busbar overlaps with AI gateways on protocol support, routing, and
-resilience. Its direction is broader: it is the customer-operated
-enforcement point for AI execution, beginning with model traffic and
-extending to governed tool and agent access.
+Four things we will say against ourselves:
 
-Three things we will say against ourselves:
+- **LiteLLM's provider catalogue is far larger than ours**, and if you want an in-process Python router library or out-of-the-box presets for niche providers, that is a real reason to pick it. The protocol row above counts ingress-to-upstream *wire protocol* pairs, not provider presets (any OpenAI-compatible provider is still a YAML entry in your own `providers.yaml`).
+- **LiteLLM Rust has a small footprint** (`95.4 MiB` idle) and is moving quickly, though its streaming and cross-protocol surface is still narrow (`1/36` pairs).
+- **Kong is a general API gateway** with a mature non-AI plugin ecosystem and an LLM plugin bolted on. That is why its streaming row reads 106 ms while Busbar reads 158 µs, and why Kong makes more sense when you specifically want one traditional REST ingress proxy.
+- **Bifrost covers 34/36 protocol pairs in Go**, with a larger memory footprint (`167 MiB` idle) and ~11x higher p99 added latency (`958 µs` vs `91 µs`) on this workload.
+<!-- onthebench:field:end -->
 
-- **LiteLLM's provider catalogue is far larger than ours**, and that is a real reason to pick it. The coverage row counts ingress-to-upstream *wire protocol* pairs, not providers.
-- **LiteLLM Rust is early beta** with a deliberately narrow surface, and its overhead is the same class as ours. The difference there is scope, not speed.
-- **Kong is a general API gateway** with an LLM plugin bolted on. That is why its streaming row reads 106 ms and ours reads 129 µs.
-
-Every cell is published with its own verdict and reason at [onthebench.ai](https://onthebench.ai). The harness is open source, so you can disagree with it in public. &nbsp; [Busbar vs LiteLLM](https://getbusbar.com/docs/vs-litellm/)
+Every cell is published with its own verdict and reason at [onthebench.ai](https://onthebench.ai). The harness is open source, so you can disagree with it in public. &nbsp; [Busbar vs LiteLLM](https://getbusbar.com/vs/litellm/) &nbsp;·&nbsp; [Performance](https://getbusbar.com/performance/)
 
 ---
 
-## Put the boundary in the path
+## Two lines
 
-Your application already speaks one of these protocols. Change the base
-URL and key; Busbar becomes the point where model destinations,
-credentials, routing, budgets, and execution evidence are controlled.
+Your app already speaks one of those six protocols. Change the base URL and the key, and the model name becomes a config value instead of a code dependency.
 
 ```diff
 - client = OpenAI(api_key=OPENAI_KEY)
@@ -166,18 +151,15 @@ client = boto3.client("bedrock-runtime", region_name="us-east-1",
 client.converse(modelId="fast", messages=[{"role": "user", "content": [{"text": "Hi"}]}])
 ```
 
-Every one of these was run against Busbar 1.5.3 while writing this file. Full route and auth reference: [Protocols](https://getbusbar.com/docs/protocols/).
+Every one of these was run against Busbar 1.6.0 while writing this file. Full route and auth reference: [Protocols](https://github.com/GetBusbar/busbar-plane-llm/blob/dev/docs/protocols.md).
 
 </details>
 
 ---
 
-## Model routing and resilience
+## Pools, weights and failover
 
-Model routing is one execution-plane capability. A pool is a weighted
-group of lanes that share a circuit breaker; a lane that fails before
-the first byte is replaced mid-request, and the breaker attributes the
-fault so a bad key benches one lane instead of tripping a healthy one.
+This is the part you cannot easily build yourself. A pool is a weighted group of lanes that share a circuit breaker; a lane that fails before the first byte is replaced mid-request, and the breaker attributes the fault so a bad key benches one lane instead of tripping a healthy one.
 
 ```yaml
 providers:
@@ -185,12 +167,11 @@ providers:
   openai:          { api_key: { env: OPENAI_KEY } }
   bedrock:         { api_key: { env: AWS_KEYPAIR } }   # ACCESS_KEY_ID:SECRET_ACCESS_KEY
 
-models:
-  claude:      { provider: anthropic, upstream_model: claude-sonnet-4-5, max_concurrent: 40 }
-  gpt:         { provider: openai,    upstream_model: gpt-4o,            max_concurrent: 40 }
-  claude-aws:  { provider: bedrock,   upstream_model: "anthropic.claude-3-5-sonnet-20241022-v2:0" }
-
 pools:
+  models:
+    claude:      { provider: anthropic, upstream_model: claude-sonnet-4-5, max_concurrent: 40 }
+    gpt:         { provider: openai,    upstream_model: gpt-4o,            max_concurrent: 40 }
+    claude-aws:  { provider: bedrock,   upstream_model: "anthropic.claude-3-5-sonnet-20241022-v2:0" }
   fast:
     members:
       - { model: claude,     weight: 8 }   # 80 percent of traffic
@@ -204,7 +185,7 @@ pools:
       max_hops: 2
 ```
 
-Your client never sees the hop, because the hop happens before the first byte reaches it, even on a streaming request. Once that first byte is out Busbar does not switch providers under your client: it records the fault against that lane and ends the stream with an error event, and the client retries. The state machine, the fault classes and the recovery probe are in [Reliability](https://getbusbar.com/docs/reliability/).
+Your client never sees the hop, because the hop happens before the first byte reaches it, even on a streaming request. Once that first byte is out, Busbar records the fault against that lane and ends the stream with an error event so the client retries cleanly. The state machine, fault classes, and recovery probe are in [Reliability](https://getbusbar.com/docs/reliability/).
 
 ---
 
@@ -213,14 +194,22 @@ Your client never sees the hop, because the hop happens before the first byte re
 One binary and one YAML file. No interpreter, no database, no sidecar.
 
 ```bash
-curl -fsSL https://getbusbar.com/install.sh | sh      # busbar + providers.yaml into ./
+curl -fsSL https://getbusbar.com/install.sh | sh      # verified busbar binary + providers.yaml into ./
 
 cat > config.yaml <<'EOF'
+config_version: 1
+listen: "127.0.0.1:8080"                              # loopback: plaintext is accepted without a TLS block
+store: { module: memory }
+auth:                                                 # open local trial; use chain: [keys] before exposing the port
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": { allowed_pools: ["*"] }
 providers:
-  anthropic: { api_key: { env: ANTHROPIC_KEY } }   # the NAME of the env var, never the key
-models:
-  claude: { provider: anthropic, upstream_model: claude-sonnet-4-5 }
+  anthropic: { api_key: { env: ANTHROPIC_KEY } }      # the NAME of the env var, never the key
 pools:
+  models:
+    claude: { provider: anthropic, upstream_model: claude-sonnet-4-5 }
   fast:
     members:
       - { model: claude, weight: 1 }
@@ -236,40 +225,55 @@ curl -s localhost:8080/v1/chat/completions -H 'content-type: application/json' \
 Or the container, which ships a bootable default config, so one line is the whole thing:
 
 ```bash
-docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN getbusbar/busbar
+docker run --rm -p 127.0.0.1:8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 getbusbar/busbar   # SHA-256 (hex) of your admin token
 ```
 
-`busbar --validate` parses your config and every provider reference and exits non-zero on anything wrong, with no server, no network and no state, so it belongs in CI. Full walkthrough: [Getting started](https://getbusbar.com/docs/getting-started/).
+`busbar --validate` checks the selected config, provider catalog, plugin declarations and local artifacts, and built-in `env:` / `file:` secret references with no server, no network, and no state, so it belongs in CI. Full walkthrough: [Getting started](https://getbusbar.com/docs/getting-started/).
+
+Runs on x86_64 and 64-bit ARM Linux, macOS (Apple silicon and x86_64), Windows (x86_64), and Docker. On ARM Linux the unsuffixed archive runs on ARMv8.0 and newer, including Raspberry Pi 4; the installer selects `-armv8.1` when the CPU reports LSE atomics. The default `linux/arm64` Docker image ships the ARMv8.1 (`+lse`) build, and a separate `:<version>-armv8.0` tag supports ARMv8.0-only hosts. The Busbar Enterprise FIPS edition is available for Linux (x86_64 and aarch64) using the validated AWS-LC FIPS 3.1.0 module (CMVP #5314).
+
+### Persistence & plugins
+
+A `store:` block is optional in 1.6.0: with none, stateful features (admin-minted virtual keys, group limits, priced usage, OAuth 2.1 issuer) are refused by name at boot (`BUSBAR-3120`). `store: { module: memory }` keeps state in RAM and resets on restart. For durable keys, ledgers, hash-chained audit logs, and admin config overlays, drop in a signed `kind: store` plugin (SQLite, PostgreSQL, etc.) under `plugins:`: signed plugins load at runtime on Linux, macOS, and Windows ([plugins](docs/plugins.md#plugins)).
 
 ---
 
 ## Kubernetes
 
-One container, no sidecar, nothing to run beside it. The image is 5.74 MiB compressed and the process idles at 7.3 MiB, both stamped in the comparison below, so it fits a 32Mi request and a 128Mi limit with room to spare.
+One container, no sidecar, nothing to run beside it. Install with Helm ([chart source](https://github.com/GetBusbar/busbar-deploy-helm) · [Kubernetes guide](https://getbusbar.com/docs/deploy/kubernetes/)):
 
 ```bash
-helm repo add busbar https://getbusbar.github.io/helm-charts
+helm repo add busbar https://getbusbar.com/helm
 helm install busbar busbar/busbar -f my-values.yaml
 ```
 
 <details>
 <summary><strong>Plain Deployment, Service and ConfigMap, without Helm</strong></summary>
 
+<!-- doc-check: startup-probe -->
 ```yaml
 apiVersion: v1
 kind: ConfigMap
 metadata: { name: busbar-config }
 data:
   config.yaml: |
+    config_version: 1
     listen: "0.0.0.0:8080"
+    listen_insecure_transport: { accept: [plaintext], reason: "cluster-internal HTTP trial" }
     config: { locked: true }          # GitOps: config changes ship as a new ConfigMap
+    store: { module: memory }         # ephemeral RAM; drop in a store plugin for durability
+    auth:
+      chain: [anonymous]
+      role_bindings:
+        anonymous:
+          "*": { allowed_pools: [fast] }
     providers:
       anthropic: { api_key: { env: ANTHROPIC_KEY } }
       openai:    { api_key: { env: OPENAI_KEY } }
-    models:
-      claude: { provider: anthropic, upstream_model: claude-sonnet-4-5, max_concurrent: 20 }
-      gpt:    { provider: openai,    upstream_model: gpt-4o,            max_concurrent: 20 }
     pools:
+      models:
+        claude: { provider: anthropic, upstream_model: claude-sonnet-4-5, max_concurrent: 20 }
+        gpt:    { provider: openai,    upstream_model: gpt-4o,            max_concurrent: 20 }
       fast:
         members:
           - { model: claude, weight: 8 }
@@ -284,16 +288,23 @@ spec:
   template:
     metadata: { labels: { app: busbar } }
     spec:
+      # 29s by default: 3s live media sessions + 20s drain + 6s exit handover. Add your
+      # shutdown.deregister_delay, if you set one, and a margin.
+      terminationGracePeriodSeconds: 40
       containers:
         - name: busbar
-          image: getbusbar/busbar:1.5.3
+          image: getbusbar/busbar@sha256:<index digest>   # signed release digest: docs/verify.md
           env:
             - { name: BUSBAR_CONFIG, value: /etc/busbar/config.yaml }
           envFrom:
-            - secretRef: { name: busbar-keys }     # ANTHROPIC_KEY, OPENAI_KEY
+            - secretRef: { name: busbar-keys }            # ANTHROPIC_KEY, OPENAI_KEY
           ports: [ { name: http, containerPort: 8080 } ]
-          readinessProbe: { httpGet: { path: /healthz, port: http } }
-          livenessProbe:  { httpGet: { path: /healthz, port: http } }
+          # No listener is bound while a replica waits on another's first start of a shared store:
+          # the startup budget must cover it (docs/operations.md "First start with several
+          # replicas"; raise it for the one-time 1.5.5 upgrade boot).
+          startupProbe:   { httpGet: { path: /livez, port: http }, periodSeconds: 10, failureThreshold: 100 }
+          readinessProbe: { httpGet: { path: /readyz, port: http } }
+          livenessProbe:  { httpGet: { path: /livez, port: http } }
           resources:
             requests: { cpu: 100m, memory: 32Mi }
             limits:   { memory: 128Mi }
@@ -304,7 +315,7 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ ALL ] }
           volumeMounts:
-            - { name: config, mountPath: /etc/busbar, readOnly: true }
+            - { name: config, mountPath: /etc/busbar/config.yaml, subPath: config.yaml, readOnly: true }
       volumes:
         - name: config
           configMap: { name: busbar-config }
@@ -317,35 +328,28 @@ spec:
   ports: [ { name: http, port: 80, targetPort: http } ]
 ```
 
-`config: { locked: true }` is what lets the root filesystem be read-only: a mutable config needs a writable overlay path and Busbar refuses to boot without one. This Service is cluster-internal and the data plane has no auth chain, so turn on virtual keys before you expose it ([Governance](https://getbusbar.com/docs/guides/governance/)).
+`config: { locked: true }` declares this deployment immutable through the admin API. This cluster-internal Service admits anonymous callers to the `fast` pool; enable TLS and virtual keys before exposing it ([Governance](https://getbusbar.com/docs/guides/governance/)).
 
 </details>
 
 ---
 
-## What Busbar governs
+## What else is in the box
 
-Busbar's model execution plane includes native protocol support,
-provider credentials at the boundary, virtual keys, group budgets and
-spend tracking, weighted routing, per-lane concurrency caps,
-fault-attributed circuit breaking, in-flight failover, native TLS and
-mTLS, Prometheus and OTLP telemetry, and per-request audit webhooks.
+Fault-attributed circuit breaking and in-flight failover, weighted pools with sticky routing and per-lane concurrency caps, native TLS and mTLS with no reverse proxy in front, virtual keys and OAuth 2.1 / OIDC / FAPI 2.0 / DPoP auth with group budgets and spend tracking, MCP tool governance, A2A agent trust, structured decisions and live voice/realtime streaming, built-in and out-of-process policy hooks, hash-chained tamper-evident audit records, a verified provider catalogue, and observability over open standards: Prometheus / OpenMetrics, OTLP, and per-request log webhooks.
 
-The broader execution-boundary model spans three planes:
+The SemVer-protected contract is the runtime: the data-plane HTTP surface and supported wire-protocol contracts do not break inside a major version. `config.yaml` is an operator artifact outside that freeze; breaking config changes ship with a standalone migration tool (`busbar-migrate`) and a loud fail-closed boot rather than a silent behaviour change.
 
-- **Model control:** Native model traffic, routing, budgets, provider
-  credentials, resilience, and execution evidence.
-- **Tool governance:** Caller grants, approved schemas, budget
-  enforcement, and drift quarantine for MCP tools.
-- **Agent trust:** Verification, pinning, re-verification, egress
-  control, and target-bound credentials for A2A agents.
+---
 
-The SemVer-protected contract is the runtime: the data-plane HTTP
-surface and supported wire-protocol contracts do not break inside a
-major version. `config.yaml` is an operator artifact outside that
-freeze; changes ship with `busbar --migrate-config` and a loud
-fail-closed boot rather than silent behavior changes.
+## Upgrading from 1.5
 
-Single Rust binary, MSRV 1.97, Apache-2.0. Docs at
-[getbusbar.com](https://getbusbar.com), contributor documentation in
-[`docs/`](docs/).
+Your 1.5.5 config, virtual keys, and durable store data carry over to 1.6.0. Run the standalone `busbar-migrate` binary (`busbar-migrate <config.yaml>`) to upgrade and stamp your 1.5.5 configuration with encrypted backup and `--restore` rollback before starting 1.6.0; booting 1.6.0 on an unstamped 1.5.x config fails closed with `BUSBAR-9007` rather than guessing. See the [1.5.5 to 1.6.0 migration guide](docs/migration-1.6.md) for every change and verification step.
+
+---
+
+## Docs & contributing
+
+Single Rust binary, MSRV 1.97 (CI toolchain 1.98.0), Apache-2.0. User docs at [getbusbar.com/docs](https://getbusbar.com/docs/); repository docs in [`docs/`](docs/): [getting started](docs/getting-started.md), [architecture](docs/architecture.md), [plugins](docs/plugins.md), [roadmap](docs/roadmap.md), [testing](docs/testing.md), [security practices](docs/security/achievements.md), and [what CI checks](docs/ci.md).
+
+Plugin repositories build against this engine through the `engine-green` tag, which CI moves only when the engine's full `dev` pipeline is green. Contributing & governance: [CONTRIBUTING.md](CONTRIBUTING.md) and [GOVERNANCE.md](GOVERNANCE.md).
