@@ -16,8 +16,20 @@
 #
 # This example builds up from the simplest case to progressively richer pools — read top to bottom.
 
+# The 1.6.0 config stamp, first key: without it the boot reads this file as 1.5.x and upgrades it in place,
+# and the shape below is already 1.6.0.
+config_version: 1
+
 # ── Listen address ───────────────────────────────────────────────────────────────────────────────
 listen: "0.0.0.0:8080"
+
+# A non-loopback listener without TLS refuses to boot unless its plaintext is accepted explicitly
+# (BUSBAR-3172). This example serves plaintext; for production add `tls:` (cert and key) and remove the
+# acceptance:
+#   tls:
+#     cert: { file: /etc/busbar/cert.pem }
+#     key:  { file: /etc/busbar/key.pem }
+listen_insecure_transport: { accept: [plaintext], reason: "example config: TLS terminated by the fronting proxy" }
 
 # ── Admin plane (always its own listener) ──────────────────────────────────────────────────────────
 # The admin API (/api/v1/admin/…) ALWAYS runs on its OWN listener — it is never served on the data
@@ -36,6 +48,76 @@ listen: "0.0.0.0:8080"
 #   key:       { file: /etc/busbar/admin-key.pem }
 #   client_ca: { file: /etc/busbar/admin-client-ca.pem }   # present ⇒ mTLS required on the admin plane
 # admin_require_mtls: true                               # false ⇒ waive the exposed-admin mTLS guard
+#
+# The loopback admin listener can serve plaintext by default. This optional acceptance records why.
+# A non-loopback admin listener without TLS requires its own plaintext acceptance (BUSBAR-3172).
+admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback-only admin plane on this host" }
+
+# ── busbar AS an OAuth 2.1 authorization server (issuer:) ──────────────────────────────────────
+# ABSENT BY DEFAULT, and absent means nothing is built: no server, no store, no signing key, no
+# background sweep and no route. Uncomment it only if agents must log in to busbar WITHOUT an
+# identity provider - which is the case Codex, ChatGPT and Claude.ai are in, because enterprise IdPs
+# do not enable RFC 7591 dynamic client registration.
+#
+# With an IdP, leave this out: busbar is the OAuth RESOURCE server, tokens come from Okta/Entra/
+# Auth0, and `mcp.authorization_servers` names them. The two modes are independent and both ship.
+#
+# issuer:
+#   # RFC 8414 `issuer`: this authorization server's identity, and the base every endpoint is
+#   # derived from - `{issuer}/authorize`, `{issuer}/token`, `{issuer}/jwks`, and
+#   # `/.well-known/oauth-authorization-server` with the issuer's PATH appended AFTER it
+#   # (RFC 8414 s3.1 puts the well-known segment first; RFC 9728 puts it last - the two documents
+#   # this deployment serves build their paths in opposite orders).
+#   # No trailing slash, no query, no fragment: all three are boot refusals, because RFC 9207 has
+#   # clients compare this value byte-for-byte.
+#   issuer: "https://gw.example.com"
+#   # The operator approval pages (`/oauth/device`, `/oauth/consent`) are NOT under the issuer:
+#   # they live on the admin listener, whose address busbar publishes, so `issuer:` requires a
+#   # loopback `admin_listen` (the default `127.0.0.1:8081`). Reach it with `ssh -L` or
+#   # `kubectl port-forward`.
+#
+#   # The ES256 signing key: base64 of a PKCS#8 v1 DER P-256 private key. Produce one with
+#   #   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -outform DER | base64
+#   # OMITTED is legal and generates an EPHEMERAL key at boot, with a warning: every token the
+#   # deployment issued stops verifying when the process restarts. Fine for a trial, wrong for
+#   # anything else. There is deliberately no default key - a default would be a published private
+#   # key that signs valid tokens for every deployment that never set this field.
+#   signing_key: { env: BUSBAR_AS_SIGNING_KEY }
+#
+#   # WHAT A SELF-REGISTERED CLIENT GETS, AND NOTHING MORE. Empty by default, so a client that
+#   # registers itself and asks for a scope is REFUSED (`invalid_client_metadata`) rather than
+#   # quietly narrowed. This is a ceiling, and nothing at runtime moves it.
+#   default_grant: []
+#
+#   # There is NO registration toggle. With `issuer:` configured, all three ways a client
+#   # obtains a client_id are ON: pre-registration, Client ID Metadata Documents, and RFC 7591
+#   # dynamic client registration at {issuer}/register. What keeps that safe is the ceiling
+#   # above: registration confers nothing beyond `default_grant`, which is empty until you
+#   # widen it.
+#
+#   # Access token lifetime in seconds; default 600, at most 86400. Short on purpose - clients refresh.
+#   access_token_ttl_secs: 600
+#
+#   # Refresh chain lifetime in seconds, absolute (rotation keeps the first expiry); default
+#   # 2592000 (30 days), at most 31536000 (a year).
+#   refresh_token_ttl_secs: 2592000
+#
+#   # The FAPI 2.0 Security Profile posture (plain OAuth, private_key_jwt, DPoP); default false.
+#   # true makes RFC 9126 pushed authorization requests MANDATORY at {issuer}/par (with
+#   # redirect_uri required), requires an RFC 9449 DPoP proof on every token request, reuses
+#   # refresh tokens rather than rotating them, accepts a client assertion only with aud = the
+#   # issuer as a string, and verifies ES256/PS256 only. Every client must then speak all of it.
+#   fapi2: false
+#
+#   # Confidential private_key_jwt (RFC 7523) clients you provision yourself; none by default.
+#   # Registration over the wire cannot carry a key, so this is how a FAPI 2.0 client gets a
+#   # client_id. PUBLIC keys only, EC P-256 (ES256) or RSA of 2048+ bits (PS256), one algorithm per
+#   # client; a key carrying `d` is refused.
+#   # Each client may ask for no more than default_grant.
+#   clients:
+#     - client_id: payments-app
+#       redirect_uris: ["https://app.example.com/cb"]
+#       jwks: { keys: [ { kty: EC, crv: P-256, kid: k1, x: "<base64url>", y: "<base64url>" } ] }
 
 # ── Client authentication ────────────────────────────────────────────────────────────────────────
 # identity-providers - DEFINE each identity provider ONCE (name -> {module, settings,
@@ -43,7 +125,8 @@ listen: "0.0.0.0:8080"
 # NAME. The built-ins `keys` (signed-key verifier) and `admin-tokens` (operator credential) are
 # referenced bare and need a definition only when they carry config.
 identity-providers:
-  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+  # The operator credential (1.6): the SHA-256 of your admin token, 64 lower-case hex (docs/migration-1.6.md#operator-credential).
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${BUSBAR_ADMIN_TOKEN_SHA256}" } }
   # corp-ad:
   #   module: ad
   #   settings: { server: "ldaps://corp", base_dn: "dc=corp" }
@@ -52,7 +135,8 @@ identity-providers:
 
 # auth.chain - an ORDERED list of identity-provider NAMES identifying the caller. `keys` is the
 # built-in signed-key verifier: clients present busbar-minted keys (POST /api/v1/admin/keys).
-# An EMPTY chain is an open relay (no client auth; dev only). admin_auth gates /api/v1/admin/*
+# An empty chain is refused. For a local trial, name anonymous and grant it the intended pools.
+# admin_auth gates /api/v1/admin/*
 # (default [admin-tokens]); role_bindings map a provider's asserted ROLES to policy (allowed_pools /
 # group / admin_scope), NESTED BY PROVIDER NAME. Whose key hits the provider is
 # `pools.upstream_credentials` (see the pools section), not an auth concern.
@@ -62,7 +146,8 @@ auth:
   # role_bindings:
   #   corp-ad:
   #     growth-eng: { allowed_pools: [fast], group: growth }
-  #     platform:   { group: acme, admin_scope: full }       # allowed_pools omitted = ALL pools
+  #     platform:   { group: acme, admin_scope: full }       # allowed_pools omitted = NO pools (write ["*"] for all)
+  #     auditors:   { verbs: [get_audit, get_ledger_totals] } # per-verb admin allow-list ("*" = full)
   signing_key: { file: /var/lib/busbar/signing.key }        # REQUIRED with `keys` above; fleet-shared
   #                                                          # key. Generate: `busbar --generate-signing-key`.
 
@@ -91,52 +176,6 @@ providers:
     # Bedrock auth is AWS SigV4: the secret holds `ACCESS_KEY_ID:SECRET_ACCESS_KEY[:SESSION_TOKEN]`.
     api_key: { env: AWS_BEDROCK_CREDS }
 
-# ── Models ───────────────────────────────────────────────────────────────────────────────────────
-# Each model names its provider, a per-model concurrency cap (max_concurrent), and an optional
-# lifetime request budget (max_requests; -1 = unlimited). A model is a "lane" with its own semaphore
-# and health state. Clients can target a model directly (`POST /<model>/v1/messages`) or via a pool.
-#
-# default_max_tokens (optional): output-token default injected ONLY when a cross-protocol translation
-# targets a backend that REQUIRES max_tokens (the Anthropic Messages API) and the source request
-# omitted it — legal for OpenAI clients, which rely on the server default. Without it, such a request
-# 400s with `max_tokens: Field required`. Unset falls back to a conservative 4096; a caller-supplied
-# max_tokens is always preserved. No effect on same-protocol passthrough. Must be > 0 when set.
-# (Bedrock Converse defaults maxTokens when omitted, so it needs no injection.)
-models:
-  claude-sonnet:
-    provider: anthropic
-    max_concurrent: 20
-    max_requests: -1
-    # default_max_tokens: 4096   # backfill when an OpenAI client omits max_tokens (else 4096)
-    # reasoning: true   # declare that THIS model accepts thinking params: with it, a translated
-    #                   # reasoning ask (OpenAI reasoning_effort / Gemini thinkingBudget) reaches
-    #                   # this lane as Anthropic thinking{budget_tokens}; without it the ask is
-    #                   # dropped (warned) and never sent, so a non-thinking model never 400s.
-  claude-haiku:
-    provider: anthropic
-    max_concurrent: 40
-    max_requests: -1
-  gpt-4o:
-    provider: openai
-    max_concurrent: 20
-    max_requests: -1
-  gpt-4o-mini:
-    provider: openai
-    max_concurrent: 50
-    max_requests: -1
-  gemini-1.5-pro:
-    provider: gemini
-    max_concurrent: 15
-    max_requests: -1
-  glm-4.6:
-    provider: z.ai
-    max_concurrent: 10
-    max_requests: -1
-  claude-sonnet-bedrock:
-    provider: bedrock
-    max_concurrent: 20
-    max_requests: -1
-
 # ── Pools ────────────────────────────────────────────────────────────────────────────────────────
 # A pool is a named set of weighted member models. Its members' concurrency caps stack into one
 # aggregate, and the breaker fails a request over to a healthy member when one is tripped. Target a
@@ -150,6 +189,51 @@ pools:
   #                            configured key) or `passthrough` (forward the caller's). A SCALAR, so
   #                            a pool's own value REPLACES it.
   upstream_credentials: own
+
+  # ── Models ───────────────────────────────────────────────────────────────────────────────────────
+  # Each model names its provider, a per-model concurrency cap (max_concurrent), and an optional
+  # lifetime request budget (max_requests; -1 = unlimited). A model is a "lane" with its own semaphore
+  # and health state. Clients can target a model directly (`POST /<model>/v1/messages`) or via a pool.
+  #
+  # default_max_tokens (optional): output-token default injected ONLY when a cross-protocol translation
+  # targets a backend that REQUIRES max_tokens (the Anthropic Messages API) and the source request
+  # omitted it — legal for OpenAI clients, which rely on the server default. Without it, such a request
+  # 400s with `max_tokens: Field required`. Unset falls back to a conservative 4096; a caller-supplied
+  # max_tokens is always preserved. No effect on same-protocol passthrough. Must be > 0 when set.
+  # (Bedrock Converse defaults maxTokens when omitted, so it needs no injection.)
+  models:
+    claude-sonnet:
+      provider: anthropic
+      max_concurrent: 20
+      max_requests: -1
+      # default_max_tokens: 4096   # backfill when an OpenAI client omits max_tokens (else 4096)
+      # reasoning: true   # declare that THIS model accepts thinking params: with it, a translated
+      #                   # reasoning ask (OpenAI reasoning_effort / Gemini thinkingBudget) reaches
+      #                   # this lane as Anthropic thinking{budget_tokens}; without it the ask is
+      #                   # dropped (warned) and never sent, so a non-thinking model never 400s.
+    claude-haiku:
+      provider: anthropic
+      max_concurrent: 40
+      max_requests: -1
+    gpt-4o:
+      provider: openai
+      max_concurrent: 20
+      max_requests: -1
+    gpt-4o-mini:
+      provider: openai
+      max_concurrent: 50
+      max_requests: -1
+    gemini-1.5-pro:
+      provider: gemini
+      max_concurrent: 15
+      max_requests: -1
+    glm-4.6:
+      provider: z.ai
+      max_concurrent: 10
+      max_requests: -1
+    claude-sonnet-bedrock:
+      provider: bedrock
+      max_concurrent: 20
 
   # 1) Simplest pool: a single model. Useful to give a model a stable public name / alias.
   haiku:
@@ -196,7 +280,7 @@ pools:
       timeout_secs: 30
       max_hops: 3
       exclusions:
-        - glm-4.6        # kept in the pool for capacity, but never used as a failover destination
+        - glm-4.6        # excluded from selection: never picked by the pool, reachable by its own name
 
   # 5b) Per-attempt hang cap (attempt_timeout_ms): some providers fail by HANGING — the connection
   #     opens and headers never come back, silently eating the whole failover budget on one member.
@@ -213,14 +297,14 @@ pools:
       - model: claude-haiku      # fallback lane picks the request up in-flight
 
   # 6) Exhaustion policy + fallback pool: when every member is tripped/at-capacity, choose what to do.
-  #    on_exhausted: reject | least_bad | { fallback_pool: <name> }
+  #    on_exhausted: reject | least_bad | { fallback_set: <name> }
   #      least_bad      — serve the member whose cooldown expires soonest rather than 503.
-  #      fallback_pool  - route to another pool entirely (loop-guarded; a structured reference).
+  #      fallback_set   - route to another pool entirely (loop-guarded; a structured reference).
   primary:
     members:
       - model: claude-sonnet
       - model: gpt-4o
-    on_exhausted: { fallback_pool: overflow }   # when primary is fully exhausted, spill to `overflow`
+    on_exhausted: { fallback_set: overflow }   # when primary is fully exhausted, spill to `overflow`
 
   # The fallback pool referenced above. Its own exhaustion policy serves the soonest-healthy member.
   overflow:
@@ -266,38 +350,75 @@ pools:
       base_cooldown_secs: 5      # quick first probe-back…
       max_cooldown_secs: 60      # …backing off exponentially up to a minute
 
+# ── MCP: busbar as an MCP server (optional; ABSENT by default) ───────────────────────────────────
+# Presence of this block is what makes this deployment an MCP server. Absent, busbar mounts no MCP
+# ingress and no `.well-known` document at all — a gateway that is not an MCP server does not answer
+# as one.
+#
+# WHAT AN AGENT DOES, end to end, with no prior configuration:
+#   1. It POSTs to the endpoint with no credential and gets `401` with
+#      `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"`.
+#   2. It fetches that document (RFC 9728) and learns which authorization servers may mint tokens
+#      for this resource, and what this resource calls itself.
+#   3. It does ordinary OAuth against your IdP, asking for a token whose audience is `canonical_uri`.
+#   4. It comes back, and busbar checks the token's audience is ITSELF before anything else happens.
+#
+# busbar is the RESOURCE SERVER here, never the authorization server: the tokens are minted by your
+# existing IdP (Okta, Entra, Auth0) and nothing in busbar issues one.
+#
+# mcp:
+#   # The RFC 8707 resource indicator. This is THE audience every inbound token must carry, compared
+#   # for exact equality. Its path MUST be `/mcp`: the endpoint is served there and nowhere else,
+#   # and a URI naming any other path refuses boot. The scheme, host and port are yours. It is
+#   # configured rather than taken from the request's Host header on purpose: deriving it from the
+#   # request would let a caller choose its own audience, which is the whole defence, undone.
+#   canonical_uri: "https://gateway.example.com/mcp"
+#
+#   # Your IdP's issuer(s), advertised in the metadata document. At least one is REQUIRED: it is the
+#   # entire content of the answer a client with no credential came here for.
+#   authorization_servers:
+#     - "https://login.example.com"
+#
+#   # Advisory metadata. Authorization is decided by the caller's grant, never by this list.
+#   scopes_supported: ["mcp:tools:list", "mcp:tools:call"]
+#
+#   # Browser origins accepted on the ingress (the DNS-rebinding defence). EMPTY IS THE DEFAULT and
+#   # it means no browser origin is accepted. Agents send no `Origin` at all and are unaffected.
+#   # Loopback origins are NOT implicit: a tunnel (ngrok, cloudflared) reaches a public listener from
+#   # loopback, so a local page (an inspector, a dev UI) is admitted only when its exact origin is
+#   # listed here, scheme and port included, e.g. "http://localhost:6274".
+#   allowed_origins: []
+
 # ── Observability (optional) ─────────────────────────────────────────────────────────────────────
-# ALL telemetry egress is the single `export:` NAMED map (1.5.3): `<name>: { module, settings }`,
-# presence = the switch. Zero-config default: collection is inert. The four built-in modules:
-#   prometheus          — PULL: install the recorder + serve `/metrics` (buffer_seconds REQUIRED).
-#   request-log-webhook — PUSH: fire-and-forget a JSON request-log POST per request (https-only);
-#                          optional `auth_header: { name, value }`.
-#   request-log-file    — PUSH: append each request-log line as JSONL.
-#   otlp                — export OpenTelemetry traces (OTLP/HTTP) to a collector.
-# The SAME module may back SEVERAL named instances — e.g. two webhooks to two URLs:
+# ALL telemetry egress is the single `export:` NAMED map: `<name>: { module, settings }`,
+# presence = the switch. Zero-config default: collection is inert. Each `module:` names an `export`-kind
+# plugin and `settings:` is that plugin's own config (see its documentation). The SAME module may back
+# SEVERAL named instances.
 # export:
-#   metrics:  { module: prometheus,          settings: { buffer_seconds: 60, key_gauge_limit: 2000 } }
-#   req-log:  { module: request-log-webhook, settings: { url: "https://logs.example.com/busbar" } }
-#   req-siem: { module: request-log-webhook, settings: { url: "https://siem.internal/ingest" } }
-#   traces:   { module: otlp,                settings: { url: "http://localhost:4318/v1/traces" } }
+#   <name>: { module: <export-plugin>, settings: { } }
 
 # ── Response headers (optional; see docs/observability.md#response-headers) ────────────────────────
-# Every busbar-INJECTED response header is an opt-in toggle under `advanced.response_headers`, default
-# OFF (each is an in-band busbar fingerprint, off by design so none can undercut backend
-# indistinguishability). Restart-to-apply.
+# Every busbar-INJECTED response header is set under `telemetry.response_headers`. Restart-to-apply.
+# The fingerprinting headers are opt-in, default OFF (each is an in-band busbar tell, off by design
+# so none can undercut backend indistinguishability):
 #   server_timing  — emit `Server-Timing: busbar;dur=<ms>` (busbar's own added latency).
-#   route_policy   — emit `x-busbar-route-policy` / `x-busbar-route-target` when a non-default
-#                    routing policy chose the lane.
-# advanced:
+# The standard security headers are ON by default (they name nothing about the gateway) and never
+# replace a header the answer already carries:
+#   strict_transport_security — `Strict-Transport-Security: max-age=31536000` on TLS listeners only;
+#                               `include_subdomains` / `preload` opt in, `enabled: false` sends none.
+#   content_type_options      — `X-Content-Type-Options: nosniff` on every answer.
+# telemetry:
 #   response_headers:
 #     server_timing: true
-#     route_policy: true
+#     strict_transport_security: { enabled: true, max_age: 31536000, include_subdomains: false, preload: false }
+#     content_type_options: true
 
 # ── Groups: the ONE limit tree (optional) ────────────────────────────────────────────────────────
 # Named enforcement buckets forming an acyclic tree (parent chains AND together). A
 # minted key binds to at most one group; a key with no group is authed + unlimited. Generic limits:
 # each is `{ <metric>: <amount>, per: <window> }` with metric one of requests|tokens|budget|
-# concurrent and window one of minute|hour|day|month|total (`concurrent` is instantaneous: no per).
+# concurrent and window one of
+# minute|hour|day|month|total (`concurrent` is instantaneous: no per).
 # `enabled: false` freezes a group (history kept).
 # groups:
 #   acme:
@@ -311,32 +432,55 @@ pools:
 #       - { concurrent: 50 }
 
 # ── Pricing: the ONE cost source (optional) ──────────────────────────────────────────────────────
-# Per-model token pricing in MICRO-units per token (abstract cost units - busbar attaches no
-# currency). ALL-OR-NOTHING: absent = tokens price 0; present = EVERY configured model needs an
-# entry (--validate prints a paste-ready stub otherwise). Keys are the CONFIG model names above.
-# rate_card:
-#   claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_read_utok: 0.3, cache_write_utok: 3.75 }
-#   gpt-4o:        { input_utok: 2.5, output_utok: 10.0 }
-# per_request_fee: 0                       # flat per-request budget charge (default 0)
+# The LLM plane's card is `rate_card:` and its flat fee `fees:`, both written inside the `pools:`
+# block above. Each entry prices every unit the plane ledgers under `units: { <unit>: <rate> }`, in
+# MICRO-units per unit (abstract cost units - busbar attaches no currency): an integer, or an exact
+# decimal STRING ("0.3"; a bare float is refused). ALL-OR-NOTHING: absent = billing off (tokens
+# price 0); present = EVERY configured model needs an entry (--validate prints a paste-ready stub
+# otherwise), and every entry prices every unit the LLM plane declares: its token units `input`,
+# `output`, `cache_read`, `cache_write`, and each count a provider reports beside its tokens, under
+# its own unit: `search_units` (a rerank's search units, an Anthropic turn's web searches),
+# `classifications` (Cohere), `web_fetch_requests` (Anthropic), `unitemized_tokens` (the tokens a
+# provider's stated total counts above its itemized buckets), `images` (per-image answers),
+# `audio_ms` (a transcription's reported duration), the cache-write TTL units, the Bedrock
+# `guardrail_*` policy units and the rest the stub lists. A unit an entry leaves out stays unpriced:
+# boot and --validate WARN (BUSBAR-3026) and raw counts remain; `0` makes one free. A model with no
+# entry at all is refused. Keys are the CONFIG model names above.
+#
+# UPGRADING FROM 1.5.5: the first 1.6.0 boot converts a 1.5.5 root `rate_card:` once (its
+# `*_utok` fields become `units`, an absent or 0 `cache_write_utok` the input rate, every unit 1.5.5
+# did not price at 0) and moves it, with `per_request_fee:`, into this block.
+#   rate_card:
+#     claude-sonnet:
+#       units: { input: 3, output: 15, cache_read: "0.3", cache_write: "3.75",
+#                search_units: 0, classifications: 0, web_fetch_requests: 0, ... }
+#     gpt-4o:
+#       units: { input: "2.5", output: 10, cache_read: 0, cache_write: "2.5", ... }
+#   fees: { per_request: 0 }               # flat per-request budget charge (default 0)
+#
+# Non-LLM planes take the SAME reserved `rate_card` key under their OWN section instead — e.g.
+# `tools.rate_card` (MCP, keyed by tool name, prices `tool_calls`/`bytes`) or `agents.rate_card`
+# (A2A, keyed `agent:<id>`, prices `bytes` = request + response body bytes per hop) — each
+# independent of this flat card and of each other; see https://getbusbar.com/docs/mcp/ and https://getbusbar.com/docs/a2a/. A plane
+# section with no card of its own bills that plane's traffic at 0 (no refusal).
 
 # ── Store (optional) ─────────────────────────────────────────────────────────────────────────────
-# The durable store as a plugin: `{ module, settings }`. Absent = ephemeral RAM (keys/usage reset
-# on restart). A non-memory module requires plugins.enabled below; settings are the module's own
-# config, passed through verbatim.
+# Where keys/usage/audit live: `{ module, settings }`. `memory` is the compiled-in RAM store (keys/
+# usage reset on restart). With no `store:` block nothing is kept past the process and features that keep
+# records are refused by name (BUSBAR-3120); the first 1.6.0 boot of a 1.5.5
+# config inserts `store: { module: memory }`. `memory` is compiled in but is not a default. A non-memory module requires plugins.enabled below; settings
+# are the module's own config, passed through verbatim.
+store:
+  module: memory
+# A durable store is a `kind: store` plugin: name its alias in `module:` and give it the plugin's own
+# `settings:` (see that plugin's documentation for the keys).
 # store:
-#   module: sqlite                          # busbar-store-sqlite (single-node durable)
-#   settings: { db_path: /var/lib/busbar/governance.db }
-# store:
-#   module: postgres                        # cluster-shared keys/usage/audit
-#   settings: { url: "postgres://user:pass@host/db" }
-# store:
-#   module: valkey                          # cluster-shared; `redis://` is the driver's URL scheme
-#   settings: { url: "redis://host:6379/0" }
+#   module: <store-plugin>
+#   settings: { }                           # the plugin's own settings, passed through verbatim
 
 # ── Advanced (optional) ──────────────────────────────────────────────────────────────────────────
 # Internal tuning; the defaults are right for almost everyone.
 # advanced:
-#   rate_sweep_interval: 256                # rate-map idle-entry sweep amortization
 #   usage_flush_interval_ms: 100            # write-behind flush cadence for usage counters
 
 # ── Plugins (optional; OFF by default) ───────────────────────────────────────────────────────────
@@ -348,12 +492,14 @@ pools:
 # inspect with `busbar --list-plugins`. See docs/plugins.md.
 # plugins:
 #   enabled: true                            # MASTER SWITCH (default false)
-#   dir: plugins                             # where the signed .tar.gz tarballs live
+#   dir: /etc/busbar/plugins                 # signed .tar.gz tarballs; packaged installs use this path
 #   trust:
 #     publishers:                            # third-party ed25519 signing keys (allowlist)
 #       - name: acme
-#         public_key: "<64-hex ed25519 public key>"
-#     allow_unsigned: false                  # explicit opt-in for unsigned plugins (default false)
-#     allow_third_party: false               # explicit opt-in for non-allowlisted publishers
+#         plugins: [acme-store-dynamo]        # the exact canonical names this publisher may sign
+#         keys:
+#           - { public_key: "<64-hex ed25519 public key>", revoked: false }
+#     allow_untrusted: false                 # explicit opt-in for unsigned or unknown-publisher code,
+#                                            # always labelled unverified (default false)
 #   min_versions:                            # anti-downgrade floors by manifest name (third-party;
 #     acme-store-dynamo: "2.0.0"             # first-party is auto-floored at the binary version)
