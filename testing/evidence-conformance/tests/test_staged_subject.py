@@ -17,7 +17,8 @@ LOCK = 'version = 4\n\n[[package]]\nname = "busbar-auth-oidc-plugin"\nversion = 
 
 def pin(rev):
     """oidf.oidc_pin: the busbar-auth-oidc row of scripts/ci-product-pins.json."""
-    return {"url": FORGE, "rev": rev, "package": "busbar-auth-oidc-plugin",
+    return {"name": "busbar-auth-oidc", "alias": "oidc", "kind": "auth",
+            "url": FORGE, "rev": rev, "package": "busbar-auth-oidc-plugin",
             "image": "libbusbar_auth_oidc_plugin.so",
             "lock_sha256": hashlib.sha256(LOCK.encode()).hexdigest(), "sdk": "c" * 40}
 
