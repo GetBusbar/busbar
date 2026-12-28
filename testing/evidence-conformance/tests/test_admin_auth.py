@@ -11,7 +11,9 @@ spec.loader.exec_module(evidence)
 
 class AdminAuth(unittest.TestCase):
     def test_base_config_has_no_empty_admin_auth(self):
-        auth = evidence.base_config(1, 2)["auth"]
+        cfg = evidence.base_config(1, 2)
+        self.assertEqual(cfg["config_version"], 1, "BUSBAR-9007: 1.6.0 requires config_version: 1")
+        auth = cfg["auth"]
         self.assertTrue(auth["admin_auth"], "BUSBAR-3115: admin_auth: [] is refused at boot")
         self.assertEqual(auth["admin_auth"], ["admin-tokens"])
         self.assertTrue(auth["chain"], "an empty auth.chain warns BUSBAR-8014")
