@@ -3,15 +3,15 @@
 <text x="28.0" y="42.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="22" font-weight="650" fill="#1f2328" text-anchor="start">Fast, and it stays fast under load</text>
 <text x="28.0" y="66.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#59636e" text-anchor="start">Same protocol OpenAI cell. Added latency is the gateway leg minus the same call taken straight to the mock.</text>
 <rect x="28.0" y="86.0" width="268.0" height="84.0" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
-<text x="44.0" y="124.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="28" font-weight="700" fill="#1a7f37" text-anchor="start">81 µs</text>
+<text x="44.0" y="124.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="28" font-weight="700" fill="#1a7f37" text-anchor="start">78 µs</text>
 <text x="44.0" y="144.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">added latency p50</text>
-<text x="44.0" y="160.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">p99 91 µs</text>
+<text x="44.0" y="160.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">p99 90 µs</text>
 <rect x="308.0" y="86.0" width="268.0" height="84.0" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
-<text x="324.0" y="124.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="28" font-weight="700" fill="#1a7f37" text-anchor="start">71.1 µs</text>
+<text x="324.0" y="124.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="28" font-weight="700" fill="#1a7f37" text-anchor="start">71.5 µs</text>
 <text x="324.0" y="144.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">gateway CPU per request</text>
 <text x="324.0" y="160.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">measured at c=8</text>
 <rect x="588.0" y="86.0" width="268.0" height="84.0" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
-<text x="604.0" y="124.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="28" font-weight="700" fill="#1a7f37" text-anchor="start">61,336</text>
+<text x="604.0" y="124.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="28" font-weight="700" fill="#1a7f37" text-anchor="start">61,337</text>
 <text x="604.0" y="144.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">requests/sec sustained</text>
 <text x="604.0" y="160.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">at c=64, zero failures</text>
 <rect x="28.0" y="210.0" width="844.0" height="140.0" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
@@ -21,34 +21,33 @@
 <text x="78.0" y="284.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">36k</text>
 <line x1="88" y1="240.0" x2="682" y2="240.0" stroke="#d0d7de" stroke-width="1" opacity="0.7"/>
 <text x="78.0" y="244.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">72k</text>
-<polyline points="88.0,309.8 130.4,301.6 172.9,281.9 215.3,260.3 257.7,254.6 300.1,252.6 342.6,252.2 385.0,252.3 427.4,253.0 469.9,256.2 512.3,260.4 554.7,263.6 597.1,265.4 639.6,267.5 682.0,271.0" fill="none" stroke="#1a7f37" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="88.0" cy="309.8" r="3" fill="#1a7f37"/>
-<circle cx="130.4" cy="301.6" r="3" fill="#1a7f37"/>
-<circle cx="172.9" cy="281.9" r="3" fill="#1a7f37"/>
-<circle cx="215.3" cy="260.3" r="3" fill="#1a7f37"/>
-<circle cx="257.7" cy="254.6" r="3" fill="#1a7f37"/>
-<circle cx="300.1" cy="252.6" r="3" fill="#1a7f37"/>
-<circle cx="342.6" cy="252.2" r="3" fill="#1a7f37"/>
-<circle cx="385.0" cy="252.3" r="3" fill="#1a7f37"/>
-<circle cx="427.4" cy="253.0" r="3" fill="#1a7f37"/>
-<circle cx="469.9" cy="256.2" r="3" fill="#1a7f37"/>
-<circle cx="512.3" cy="260.4" r="3" fill="#1a7f37"/>
-<circle cx="554.7" cy="263.6" r="3" fill="#1a7f37"/>
-<circle cx="597.1" cy="265.4" r="3" fill="#1a7f37"/>
-<circle cx="639.6" cy="267.5" r="3" fill="#1a7f37"/>
-<circle cx="682.0" cy="271.0" r="3" fill="#1a7f37"/>
-<circle cx="342.6" cy="252.2" r="5.5" fill="#ffffff" stroke="#1a7f37" stroke-width="2.5"/>
-<text x="354.6" y="246.2" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="14" font-weight="700" fill="#1f2328" text-anchor="start">61,336 req/s</text>
-<text x="354.6" y="274.2" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">peak, no failures</text>
+<polyline points="88.0,309.6 133.7,301.6 179.4,282.0 225.1,260.0 270.8,254.3 316.5,252.5 362.2,252.2 407.8,252.4 453.5,254.9 499.2,261.4 544.9,265.1 590.6,267.7 636.3,268.8 682.0,270.7" fill="none" stroke="#1a7f37" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="88.0" cy="309.6" r="3" fill="#1a7f37"/>
+<circle cx="133.7" cy="301.6" r="3" fill="#1a7f37"/>
+<circle cx="179.4" cy="282.0" r="3" fill="#1a7f37"/>
+<circle cx="225.1" cy="260.0" r="3" fill="#1a7f37"/>
+<circle cx="270.8" cy="254.3" r="3" fill="#1a7f37"/>
+<circle cx="316.5" cy="252.5" r="3" fill="#1a7f37"/>
+<circle cx="362.2" cy="252.2" r="3" fill="#1a7f37"/>
+<circle cx="407.8" cy="252.4" r="3" fill="#1a7f37"/>
+<circle cx="453.5" cy="254.9" r="3" fill="#1a7f37"/>
+<circle cx="499.2" cy="261.4" r="3" fill="#1a7f37"/>
+<circle cx="544.9" cy="265.1" r="3" fill="#1a7f37"/>
+<circle cx="590.6" cy="267.7" r="3" fill="#1a7f37"/>
+<circle cx="636.3" cy="268.8" r="3" fill="#1a7f37"/>
+<circle cx="682.0" cy="270.7" r="3" fill="#1a7f37"/>
+<circle cx="362.2" cy="252.2" r="5.5" fill="#ffffff" stroke="#1a7f37" stroke-width="2.5"/>
+<text x="374.2" y="246.2" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="14" font-weight="700" fill="#1f2328" text-anchor="start">61,337 req/s</text>
+<text x="374.2" y="274.2" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">peak, no failures</text>
 <text x="88.0" y="338.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="middle">c=1</text>
-<text x="215.3" y="338.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="middle">c=8</text>
-<text x="342.6" y="338.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="middle">c=64</text>
-<text x="469.9" y="338.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="middle">c=512</text>
-<text x="597.1" y="338.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="middle">c=4096</text>
+<text x="225.1" y="338.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="middle">c=8</text>
+<text x="362.2" y="338.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="middle">c=64</text>
+<text x="499.2" y="338.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="middle">c=512</text>
+<text x="636.3" y="338.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="middle">c=4096</text>
 <text x="88.0" y="230.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="700" fill="#818b98" text-anchor="start">REQUESTS/SEC BY CONCURRENCY</text>
-<text x="708.0" y="274.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="28" font-weight="700" fill="#1a7f37" text-anchor="start">99%</text>
+<text x="708.0" y="274.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="28" font-weight="700" fill="#1a7f37" text-anchor="start">100%</text>
 <text x="708.0" y="294.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="600" fill="#1f2328" text-anchor="start">of that rate is still held</text>
 <text x="708.0" y="308.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">inside a 1 ms p99 budget</text>
-<text x="708.0" y="322.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">(61,012 req/s at c=32)</text>
-<text x="28.0" y="384.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#818b98" text-anchor="start">Busbar 1.5.5 on AWS m7g.4xlarge (Graviton3), 4-core pin, measured 2026-12-26, published at onthebench.ai</text>
+<text x="708.0" y="322.0" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">(61,054 req/s at c=32)</text>
+<text x="28.0" y="384.0" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#818b98" text-anchor="start">Busbar 1.5.5 on AWS m7g.4xlarge (Graviton3), 4-core pin, measured 2026-12-28, published at onthebench.ai</text>
 </svg>
