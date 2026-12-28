@@ -37,6 +37,7 @@ dimpl = { version = "=0.9.0", default-features = false, optional = true }
 tls = ["dep:rustls", "dep:webpki", "dep:dimpl", "dep:der"]
 
 [lints.rust]
+unsafe_code = "forbid"
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "deny"
 missing_debug_implementations = "deny"

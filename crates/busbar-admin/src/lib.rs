@@ -7,6 +7,7 @@
 //! (operator auth plugin or key with an admin grant).
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod budget;
 mod control;

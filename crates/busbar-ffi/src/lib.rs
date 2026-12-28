@@ -4,9 +4,10 @@
 //! Isolated FFI boundary crate holding all `unsafe` code in the workspace.
 //! Every other crate is `#![forbid(unsafe_code)]`; `busbar-plugin-sdk` re-exports this crate as `ffi`.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks)]
-#![deny(clippy::multiple_unsafe_ops_per_block)]
+#![forbid(unsafe_op_in_unsafe_fn)]
+#![forbid(clippy::undocumented_unsafe_blocks)]
+#![forbid(clippy::multiple_unsafe_ops_per_block)]
+#![forbid(clippy::missing_safety_doc)]
 
 /// Marks generic ABI items rendered into `include/busbar/generic.h` by `abi-canon`.
 macro_rules! mechanism {

@@ -7,6 +7,8 @@
 //! `dist/default/tests` consumes, and sets the `BUSBAR_BUILD_*` provenance env vars overridden by
 //! `scripts/build-provenance-gate.sh` as `RUSTC_WRAPPER` on the final release binary invocation.
 
+#![forbid(unsafe_code)]
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
