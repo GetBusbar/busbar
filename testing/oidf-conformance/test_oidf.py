@@ -467,6 +467,7 @@ class AdminAuth(unittest.TestCase):
 
     def test_generated_config_has_an_admin_tokens_admin_chain(self):
         with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "ca.pem").write_text("fixture CA")
             (Path(directory) / "oidc.tar.gz").write_bytes(b"archive")
             cfg = self.config(directory)
         self.assertEqual(cfg["auth"]["admin_auth"], ["admin-tokens"])
@@ -480,6 +481,7 @@ class AdminAuth(unittest.TestCase):
 
     def test_the_subject_and_its_inspection_get_the_admin_token(self):
         with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "ca.pem").write_text("fixture CA")
             (Path(directory) / "oidc.tar.gz").write_bytes(b"archive")
             cfg = self.config(directory)
             with mock.patch.object(oidf, "fresh_start", return_value=["/busbar"]) as fresh, \

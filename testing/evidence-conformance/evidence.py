@@ -214,10 +214,13 @@ class Busbar:
         with open(conf, "w") as f:
             f.write(json.dumps(cfg, indent=2) + "\n")  # JSON is YAML
         env = {k: v for k, v in os.environ.items()
-               if k not in ("NOTIFY_SOCKET", "INVOCATION_ID", "BUSBAR_ADMIN_TOKEN", "LISTEN_FDS", "LISTEN_PID")}
+               if k not in ("NOTIFY_SOCKET", "INVOCATION_ID", "BUSBAR_ADMIN_TOKEN",
+                            "BUSBAR_SIGNING_KEY", "LISTEN_FDS", "LISTEN_PID")}
         env["BUSBAR_CONFIG"] = conf
         if "admin-tokens" in cfg.get("auth", {}).get("admin_auth", []):
             env["BUSBAR_ADMIN_TOKEN"] = ADMIN_TOKEN
+        if cfg.get("auth", {}).get("signing_key") == {"env": "BUSBAR_SIGNING_KEY"}:
+            env["BUSBAR_SIGNING_KEY"] = SIGNING_KEY
         argv = [binary]
         if principal_fixture:
             if cfg.get("store", {}).get("module") != "memory":
@@ -287,9 +290,11 @@ def request(port, method, path, *, headers=None, body=None, ctx=None, timeout=15
         c.close()
 
 
-# The per-run admin credential: 1.6.0 refuses `admin_auth: []` (BUSBAR-3115), so every node the rig boots
-# from base_config admits admin traffic only with this bearer token (same shape as the h2 row).
+# The per-run admin credential and key-signing secret: 1.6.0 refuses `admin_auth: []` and
+# `auth.chain: [keys]` without `auth.signing_key` (BUSBAR-3115), so every node the rig boots
+# from base_config carries both via per-run random environment variables.
 ADMIN_TOKEN = secrets.token_hex(32)
+SIGNING_KEY = secrets.token_hex(32)
 
 
 def admin_request(port, method, path, *, headers=None, **kw):
@@ -308,7 +313,8 @@ def base_config(data, admin, **extra):
         "providers": {},
         "models": {},
         "identity-providers": {"admin-tokens": {"module": "admin-tokens", "token": {"env": "BUSBAR_ADMIN_TOKEN"}}},
-        "auth": {"chain": ["keys"], "admin_auth": ["admin-tokens"]},
+        "auth": {"chain": ["keys"], "admin_auth": ["admin-tokens"],
+                 "signing_key": {"env": "BUSBAR_SIGNING_KEY"}},
     }
     cfg.update(extra)
     return cfg
@@ -746,7 +752,7 @@ def rbac_config(data, admin, plugins, issuer, ca_pem, signing_key_file, verb_nam
            # /telemetry is in the declared admin matrix. Opt in to its bounded
            # local recorder so authorized reads exercise it instead of a 503.
            "export": {"rbac-metrics": {"module": "prometheus", "settings": {"buffer_seconds": 60}}},
-           "auth": {"chain": ["keys"] if ceiling == "full" else [], "admin_auth": ["rig"],
+           "auth": {"chain": ["keys"] if ceiling == "full" else ["rig"], "admin_auth": ["rig"],
                     "signing_key": {"file": signing_key_file}, "role_bindings": {"rig": bind}}})
 
 
