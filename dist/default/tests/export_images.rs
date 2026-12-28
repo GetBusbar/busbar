@@ -1122,8 +1122,9 @@ const WEBHOOK_CREDENTIAL: &str = "Bearer e2e-request-log-webhook-receiver";
 /// `correlation_id` is its answer's `x-request-id`), none dropped and none duplicated (nothing more
 /// arrives after them). Every POST carries `content-type: application/json`, the operator's
 /// `auth_header` (`Authorization`, read from the environment) and an
-/// `Idempotency-Key: <prefix>-<delivery>-<line>` (32 and 16 lowercase hex digits and a line
-/// index), one prefix for the instance and a distinct key per line.
+/// `Idempotency-Key: <mac>-<delivery>-<line>` (32 and 16 lowercase hex digits and a line index),
+/// where `<mac>` covers the record (`busbar.export.idempotency.v2`), so each distinct request line
+/// carries its own MAC and full key.
 #[test]
 fn every_request_line_reaches_the_webhook_once_in_order_with_its_credential_and_idempotency_key() {
     image(WEBHOOK_IMAGE);
@@ -1176,7 +1177,7 @@ fn every_request_line_reaches_the_webhook_once_in_order_with_its_credential_and_
     );
 
     let mut keys = Vec::new();
-    let mut prefixes = Vec::new();
+    let mut macs = Vec::new();
     for (head, body) in &receipts {
         assert!(head.starts_with("POST /in HTTP/1.1\r\n"), "{head}");
         assert!(
@@ -1199,7 +1200,7 @@ fn every_request_line_reaches_the_webhook_once_in_order_with_its_credential_and_
                 && parts[2].bytes().all(|b| b.is_ascii_digit()),
             "the Idempotency-Key is <32 hex>-<16 hex>-<line>: {key}"
         );
-        prefixes.push(parts[0].to_owned());
+        macs.push(parts[0].to_owned());
         keys.push(key.to_owned());
         assert!(
             !body.contains(&b'\n'),
@@ -1207,11 +1208,12 @@ fn every_request_line_reaches_the_webhook_once_in_order_with_its_credential_and_
             String::from_utf8_lossy(body)
         );
     }
-    prefixes.dedup();
+    macs.sort();
+    macs.dedup();
     assert_eq!(
-        prefixes.len(),
-        1,
-        "one key prefix for the instance: {keys:?}"
+        macs.len(),
+        keys.len(),
+        "each line carries its own record-scoped MAC: {keys:?}"
     );
     let mut distinct = keys.clone();
     distinct.sort();
