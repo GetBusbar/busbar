@@ -4,6 +4,8 @@
 //! Emits `BUSBAR_BUILD_*` provenance defaults and `$OUT_DIR/linked.rs` with an empty linked-plugin
 //! table for the unbundled `busbar` binary.
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 
 fn main() {

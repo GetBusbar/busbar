@@ -4,6 +4,7 @@
 //! Request pipeline (Authenticate, Verify, Approve, Admit, Route, Audit), billing, audit, and stored formats.
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 /// Pass-through macro keeping short accessor and builder items compact across `busbar-engine` and `busbar-admin`.
 #[macro_export]

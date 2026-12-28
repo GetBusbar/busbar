@@ -4,6 +4,7 @@
 //! Standalone 1.5.5 -> 1.6.0 config migrator and authenticated rollback library.
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod edit;
 pub mod import_r0;

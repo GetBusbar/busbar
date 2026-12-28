@@ -6,6 +6,7 @@
 //! build script wrote.
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 /// Emits each function as written, one line each (one-expression helpers kept on one line, as host and engine do).
 macro_rules! impl_one {
