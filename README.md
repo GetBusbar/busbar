@@ -55,15 +55,15 @@ Self-hosted, always. No hosted service, no signup, nothing phones home. Provider
 <!-- onthebench:numbers:start -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/perf-dark.svg">
-  <img src="assets/readme/perf-light.svg" alt="81 microseconds added latency p50, 71.1 microseconds of gateway CPU per request, 61,336 requests per second sustained with zero failures.">
+  <img src="assets/readme/perf-light.svg" alt="78 microseconds added latency p50, 71.5 microseconds of gateway CPU per request, 61,337 requests per second sustained with zero failures.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/memory-dark.svg">
-  <img src="assets/readme/memory-light.svg" alt="Resident set size flat at 7.4 MiB idle, 21.5 MiB steady state under sustained load, returning to 16.1 MiB when the load stops.">
+  <img src="assets/readme/memory-light.svg" alt="Resident set size flat at 7.4 MiB idle, 21.6 MiB steady state under sustained load, returning to 15.7 MiB when the load stops.">
 </picture>
 
-*Published baseline: Busbar 1.5.5, AWS m7g.4xlarge (Graviton3), 4-core pin, measured 2026-12-26 (same-protocol OpenAI cell; across all 36 cells idle stayed between 7.41 and 7.45 MiB). Updated Busbar 1.6.0 benchmark numbers will replace this baseline once the 1.6.0 release run publishes. Live benchmark series and methodology: [getbusbar.com/performance](https://getbusbar.com/performance/).*
+*Published baseline: Busbar 1.5.5, AWS m7g.4xlarge (Graviton3), 4-core pin, measured 2026-12-28 (same-protocol OpenAI cell; across all 36 cells idle stayed between 7.41 and 7.45 MiB). Updated Busbar 1.6.0 benchmark numbers will replace this baseline once the 1.6.0 release run publishes. Live benchmark series and methodology: [getbusbar.com/performance](https://getbusbar.com/performance/).*
 <!-- onthebench:numbers:end -->
 
 ---
@@ -71,7 +71,7 @@ Self-hosted, always. No hosted service, no signup, nothing phones home. Provider
 <!-- onthebench:field:start -->
 ## Why not LiteLLM, Kong or Bifrost
 
-Most gateways ask you to pick between protocol breadth, raw overhead, and operational simplicity. Python gateways add hundreds of megabytes of dependencies and millisecond latency; general API gateways bolt LLM plugins onto proxies that were never designed for streaming model protocols or tool-contract governance; narrower proxies cover only a handful of wire pairs. Busbar puts all 36 native model protocol pairs, five governed execution planes, and fault-attributed failover inside one Rust binary with sub-100 µs p99 overhead.
+Most gateways ask you to pick between protocol breadth, raw overhead, and operational simplicity. Python gateways add hundreds of megabytes of dependencies and millisecond latency; general API gateways bolt LLM plugins onto proxies that were never designed for streaming model protocols or tool-contract governance; narrower proxies cover only a handful of wire pairs. Busbar puts all 48 native model protocol pairs, five governed execution planes, and fault-attributed failover inside one Rust binary with sub-100 µs p99 overhead.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/field-dark.svg">
@@ -80,26 +80,26 @@ Most gateways ask you to pick between protocol breadth, raw overhead, and operat
 
 | | Busbar *(1.5.5 baseline)* | LiteLLM&nbsp;Py 1.115.1 | LiteLLM&nbsp;Rust 1.115.1 | Kong 3.9.5 | Bifrost 2.9.2 |
 |---|---|---|---|---|---|
-| Wire protocol pairs served, of 36 | **36** | 26 | 1 | 7 | 34 |
-| Added latency p99, µs | **91** | 18,220 | 1,493 | 408 | 958 |
-| CPU per request at c=8, µs | **71** | 17,083 | 1,550 | 225 | 902 |
-| Requests/sec, zero failures | **61,336** | 63 | 2,568 | 22,208 | 4,540 |
-| Time to first token p50, µs | **158** | 18,310 | 1,717 | 105,866 | 781 |
-| Idle resident memory | **7.4 MiB** | 841 MiB | 95.4 MiB | 405 MiB | 167 MiB |
+| Wire protocol pairs served, of 48 | **36** | 26 | 1 | 7 | 34 |
+| Added latency p99, µs | **90** | 17,209 | 1,624 | 387 | 957 |
+| CPU per request at c=8, µs | **72** | 15,455 | 1,515 | 207 | 848 |
+| Requests/sec, zero failures | **61,337** | 65 | 2,652 | 22,390 | 4,537 |
+| Time to first token p50, µs | **120** | 17,659 | 1,787 | 105,825 | 747 |
+| Idle resident memory | **7.4 MiB** | 841 MiB | 95.1 MiB | 405 MiB | 166 MiB |
 
 | | Container image | Install |
 |---|---|---|
 | Busbar | **5.74 MiB**, 3 layers *(1.5.x scratch image; 1.6.0 uses a glibc base for runtime plugin loading)* | one **12.39 MiB** binary *(1.5.x baseline)* |
 | LiteLLM | 360.77 MiB, 21 layers | **558 MiB** across 107 packages |
 
-Measured 2026-12-26 on an m7g.4xlarge pinned to 4 cores, published at [onthebench.ai](https://onthebench.ai) (1.6.0 release measurements will refresh the Busbar column upon publication). Image sizes are compressed registry layers for `getbusbar/busbar:latest` and `ghcr.io/berriai/litellm:main-latest`, linux/amd64.
+Measured 2026-12-28 on an m7g.4xlarge pinned to 4 cores, published at [onthebench.ai](https://onthebench.ai) (1.6.0 release measurements will refresh the Busbar column upon publication). Image sizes are compressed registry layers for `getbusbar/busbar:latest` and `ghcr.io/berriai/litellm:main-latest`, linux/amd64.
 
 Four things we will say against ourselves:
 
 - **LiteLLM's provider catalogue is far larger than ours**, and if you want an in-process Python router library or out-of-the-box presets for niche providers, that is a real reason to pick it. The protocol row above counts ingress-to-upstream *wire protocol* pairs, not provider presets (any OpenAI-compatible provider is still a YAML entry in your own `providers.yaml`).
-- **LiteLLM Rust has a small footprint** (`95.4 MiB` idle) and is moving quickly, though its streaming and cross-protocol surface is still narrow (`1/36` pairs).
-- **Kong is a general API gateway** with a mature non-AI plugin ecosystem and an LLM plugin bolted on. That is why its streaming row reads 106 ms while Busbar reads 158 µs, and why Kong makes more sense when you specifically want one traditional REST ingress proxy.
-- **Bifrost covers 34/36 protocol pairs in Go**, with a larger memory footprint (`167 MiB` idle) and ~11x higher p99 added latency (`958 µs` vs `91 µs`) on this workload.
+- **LiteLLM Rust has a small footprint** (`95.1 MiB` idle) and is moving quickly, though its streaming and cross-protocol surface is still narrow (`1/48` pairs).
+- **Kong is a general API gateway** with a mature non-AI plugin ecosystem and an LLM plugin bolted on. That is why its streaming row reads 106 ms while Busbar reads 120 µs, and why Kong makes more sense when you specifically want one traditional REST ingress proxy.
+- **Bifrost covers 34/48 protocol pairs in Go**, with a larger memory footprint (`166 MiB` idle) and ~11x higher p99 added latency (`957 µs` vs `90 µs`) on this workload.
 <!-- onthebench:field:end -->
 
 Every cell is published with its own verdict and reason at [onthebench.ai](https://onthebench.ai). The harness is open source, so you can disagree with it in public. &nbsp; [Busbar vs LiteLLM](https://getbusbar.com/vs/litellm/) &nbsp;·&nbsp; [Performance](https://getbusbar.com/performance/)
