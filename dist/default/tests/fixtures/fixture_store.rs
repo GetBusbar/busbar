@@ -388,6 +388,7 @@ fn open_file(
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(path)
         .map_err(io)?;
     let ids = {
