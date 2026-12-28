@@ -656,7 +656,7 @@ def stage_oidc_module(checkout, target, log, env):
         raise Refused(f"the OIDC module source is incomplete: {e}", instrument=True)
     if hashlib.sha256(lock).hexdigest() != pin["lock_sha256"]:
         raise Refused(f"the OIDC module's Cargo.lock differs from its pin {pin['lock_sha256']}", instrument=True)
-    if ref not in (pin["sdk"], "candidate"):
+    if not declared_sdk_matches(checkout, ref, pin["sdk"], env):
         raise Refused(f"the OIDC module source SDK {ref!r} differs from the declared product cohort {pin['sdk']}",
                       instrument=True)
     lock = lock.decode("utf-8", "replace")
@@ -740,6 +740,7 @@ class JwksStub:
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(os.path.join(pki, "chain.pem"), os.path.join(pki, "leaf.key"))
         self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
@@ -760,6 +761,7 @@ def subject_config(*, fapi2, data, admin, issuer, pki, plugins, jwks_url, client
     declared = [{"client_id": c["id"], "redirect_uris": [c["redirect_uri"]], "jwks": {"keys": [c["public"]]}}
                 for c in clients]
     return {
+        "config_version": 1,
         "listen": f"0.0.0.0:{data}",
         "admin_listen": f"127.0.0.1:{admin}",
         "store": {"module": "memory"},
@@ -1690,6 +1692,48 @@ def main():
         f.write("\n")
     say(f"{suite_id}: {status}: {reason}")
     return 0 if status == "pass" else 1
+
+
+def resolve_engine_green(checkout, env):
+    """Resolve `refs/tags/engine-green` to its commit SHA: local git tag first, then `git ls-remote origin`
+    on shallow CI clones (when not in offline native mode)."""
+    rc, out, _ = capture(["git", "-C", checkout, "rev-parse", "-q", "--verify", "refs/tags/engine-green^{commit}"])
+    sha = out.strip()
+    if rc == 0 and HEX40.fullmatch(sha):
+        return sha
+    if native_mode():
+        return None
+    rc, out, _ = capture(
+        ["git", "-C", checkout, "ls-remote", "origin", "refs/tags/engine-green^{}", "refs/tags/engine-green"],
+        env=env,
+    )
+    if rc != 0:
+        return None
+    peeled = direct = None
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and HEX40.fullmatch(parts[0]):
+            if parts[1] == "refs/tags/engine-green^{}":
+                peeled = parts[0]
+            elif parts[1] == "refs/tags/engine-green":
+                direct = parts[0]
+    return peeled or direct
+
+
+def declared_sdk_matches(checkout, ref, pin_sdk, env):
+    """Match busbar-ci-checks `declared_sdk_matches`: exact cohort SHA, `candidate`, or `engine-green`
+    when `refs/tags/engine-green` names `pin_sdk` (or has `pin_sdk` as an ancestor)."""
+    if ref in (pin_sdk, "candidate"):
+        return True
+    if ref != "engine-green":
+        return False
+    eg = resolve_engine_green(checkout, env)
+    if eg is None:
+        return False
+    if eg == pin_sdk:
+        return True
+    rc, _, _ = capture(["git", "-C", checkout, "merge-base", "--is-ancestor", pin_sdk, eg])
+    return rc == 0
 
 
 if __name__ == "__main__":

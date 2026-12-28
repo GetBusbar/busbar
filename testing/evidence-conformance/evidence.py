@@ -301,6 +301,7 @@ def admin_request(port, method, path, *, headers=None, **kw):
 
 def base_config(data, admin, **extra):
     cfg = {
+        "config_version": 1,
         "listen": f"127.0.0.1:{data}",
         "admin_listen": f"127.0.0.1:{admin}",
         "store": {"module": "memory"},

@@ -248,6 +248,24 @@ class Stage(unittest.TestCase):
             self.stage(tree(), tempfile.mkdtemp(), ref="e" * 40)
         self.assertEqual(self.stage(tree(), tempfile.mkdtemp(), ref="candidate")[1], "1.6.0")
 
+    def test_engine_green_ref_is_admitted_when_tag_matches_cohort_and_refused_otherwise(self):
+        with mock.patch.object(oidf, "capture", return_value=(0, SDK + "\n", "")):
+            self.assertEqual(self.stage(tree(), tempfile.mkdtemp(), ref="engine-green")[1], "1.6.0")
+        # Shallow clone fallback via git ls-remote origin.
+        with mock.patch.object(oidf, "native_mode", return_value=False), \
+                mock.patch.object(oidf, "capture", side_effect=[
+                    (1, "", ""),
+                    (0, f"{SDK}\trefs/tags/engine-green\n", ""),
+                ]):
+            self.assertEqual(self.stage(tree(), tempfile.mkdtemp(), ref="engine-green")[1], "1.6.0")
+        # Mismatched engine-green (and not an ancestor) is refused.
+        with mock.patch.object(oidf, "capture", side_effect=[
+            (0, "e" * 40 + "\n", ""),
+            (1, "", ""),
+        ]):
+            with self.assertRaisesRegex(oidf.Refused, "SDK"):
+                self.stage(tree(), tempfile.mkdtemp(), ref="engine-green")
+
     def test_the_source_is_fetched_from_the_forge_at_the_pinned_commit(self):
         root, target = tree(), Path(tempfile.mkdtemp())
         source = target / "oidc-module-src" / REV[:12]
