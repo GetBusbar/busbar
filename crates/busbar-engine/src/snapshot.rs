@@ -200,11 +200,15 @@ pub struct Set {
     pub hooks: Vec<String>,
 }
 
-/// Header field carrying a passthrough set's caller-supplied upstream key.
+/// Carrier carrying a passthrough set's caller-supplied upstream key (`D_PROTOCOL_CALLER_CARRIER`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Caller {
+    /// Carrier place (`CF_HEADER` = 1, `CF_QUERY` = 2, `CF_COOKIE` = 3; `0` defaults to `CF_HEADER`).
+    pub place: u32,
     pub field: String,
     pub bearer: bool,
+    /// Optional auth scheme word (e.g. `"Bearer"`, `"Token"`, `"ApiKey"`, `"Payment"`).
+    pub scheme: Option<String>,
 }
 
 /// A credential: never printed.
@@ -452,7 +456,7 @@ impl Snapshot {
         let mut head_spans: Vec<HeadSpan> = Vec::new();
         let mut enveloped = Vec::new();
         let mut kinds = Vec::new();
-        let mut carriers: Vec<(String, String, Option<String>)> = Vec::new();
+        let mut carriers: Vec<(String, u32, String, Option<String>)> = Vec::new();
         let (mut head_read, mut tick_s, mut session_ceiling_s, mut retain_max) =
             (Vec::new(), 0, None, None);
         let mut openapi: Option<String> = None;
@@ -575,20 +579,26 @@ impl Snapshot {
                 }
                 pt::D_PUBLIC_URL_PATH => has_public_url = true,
                 pt::D_PROTOCOL_CALLER_CARRIER => {
-                    use busbar_plugin_sdk::auth::{tag as at, CarrierRec, CF_HEADER};
+                    use busbar_plugin_sdk::auth::{CarrierRec, CF_COOKIE, CF_HEADER, CF_QUERY};
+                    use busbar_plugin_sdk::host_side::codec::auth::{decode_carrier, CarrierPlace};
                     if let Ok((head, tail)) = rec.pod_tail::<CarrierRec>() {
-                        let (mut word, mut field, mut scheme) = (None, None, None);
-                        for item in Records::new(tail).flatten() {
-                            let text = item.text().ok().map(str::to_owned);
-                            match item.tag {
-                                g::TEXT => word = text,
-                                at::DC_FIELD => field = text,
-                                at::DC_SCHEME => scheme = text,
-                                _ => {}
-                            }
-                        }
-                        if let (CF_HEADER, Some(w), Some(f)) = (head.place, word, field) {
-                            carriers.push((w, f.to_ascii_lowercase(), scheme));
+                        let mut inner = Records::new(tail);
+                        let word = match inner.next() {
+                            Some(Ok(r)) if r.tag == g::TEXT => r.text().ok().map(str::to_owned),
+                            _ => None,
+                        };
+                        if let (Some(w), Ok(declared)) = (word, decode_carrier(&head, &mut inner)) {
+                            let place = match declared.place {
+                                CarrierPlace::Header => CF_HEADER,
+                                CarrierPlace::Query => CF_QUERY,
+                                CarrierPlace::Cookie => CF_COOKIE,
+                            };
+                            carriers.push((
+                                w,
+                                place,
+                                declared.field.into_string(),
+                                declared.scheme.map(String::from),
+                            ));
                         }
                     }
                 }
@@ -851,7 +861,10 @@ impl Snapshot {
                 Some("bearer") => None,
                 Some(style) => Some(style.to_owned()),
                 None if !keyed || bearer.contains(&provider.protocol) => None,
-                None => match protocol_auth.iter().find(|(word, _, _)| *word == provider.protocol) {
+                None => match protocol_auth
+                    .iter()
+                    .find(|(word, _, _)| *word == provider.protocol)
+                {
                     Some((_, style, _)) => Some(style.clone()),
                     None if described => {
                         return Err(Refusal::new(
@@ -861,7 +874,7 @@ impl Snapshot {
                                  binding for the protocol '{}'",
                                 entry.name, provider.name, provider.protocol
                             ),
-                        ))
+                        ));
                     }
                     None => None,
                 },
@@ -1055,8 +1068,10 @@ impl Snapshot {
             })
             .flatten();
         let mut caller_carriers: Vec<String> = Vec::new();
-        for (_, field, _) in carriers {
-            if !caller_carriers.iter().any(|c| c == &field) {
+        for (_, place, field, _) in carriers {
+            if place == busbar_plugin_sdk::auth::CF_HEADER
+                && !caller_carriers.iter().any(|c| c == &field)
+            {
                 caller_carriers.push(field);
             }
         }

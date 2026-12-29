@@ -35,10 +35,12 @@ pub enum LoginIn<'a> {
         nonce: &'a str,
         connect: Option<&'a str>,
         scope: Option<&'a str>,
-        /// Member `Bearer` challenge for `STYLE_CHALLENGE` connect logins (`L_CHALLENGE`).
+        /// Member challenge for `STYLE_CHALLENGE` connect logins (`L_CHALLENGE`).
         challenge: Option<&'a str>,
         /// Stored caller grant bytes for `STYLE_CHALLENGE` connect logins (`L_PRIOR_GRANT`).
         prior_grant: Option<&'a [u8]>,
+        /// Upstream HTTP status code alongside `L_CHALLENGE` (`L_CHALLENGE_STATUS`).
+        challenge_status: Option<u16>,
     },
     Complete {
         callback_query: &'a str,
@@ -102,6 +104,10 @@ pub struct UpstreamIn<'a> {
     pub caller_grant: Option<&'a [u8]>,
     pub min_valid_s: u32,
     pub framed: bool,
+    /// Upstream HTTP challenge status for `STYLE_OUTBOUND_CHALLENGE` retry (`O_CHALLENGE_STATUS`).
+    pub challenge_status: Option<u16>,
+    /// Upstream challenge response headers (`O_CHALLENGE*`) for `STYLE_OUTBOUND_CHALLENGE` retry.
+    pub challenge_headers: &'a [Pair<'a>],
 }
 
 pub struct OutboundAnswer {
@@ -301,6 +307,7 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             scope,
             challenge,
             prior_grant,
+            challenge_status,
         } => {
             w.put_text(t::L_RETURN_TO, return_to)?;
             w.put_text(t::L_REDIRECT_URI, redirect_uri)?;
@@ -317,6 +324,15 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             }
             if let Some(g) = prior_grant {
                 w.put(t::L_PRIOR_GRANT, g)?;
+            }
+            if let Some(status) = challenge_status {
+                w.put_pod(
+                    t::L_CHALLENGE_STATUS,
+                    &U32Rec {
+                        value: u32::from(status),
+                        _r: 0,
+                    },
+                )?;
             }
             Ok(())
         }
@@ -371,6 +387,18 @@ pub fn encode_outbound(w: &mut impl Writer, u: &UpstreamIn<'_>) -> Result<(), Fu
     }
     if let Some(g) = u.caller_grant {
         w.put(t::O_CALLER_GRANT, g)?;
+    }
+    if let Some(status) = u.challenge_status {
+        w.put_pod(
+            t::O_CHALLENGE_STATUS,
+            &U32Rec {
+                value: u32::from(status),
+                _r: 0,
+            },
+        )?;
+    }
+    for ch in u.challenge_headers {
+        w.put_pair(t::O_CHALLENGE, ch.name.get(), ch.value.get())?;
     }
     w.put_fact(abi::F_MIN_VALID_S, u64::from(u.min_valid_s))
 }
@@ -499,8 +527,152 @@ pub const VF_AUDIENCE_MAX: usize = 512;
 pub const REPLAY_KEY_MAX: usize = 256;
 pub const REPLAY_TTL_S: core::ops::RangeInclusive<u64> = 1..=86_400;
 
+/// Structured HTTP challenge refusal emitted by an auth verifier or post-response settlement callback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChallengeRefusal {
+    /// Refusal HTTP status (`400..=499` or `503`).
+    pub status: u16,
+    /// Validated response headers (`(lowercase_name, value)`).
+    pub fields: Vec<(Box<str>, Vec<u8>)>,
+    /// Optional bounded response body (`<= CHALLENGE_BODY_MAX`).
+    pub body: Option<Vec<u8>>,
+}
+
+/// Returns whether `status` is a permitted auth challenge refusal HTTP status (`400..=499` or `503`).
+#[must_use]
+pub const fn challenge_status_ok(status: u32) -> bool {
+    (status >= 400 && status <= 499) || status == 503
+}
+
+/// Inputs for post-response settlement (`FB_SETTLE` over `verify_io`).
+pub struct SettleIn<'a> {
+    pub status: u16,
+    pub subject: &'a str,
+    pub context: &'a [u8],
+    pub headers: &'a [Pair<'a>],
+    pub now_s: u64,
+}
+
+/// Encodes a post-response settlement request (`S_STATUS` discriminates settle from `verify_io`).
+pub fn encode_settle(w: &mut impl Writer, s: &SettleIn<'_>) -> Result<(), Full> {
+    w.put_pod(
+        t::S_STATUS,
+        &U32Rec {
+            value: u32::from(s.status),
+            _r: 0,
+        },
+    )?;
+    if !s.subject.is_empty() {
+        w.put_text(tag::ID_SUBJECT, s.subject)?;
+    }
+    if !s.context.is_empty() {
+        w.put(t::S_CONTEXT, s.context)?;
+    }
+    for h in s.headers {
+        w.put_pair(t::S_FIELD, h.name.get(), h.value.get())?;
+    }
+    w.put_fact(abi::F_NOW_S, s.now_s)
+}
+
+/// Decoded answer from a post-response settlement (`FB_SETTLE`) callback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettleRead {
+    /// Settlement succeeded; attach these validated response headers onto the client response.
+    Fields(Vec<(Box<str>, Vec<u8>)>),
+    /// Settlement returned a fail-closed structured challenge override (e.g. HTTP 402/503).
+    Challenge(ChallengeRefusal),
+}
+
+/// Decodes a `FB_SETTLE` OK answer: either `SETTLE_FIELD*` / `RSP_FIELD*` headers or a
+/// structured `CHALLENGE_STATUS` + `CHALLENGE_FIELD*` + `CHALLENGE_BODY?` refusal override.
+pub fn decode_settle_ok(records: Records<'_>) -> Result<SettleRead, RecErr> {
+    let mut fields: Vec<(Box<str>, Vec<u8>)> = Vec::new();
+    let mut challenge_status: Option<u16> = None;
+    let mut challenge_body: Option<Vec<u8>> = None;
+    let mut field_bytes: usize = 0;
+    for rec in records {
+        let rec = rec?;
+        match rec.tag {
+            tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD => {}
+            t::CHALLENGE_STATUS if challenge_status.is_none() && fields.is_empty() => {
+                let s = rec.pod::<U32Rec>()?;
+                if s._r != 0 {
+                    return Err(RecErr::Reserved);
+                }
+                if !challenge_status_ok(s.value) {
+                    return Err(RecErr::Size);
+                }
+                challenge_status = u16::try_from(s.value).ok();
+            }
+            t::CHALLENGE_FIELD if challenge_status.is_some() => {
+                let (name, value) = rec.pair()?;
+                field_bytes = field_bytes.saturating_add(name.len() + value.len());
+                if !response_field_ok(name, value)
+                    || fields.len() >= abi::CHALLENGE_FIELDS_MAX
+                    || field_bytes > abi::CHALLENGE_BYTES_MAX
+                {
+                    return Err(RecErr::Size);
+                }
+                fields.push((Box::from(name), value.to_vec()));
+            }
+            t::CHALLENGE_BODY if challenge_status.is_some() && challenge_body.is_none() => {
+                if rec.body.len() > abi::CHALLENGE_BODY_MAX {
+                    return Err(RecErr::Size);
+                }
+                challenge_body = Some(rec.body.to_vec());
+            }
+            t::SETTLE_FIELD | t::RSP_FIELD if challenge_status.is_none() => {
+                let (name, value) = rec.pair()?;
+                field_bytes = field_bytes.saturating_add(name.len() + value.len());
+                if !response_field_ok(name, value)
+                    || fields.len() >= RSP_FIELDS_MAX
+                    || field_bytes > RSP_BYTES_MAX
+                {
+                    return Err(RecErr::Size);
+                }
+                fields.push((Box::from(name), value.to_vec()));
+            }
+            other => return Err(RecErr::Unknown(other)),
+        }
+    }
+    if let Some(status) = challenge_status {
+        Ok(SettleRead::Challenge(ChallengeRefusal {
+            status,
+            fields,
+            body: challenge_body,
+        }))
+    } else {
+        Ok(SettleRead::Fields(fields))
+    }
+}
+
+/// Decodes declared `D_CHALLENGE_STATUS` describe items (`400..=499` or `503`, max 16 unique).
+pub fn decode_challenge_statuses(describe: Records<'_>) -> Result<Vec<u16>, RecErr> {
+    let mut statuses = Vec::new();
+    for rec in describe {
+        let rec = rec?;
+        if rec.tag != t::D_CHALLENGE_STATUS {
+            continue;
+        }
+        let s = rec.pod::<U32Rec>()?;
+        if s._r != 0 {
+            return Err(RecErr::Reserved);
+        }
+        if !challenge_status_ok(s.value) {
+            return Err(RecErr::Size);
+        }
+        let code = u16::try_from(s.value).map_err(|_| RecErr::Size)?;
+        if statuses.len() >= 16 || statuses.contains(&code) {
+            return Err(RecErr::Size);
+        }
+        statuses.push(code);
+    }
+    Ok(statuses)
+}
+
 /// The identity of an OK verify answer as the bytes state it: the kept records (the contiguous ID_SUBJECT,
-/// ID_GROUP*, ID_CLAIM* prefix of `id_len` bytes, then STRIP*, VF_AUDIENCE), the distilled facts, and the REPLAY
+/// ID_GROUP*, ID_CLAIM* prefix of `id_len` bytes, then STRIP*, VF_AUDIENCE), the distilled facts, optional
+/// validated response fields (`RSP_FIELD*`), optional opaque settlement context (`SETTLE_CTX?`), and the REPLAY
 /// claim (key, ttl clamped to 1..=86400). Core wraps it in its `Identity`.
 pub struct VerifiedIdentity {
     pub recs: SecureVec,
@@ -512,6 +684,10 @@ pub struct VerifiedIdentity {
     pub bound: bool,
     /// VF_LIVE_UNTIL: seconds since the epoch until which the verdict stands.
     pub live_until_s: Option<u64>,
+    /// Optional validated response headers (`RSP_FIELD*`) to attach to the client response.
+    pub rsp_fields: Vec<(Box<str>, Vec<u8>)>,
+    /// Optional opaque settlement context (`SETTLE_CTX`) handed back to `FB_SETTLE`.
+    pub settle_ctx: Option<SecureVec>,
 }
 
 impl core::fmt::Debug for VerifiedIdentity {
@@ -519,34 +695,40 @@ impl core::fmt::Debug for VerifiedIdentity {
         f.debug_struct("VerifiedIdentity")
             .field("identity_bytes", &self.id_len)
             .field("has_replay", &self.replay.is_some())
+            .field("rsp_fields", &self.rsp_fields.len())
+            .field("has_settle_ctx", &self.settle_ctx.is_some())
             .finish_non_exhaustive()
     }
 }
 
 /// What one OK verify / verify_io answer said (§8.3): an identity (with or without a REPLAY claim the adapter
-/// still has to win), or ISSUED_WANTED with the credential id core is asked to look up.
+/// still has to win), `ISSUED_WANTED`, or a structured `ChallengeRefusal` (`CHALLENGE_STATUS` + headers/body).
 #[derive(Debug)]
 pub enum VerifyRead {
     Identity(VerifiedIdentity),
     IssuedWanted(Box<str>),
+    Challenge(ChallengeRefusal),
 }
 
 /// Decodes an OK verify / verify_io answer (§8.3). Identity: ID_SUBJECT first and exactly once, then ID_GROUP*
 /// and ID_CLAIM* (in any order between them, but contiguous: no ID_* after the first non-ID record), then STRIP*,
-/// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?, the verdict facts FACT_TEXT(VF_AUDIENCE)?, FACT(VF_BOUND = 1)?,
-/// FACT(VF_LIVE_UNTIL)?, REPLAY? in any order. ISSUED_WANTED stands alone. Generic METRIC
-/// records are skipped (they are decoded once, by `decode_metrics`). Every other shape is RecErr, which the
-/// adapter turns into a FAULT (BadRecords / UnknownTag).
+/// RSP_FIELD*, SETTLE_CTX?, FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?, the verdict facts FACT_TEXT(VF_AUDIENCE)?,
+/// FACT(VF_BOUND = 1)?, FACT(VF_LIVE_UNTIL)?, REPLAY? in any order. ISSUED_WANTED stands alone.
+/// CHALLENGE_STATUS stands without ID_SUBJECT and may be followed by CHALLENGE_FIELD* and CHALLENGE_BODY?.
+/// Generic METRIC records are skipped. Every other shape is RecErr (fail closed).
 pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyRead, RecErr> {
-    // The kept records are copied frame for frame: `Records` has checked each frame's head and its zero padding,
-    // so a frame is byte for byte what `put_text`/`put_pair` would write again. The block starts with only
-    // ID_SUBJECT (the first kept record) and grows only for retained frames. Skipped metrics and distilled
-    // numeric facts never size its allocation; SecureVec wipes old blocks on growth. ISSUED_WANTED takes none.
     let mut w: Option<SecureVec> = None;
     let kept = |w: &Option<SecureVec>| w.as_ref().map_or(0, |w| w.len());
     let mut id_len: Option<usize> = None;
     let mut subject = false;
     let mut wanted: Option<&str> = None;
+    let mut challenge_status: Option<u16> = None;
+    let mut challenge_fields: Vec<(Box<str>, Vec<u8>)> = Vec::new();
+    let mut challenge_field_bytes: usize = 0;
+    let mut challenge_body: Option<Vec<u8>> = None;
+    let mut rsp_fields: Vec<(Box<str>, Vec<u8>)> = Vec::new();
+    let mut rsp_field_bytes: usize = 0;
+    let mut settle_ctx: Option<SecureVec> = None;
     let mut cache_s: Option<u32> = None;
     let mut expires_at_s: Option<u64> = None;
     let mut replay: Option<(SecureVec, u64)> = None;
@@ -569,6 +751,30 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyRead, RecErr> 
         if wanted.is_some() {
             return Err(RecErr::Unknown(rec.tag));
         }
+        if challenge_status.is_some() {
+            match rec.tag {
+                t::CHALLENGE_FIELD => {
+                    let (name, value) = rec.pair()?;
+                    challenge_field_bytes =
+                        challenge_field_bytes.saturating_add(name.len() + value.len());
+                    if !response_field_ok(name, value)
+                        || challenge_fields.len() >= abi::CHALLENGE_FIELDS_MAX
+                        || challenge_field_bytes > abi::CHALLENGE_BYTES_MAX
+                    {
+                        return Err(RecErr::Size);
+                    }
+                    challenge_fields.push((Box::from(name), value.to_vec()));
+                }
+                t::CHALLENGE_BODY if challenge_body.is_none() => {
+                    if rec.body.len() > abi::CHALLENGE_BODY_MAX {
+                        return Err(RecErr::Size);
+                    }
+                    challenge_body = Some(rec.body.to_vec());
+                }
+                other => return Err(RecErr::Unknown(other)),
+            }
+            continue;
+        }
         match rec.tag {
             tag::ID_SUBJECT if !any => {
                 rec.text()?;
@@ -590,6 +796,16 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyRead, RecErr> 
                 }
             }
             t::ISSUED_WANTED if !any => wanted = Some(rec.text()?),
+            t::CHALLENGE_STATUS if !any => {
+                let s = rec.pod::<U32Rec>()?;
+                if s._r != 0 {
+                    return Err(RecErr::Reserved);
+                }
+                if !challenge_status_ok(s.value) {
+                    return Err(RecErr::Size);
+                }
+                challenge_status = u16::try_from(s.value).ok();
+            }
             other if !subject => return Err(RecErr::Unknown(other)),
             t::STRIP => {
                 id_len.get_or_insert(kept(&w));
@@ -597,6 +813,25 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyRead, RecErr> 
                 if let Some(w) = &mut w {
                     w.extend(frame).map_err(|_| RecErr::Size)?;
                 }
+            }
+            t::RSP_FIELD => {
+                id_len.get_or_insert(kept(&w));
+                let (name, value) = rec.pair()?;
+                rsp_field_bytes = rsp_field_bytes.saturating_add(name.len() + value.len());
+                if !response_field_ok(name, value)
+                    || rsp_fields.len() >= RSP_FIELDS_MAX
+                    || rsp_field_bytes > RSP_BYTES_MAX
+                {
+                    return Err(RecErr::Size);
+                }
+                rsp_fields.push((Box::from(name), value.to_vec()));
+            }
+            t::SETTLE_CTX if settle_ctx.is_none() => {
+                id_len.get_or_insert(kept(&w));
+                if rec.body.is_empty() || rec.body.len() > abi::SETTLE_CTX_MAX {
+                    return Err(RecErr::Size);
+                }
+                settle_ctx = Some(SecureVec::from(rec.body));
             }
             tag::FACT => {
                 id_len.get_or_insert(kept(&w));
@@ -648,6 +883,13 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyRead, RecErr> 
         }
         any = true;
     }
+    if let Some(status) = challenge_status {
+        return Ok(VerifyRead::Challenge(ChallengeRefusal {
+            status,
+            fields: challenge_fields,
+            body: challenge_body,
+        }));
+    }
     if let Some(id) = wanted {
         return Ok(VerifyRead::IssuedWanted(Box::from(id)));
     }
@@ -663,6 +905,8 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyRead, RecErr> 
         replay,
         bound: bound.unwrap_or(false),
         live_until_s,
+        rsp_fields,
+        settle_ctx,
     }))
 }
 
@@ -688,20 +932,20 @@ pub fn decode_login_identity(records: Records<'_>) -> Result<VerifiedIdentity, R
         }
         VerifyRead::Identity(_) => Err(RecErr::Unknown(t::STRIP)),
         VerifyRead::IssuedWanted(_) => Err(RecErr::Unknown(t::ISSUED_WANTED)),
+        VerifyRead::Challenge(_) => Err(RecErr::Unknown(t::CHALLENGE_STATUS)),
     }
 }
 
-/// The most RSP_FIELD records one responder answer may carry, and the most name and value bytes they hold
-/// together (A4 design 3, the field rule).
+/// The most RSP_FIELD records one responder/verifier answer may carry, and the most name and value bytes they hold
+/// together.
 pub const RSP_FIELDS_MAX: usize = 16;
-pub const RSP_BYTES_MAX: usize = 8 << 10;
-/// The status range an RSP_STATUS may name (A4 design 3).
-pub const RSP_STATUS_RANGE: core::ops::RangeInclusive<u32> = 200..=299;
+pub const RSP_BYTES_MAX: usize = 16 << 10;
+/// The status range an RSP_STATUS may name.
+pub const RSP_STATUS_RANGE: core::ops::RangeInclusive<u32> = 200..=599;
 
-/// Response field names no responder may write (A4 design 3): framing, connection management, the
-/// authority, cookies and the fields core alone owns on a refusal. A `proxy-*` name and a pseudo-header are
-/// refused beside these by `respond_field_ok`.
-const RSP_FORBIDDEN: [&str; 12] = [
+/// Response field names no plugin may write: framing, connection management, and host authority.
+/// `proxy-*` names and pseudo-headers (`:status`, etc.) are refused beside these by `response_field_ok`.
+const RSP_FORBIDDEN: [&str; 8] = [
     "content-length",
     "transfer-encoding",
     "connection",
@@ -710,22 +954,24 @@ const RSP_FORBIDDEN: [&str; 12] = [
     "te",
     "trailer",
     "host",
-    "set-cookie",
-    "www-authenticate",
-    "retry-after",
-    "content-type",
 ];
 
-/// The field rule of one RSP_FIELD (A4 design 3, generic, not CORS-specific): a lowercase token name that is
-/// not forbidden, and a value without CR, LF or NUL.
-fn respond_field_ok(name: &str, value: &[u8]) -> bool {
+/// Validates a plugin-supplied HTTP response header (`RSP_FIELD`, `CHALLENGE_FIELD`, `SETTLE_FIELD`, `RSP_HEADER`):
+/// lowercase HTTP token name (`1..=128B`), not hop-by-hop/framing/host/`proxy-*`, value `<= 8192B` without CR/LF/NUL.
+#[must_use]
+pub fn response_field_ok(name: &str, value: &[u8]) -> bool {
     let token =
         |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.!#$%&'*+^`|~".contains(&b);
-    !name.is_empty()
+    (1..=128).contains(&name.len())
         && name.bytes().all(token)
         && !name.starts_with("proxy-")
         && !RSP_FORBIDDEN.contains(&name)
+        && value.len() <= abi::CHALLENGE_MAX
         && !value.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
+}
+
+fn respond_field_ok(name: &str, value: &[u8]) -> bool {
+    response_field_ok(name, value)
 }
 
 /// What a responder image (D_RESPONDER) said in an OK verify answer (A4): the response fields core writes onto

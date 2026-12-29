@@ -885,27 +885,27 @@ mod tests {
                 revision >= 6
             );
         }
-        // Auth is at revision 2 (H-OUTBOUND-AUTHZ): L_CHALLENGE and L_PRIOR_GRANT reach an image built at 2 and never
-        // one built at 1 (admitted all the same, floor 1); STYLE_CHALLENGE is stated only by an image at 2.
-        let challenge = Added {
-            tag: crate::auth::tag::L_CHALLENGE,
-            since: 2,
-            absent: Absent::NotStated,
-        };
-        let prior = Added {
-            tag: crate::auth::tag::L_PRIOR_GRANT,
-            since: 2,
-            absent: Absent::NotStated,
-        };
+        // Auth is at revision 2: rev 2 added tags reach an image built at 2 and never
+        // one built at 1 (admitted all the same, floor 1); added constants are judged by revision.
+        let auth_expected: Vec<Added> = crate::auth::tag::ADDED_LIST
+            .iter()
+            .map(|&tag| Added {
+                tag,
+                since: 2,
+                absent: Absent::NotStated,
+            })
+            .collect();
         assert_eq!(revision_of(KindCode::Auth), 2);
         assert_eq!(crate::auth::STYLE_CHALLENGE_SINCE, 2);
-        assert_eq!(added_of(KindCode::Auth), &[challenge, prior]);
+        assert_eq!(crate::auth::STYLE_OUTBOUND_CHALLENGE_SINCE, 2);
+        assert_eq!(crate::auth::FB_SETTLE_SINCE, 2);
+        assert_eq!(added_of(KindCode::Auth), auth_expected.as_slice());
         let auth_1 = additions_of(KindCode::Auth, 1);
-        assert!(auth_1.is_empty() && !auth_1.knows(challenge.tag) && !auth_1.knows(prior.tag));
+        assert!(auth_1.is_empty() && !auth_1.knows(crate::auth::tag::L_CHALLENGE));
         let auth_2 = additions_of(KindCode::Auth, 2);
-        assert_eq!(auth_2.iter().collect::<Vec<_>>(), [challenge, prior]);
+        assert_eq!(auth_2.iter().collect::<Vec<_>>(), auth_expected);
         assert_eq!(auth_2.strict_unknown().count(), 0);
-        // The hook is at revision 2 (guardrails E2): PRIOR_TAIL reaches an image built at 2 and never one built at
+        // The hook is at revision 2: PRIOR_TAIL and RSP_HEADER reach an image built at 2 and never one built at
         // 1 (admitted all the same, floor 1); STAGE_SEND and the send/output facts are judged by the image's
         // revision (STAGE_SEND_SINCE).
         let tail = Added {
@@ -913,13 +913,18 @@ mod tests {
             since: 2,
             absent: Absent::NotStated,
         };
+        let rsp_header = Added {
+            tag: crate::hook::tag::RSP_HEADER,
+            since: 2,
+            absent: Absent::NotStated,
+        };
         assert_eq!(revision_of(KindCode::Hook), 2);
         assert_eq!(crate::hook::STAGE_SEND_SINCE, 2);
-        assert_eq!(added_of(KindCode::Hook), &[tail]);
+        assert_eq!(added_of(KindCode::Hook), &[tail, rsp_header]);
         let hook_1 = additions_of(KindCode::Hook, 1);
-        assert!(hook_1.is_empty() && !hook_1.knows(tail.tag));
+        assert!(hook_1.is_empty() && !hook_1.knows(tail.tag) && !hook_1.knows(rsp_header.tag));
         let hook_2 = additions_of(KindCode::Hook, 2);
-        assert_eq!(hook_2.iter().collect::<Vec<_>>(), [tail]);
+        assert_eq!(hook_2.iter().collect::<Vec<_>>(), [tail, rsp_header]);
         assert_eq!(hook_2.strict_unknown().count(), 0);
         assert_eq!(Additions::NONE.revision(), 0);
         let single_ask_added = [

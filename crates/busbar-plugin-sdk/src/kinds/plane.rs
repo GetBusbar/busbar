@@ -896,6 +896,8 @@ crate::kind! {
                 SIGHT_RAW_JSON: u32 = 1, since = 6;
                 /// `SightRec.flags`: upstream sighting was unreachable or stale; core marks the counterparty stale without overwriting last-seen digests.
                 SIGHT_STALE: u32 = 2, since = 6;
+                /// `AttemptRec.class`: retryable upstream payment/auth challenge (e.g. HTTP 402/401) that triggers outbound challenge retry without tripping the member breaker.
+                FC_CHALLENGE: u32 = 13, since = 6;
             }
         }
         /// Handle an inbound client request (or recovery/line request); answer with local response, `FORWARD` + wants, or core intents.
@@ -978,7 +980,7 @@ crate::kind! {
 
             pub const W_PROVIDER_SINCE: u32 = ADDED_CONST_SINCE[0];
             pub const F_MEMBER_REFUSAL_SINCE: u32 = ADDED_CONST_SINCE[1];
-            pub const MEMBER_REFUSAL_MAX: usize = 1024;
+            pub const MEMBER_REFUSAL_MAX: usize = 8192;
             pub const CH_WATCH_SINCE: u32 = ADDED_CONST_SINCE[2];
             pub const CH_BODY_MAX: usize = 65_536;
             pub const F_ASK_PENDING_SINCE: u32 = ADDED_CONST_SINCE[3];
@@ -986,6 +988,7 @@ crate::kind! {
             pub const FB_VERIFY_MANIFEST_SINCE: u32 = ADDED_CONST_SINCE[5];
             pub const SIGHT_RAW_JSON_SINCE: u32 = ADDED_CONST_SINCE[6];
             pub const SIGHT_STALE_SINCE: u32 = ADDED_CONST_SINCE[7];
+            pub const FC_CHALLENGE_SINCE: u32 = ADDED_CONST_SINCE[8];
 
             /// Emit `D_SINGLE_ASK` to opt into single-ask request (`RQ_INLINE_TARGET`) and
             /// coalesced response (`P_HEAD | P_BODY | P_END`) framing.
@@ -1263,20 +1266,28 @@ crate::kind! {
             pub const CALLER_CARRIERS_PER_PROTOCOL: usize = 4;
             pub const WK_REF_MAX: usize = 128;
 
-            /// Emit one `D_PROTOCOL_CALLER_CARRIER` describe item in preference order.
+            /// Emit one `D_PROTOCOL_CALLER_CARRIER` describe item in preference order (header carrier).
             pub fn protocol_caller_carrier(
                 d: &mut crate::plugin::Describe<'_>,
                 word: &str,
                 field: &str,
                 scheme: Option<&str>,
             ) {
+                protocol_caller_carrier_in(d, word, crate::auth::CF_HEADER, field, scheme);
+            }
+
+            /// Emit one `D_PROTOCOL_CALLER_CARRIER` describe item in preference order for any `CF_*` place.
+            pub fn protocol_caller_carrier_in(
+                d: &mut crate::plugin::Describe<'_>,
+                word: &str,
+                place: u32,
+                field: &str,
+                scheme: Option<&str>,
+            ) {
                 use crate::records::Writer as _;
                 d.item_pod_nested(
                     tag::D_PROTOCOL_CALLER_CARRIER,
-                    &crate::auth::CarrierRec {
-                        place: crate::auth::CF_HEADER,
-                        flags: 0,
-                    },
+                    &crate::auth::CarrierRec { place, flags: 0 },
                     |w| {
                         w.put_text(crate::records::tag::TEXT, word)?;
                         w.put_text(crate::auth::tag::DC_FIELD, field)?;

@@ -27,6 +27,7 @@ const CHALLENGED_TTL_S: u64 = 900;
 // Short in-flight TTL for `p…` refresh claims so cancelled requests do not block recovery for 15 minutes.
 const REFRESH_CLAIM_TTL_S: u64 = 30;
 const TLV_CHALLENGE: u16 = 1;
+const TLV_CHALLENGE_STATUS: u16 = 2;
 
 /// HTTP response produced by `/auth/connect` or a callback path.
 pub struct BrowserAnswer {
@@ -266,39 +267,11 @@ impl Connections {
         pub async fn challenges_spent(&self, ids: Ids<'_>, challenge: &str, claim: bool) -> Option<bool> { let (digest, recs) = (scope_digest(challenge), &self.records); let (ns, epoch_key) = challenge_row(ids, b"epoch", &[])?; let at = (CORE_STAMP, ns.as_str()); let make_slots = |ep: &[u8]| -> Option<Vec<Vec<u8>>> { (0..CHALLENGED_MAX).map(|slot| { let extra = [ep, &digest[..], &[slot]].concat(); challenge_row(ids, b"challenged", &extra).map(|(_, k)| k) }).collect() }; let mut slot_keys = make_slots(&[])?; let mut req = Vec::with_capacity(1 + slot_keys.len()); req.push((None, epoch_key.as_slice(), true)); req.extend(slot_keys.iter().map(|k| (None, k.as_slice(), true))); let mut vals = recs.get_many(at, &req).await.ok()?; let epoch = vals.remove(0).map(|r| r.to_vec()).unwrap_or_default(); let slot_vals = if epoch.is_empty() { vals } else { slot_keys = make_slots(&epoch)?; let req2: Vec<_> = slot_keys.iter().map(|k| (None, k.as_slice(), true)).collect(); recs.get_many(at, &req2).await.ok()? }; for (key, held) in slot_keys.iter().zip(slot_vals) { if held.is_none() && (!claim || recs.claim(at, key, b"1", CHALLENGED_TTL_S, true).await.ok()?) { return Some(false); } } Some(true) }
     }
 
-    /// Mints an opaque single-use `<public_url>/auth/connect?id=...` consent URL carrying any member `challenge`.
-    pub async fn mint_connect_url(
-        &self,
-        (plugin, instance): (&str, &str),
-        subject: &str,
-        upstream: &str,
-        challenge: Option<&str>,
-    ) -> Option<String> {
-        if self.public_url.is_empty() || subject.is_empty() {
-            return None;
-        }
-        let _ = self.seat(plugin, instance, upstream)?;
-        let id = random_token::<24>()?;
-        let url = format!("{}{CONNECT_PATH}?id={id}", self.public_url);
-        if url.len() > CONNECT_URL_MAX {
-            return None;
-        }
-        let challenge = challenge.unwrap_or_default();
-        let plain = connect_row([plugin, instance, subject, upstream, challenge])?;
-        // Challenged rows use `v2/<id>` so older replicas never parse the TLV tail as v1.
-        let key = [if challenge.is_empty() { "" } else { "v2/" }, &id].concat();
-        let binding = url_binding(&key)?;
-        let sealed = self.seal.seal(&binding, &plain)?;
-        self.records
-            .write(
-                (CORE_STAMP, URL_NS),
-                None,
-                key.as_bytes(),
-                Some((&sealed, LOGIN_TTL_S, false)),
-            )
-            .await
-            .ok()?;
-        Some(url)
+    impl_one! {
+        /// Mints an opaque single-use `<public_url>/auth/connect?id=...` consent URL carrying any member `challenge`.
+        pub async fn mint_connect_url(&self, seat: (&str, &str), subject: &str, upstream: &str, challenge: Option<&str>) -> Option<String> { self.mint_connect_url_with_status(seat, subject, upstream, challenge, None).await }
+        /// Like [`Self::mint_connect_url`], also persisting the upstream HTTP challenge status (`L_CHALLENGE_STATUS`).
+        pub async fn mint_connect_url_with_status(&self, (plugin, instance): (&str, &str), subject: &str, upstream: &str, challenge: Option<&str>, challenge_status: Option<u16>) -> Option<String> { if self.public_url.is_empty() || subject.is_empty() { return None; } let _ = self.seat(plugin, instance, upstream)?; let id = random_token::<24>()?; let url = format!("{}{CONNECT_PATH}?id={id}", self.public_url); if url.len() > CONNECT_URL_MAX { return None; } let challenge = challenge.unwrap_or_default(); let plain = connect_row([plugin, instance, subject, upstream, challenge], challenge_status)?; let key = [if challenge.is_empty() && challenge_status.is_none() { "" } else { "v2/" }, &id].concat(); let binding = url_binding(&key)?; let sealed = self.seal.seal(&binding, &plain)?; self.records.write((CORE_STAMP, URL_NS), None, key.as_bytes(), Some((&sealed, LOGIN_TTL_S, false))).await.ok()?; Some(url) }
     }
 
     /// Handles a verified caller visiting `GET /auth/connect?id=...`.
@@ -347,10 +320,13 @@ impl Connections {
             return Err(sc());
         }
         let plain = self.seal.open(&binding, row.as_slice()).ok_or_else(sc)?;
-        let [plugin, instance, subject, upstream, challenge] =
+        let ([plugin, instance, subject, upstream, challenge], challenge_status) =
             connect_fields(&plain).ok_or_else(sc)?;
         // A v1 row never carries a challenge tail.
-        if visitor.is_empty() || visitor != subject || (v1 && !challenge.is_empty()) {
+        if visitor.is_empty()
+            || visitor != subject
+            || (v1 && (!challenge.is_empty() || challenge_status.is_some()))
+        {
             return Err(sc());
         }
         let seat = self.seat(&plugin, &instance, &upstream).ok_or_else(fail)?;
@@ -378,6 +354,7 @@ impl Connections {
             scope: None,
             challenge: Some(challenge.as_str()).filter(|c| challenged && !c.is_empty()),
             prior_grant: prior.as_deref(),
+            challenge_status: challenge_status.filter(|_| challenged),
         };
         let (url, state) = match seat.minter.login(LOGIN_BEGIN, &input).await {
             Ok(LoginRead::Redirect { url, state }) => (url, state),
@@ -638,8 +615,8 @@ pub fn challenged(challenge: &str, presented: bool) -> Option<bool> {
 }
 
 // Encodes `(plugin, instance, subject, upstream)` as 4 BE length-framed fields,
-// followed by an optional `TLV_CHALLENGE` tail (`tag u16 | len u32 | bytes`, BE).
-fn connect_row(fields: [&str; 5]) -> Option<Vec<u8>> {
+// followed by optional `TLV_CHALLENGE` and `TLV_CHALLENGE_STATUS` tails (`tag u16 | len u32 | bytes`, BE).
+fn connect_row(fields: [&str; 5], challenge_status: Option<u16>) -> Option<Vec<u8>> {
     let [plugin, instance, subject, upstream, challenge] = fields.map(str::as_bytes);
     let mut row = framed_fields(&[plugin, instance, subject, upstream])?;
     if !challenge.is_empty() {
@@ -649,25 +626,35 @@ fn connect_row(fields: [&str; 5]) -> Option<Vec<u8>> {
         row.extend(len.to_be_bytes());
         row.extend(challenge);
     }
+    if let Some(status) = challenge_status {
+        row.extend(TLV_CHALLENGE_STATUS.to_be_bytes());
+        row.extend(2u32.to_be_bytes());
+        row.extend(status.to_be_bytes());
+    }
     Some(row)
 }
 
-/// A connect row's four fields and the challenge its TLV tail carries (none for a v1 row; unknown tags skipped).
-fn connect_fields(row: &[u8]) -> Option<[String; 5]> {
+/// A connect row's four fields, optional challenge text, and optional challenge HTTP status.
+fn connect_fields(row: &[u8]) -> Option<([String; 5], Option<u16>)> {
     let (head, mut tail) = framed_head::<4>(row)?;
     let [plugin, instance, subject, upstream] = arr_utf8(head)?;
     let mut challenge = String::new();
+    let mut challenge_status = None;
     while let Some((tag, rest)) = tail.split_at_checked(2) {
         let (len, rest) = rest.split_at_checked(4)?;
         let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
         let (value, rest) = rest.split_at_checked(len)?;
         if tag == TLV_CHALLENGE.to_be_bytes() {
             challenge = String::from_utf8(value.to_vec()).ok()?;
+        } else if tag == TLV_CHALLENGE_STATUS.to_be_bytes() && value.len() == 2 {
+            challenge_status = Some(u16::from_be_bytes([value[0], value[1]]));
         }
         tail = rest;
     }
-    tail.is_empty()
-        .then_some([plugin, instance, subject, upstream, challenge])
+    tail.is_empty().then_some((
+        [plugin, instance, subject, upstream, challenge],
+        challenge_status,
+    ))
 }
 
 fn arr_utf8<const N: usize>(parts: [Vec<u8>; N]) -> Option<[String; N]> {
@@ -746,7 +733,7 @@ mod tests {
         );
         assert_eq!(bearer_step_up("Basic realm=\"x\""), None);
         assert_eq!(bearer_step_up("Bearerx error=insufficient_scope"), None);
-        let long = format!("Bearer scope=\"{}\"", "a".repeat(1100));
+        let long = format!("Bearer scope=\"{}\"", "a".repeat(8200));
         assert_eq!(bearer_step_up(&long), None);
 
         assert_eq!(challenged("", false), Some(false));
@@ -766,18 +753,20 @@ mod tests {
         );
         assert_eq!(challenged("Basic realm=\"x\"", false), None);
 
-        let row = connect_row(["p", "i", "s", "u", "Bearer scope=x"]).expect("row");
-        let fields = connect_fields(&row).expect("fields");
+        let row = connect_row(["p", "i", "s", "u", "Bearer scope=x"], Some(402)).expect("row");
+        let (fields, status) = connect_fields(&row).expect("fields");
         assert_eq!(
             fields,
             ["p", "i", "s", "u", "Bearer scope=x"].map(String::from)
         );
+        assert_eq!(status, Some(402));
         let plain = framed_fields(&["p", "i", "s", "u"].map(str::as_bytes)).expect("plain row");
-        let fields = connect_fields(&plain).expect("a plain row");
+        let (fields, status) = connect_fields(&plain).expect("a plain row");
         assert_eq!(fields, ["p", "i", "s", "u", ""].map(String::from));
+        assert_eq!(status, None);
         assert!(connect_fields(b"\0\0\0\x09short").is_none());
-        let long = "a".repeat(1025);
-        assert!(connect_row(["p", "i", "s", "u", &long]).is_none());
+        let long = "a".repeat(8193);
+        assert!(connect_row(["p", "i", "s", "u", &long], None).is_none());
     }
 
     use std::{collections::BTreeSet, sync::Arc};
@@ -926,7 +915,9 @@ mod tests {
     fn a_connect_login_is_bound_to_its_browser_by_a_cookie() {
         assert_eq!(
             bind_cookie("https://gw.example", STATE, "v", 600).as_deref(),
-            Some("__Host-busbar_connect_AbCdEfGh-_123456=v; Path=/; HttpOnly; SameSite=Lax; Max-Age=600; Secure")
+            Some(
+                "__Host-busbar_connect_AbCdEfGh-_123456=v; Path=/; HttpOnly; SameSite=Lax; Max-Age=600; Secure"
+            )
         );
         assert_eq!(
             bind_cookie("http://127.0.0.1:8080", STATE, "", 0).as_deref(),

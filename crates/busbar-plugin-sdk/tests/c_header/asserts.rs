@@ -11,13 +11,13 @@ use std::fmt::Write as _;
 
 use busbar_plugin_sdk as abi;
 
-use abi::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
-use abi::host::{level, CryptoReq, CryptoRet, DeploymentId};
+use abi::fail::{FAIL_TEXT_WIRE_MAX, failed, refused};
+use abi::host::{CryptoReq, CryptoRet, DeploymentId, level};
 use abi::plugin::{OPEN_DRY_RUN, OPEN_NARRATE};
 use abi::records::{
-    tag, BootLineRec, DrainHead, EndpointRec, FailRec, HealthRec, InstanceRec, MaskRec, RecHead,
-    U32Rec, BOOT_LINE_INFO, BOOT_LINE_STDERR, HEALTH_DEGRADED, HEALTH_DOWN, HEALTH_OK,
-    HEALTH_REASON_MAX,
+    BOOT_LINE_INFO, BOOT_LINE_STDERR, BootLineRec, DrainHead, EndpointRec, FailRec,
+    HEALTH_DEGRADED, HEALTH_DOWN, HEALTH_OK, HEALTH_REASON_MAX, HealthRec, InstanceRec, MaskRec,
+    RecHead, U32Rec, tag,
 };
 use abi::stamp::Stamp;
 use abi::types::{Bytes, KindCode, RawOut, Status, Str, Token};
@@ -217,7 +217,9 @@ pub fn generate() -> String {
             );)*
         };
     }
-    host_fns!(now, mono, random, crypto, log, log_level, grow, deployment, service);
+    host_fns!(
+        now, mono, random, crypto, log, log_level, grow, deployment, service
+    );
     eq("sizeof(bb_host)", size_of::<abi::host::Host>() as u64);
     eq("BB_SECRET_ENTRIES", abi::secret::ENTRIES as u64);
     eq("BB_RAW_OUT_MIN", busbar_plugin_sdk::ffi::RawOut::MIN as u64);
@@ -333,6 +335,49 @@ pub fn generate() -> String {
         "BBC_PLANE_TAG_TR_MANIFEST_ITEM",
         abi::plane::tag::TR_MANIFEST_ITEM.into(),
     );
+    eq("BBC_PLANE_FC_CHALLENGE", abi::plane::FC_CHALLENGE.into());
+    eq("BBC_AUTH_FB_SETTLE", abi::auth::FB_SETTLE);
+    eq(
+        "BBC_AUTH_STYLE_OUTBOUND_CHALLENGE",
+        abi::auth::STYLE_OUTBOUND_CHALLENGE,
+    );
+    eq(
+        "BBC_AUTH_TAG_CHALLENGE_STATUS",
+        abi::auth::tag::CHALLENGE_STATUS.into(),
+    );
+    eq(
+        "BBC_AUTH_TAG_CHALLENGE_FIELD",
+        abi::auth::tag::CHALLENGE_FIELD.into(),
+    );
+    eq(
+        "BBC_AUTH_TAG_CHALLENGE_BODY",
+        abi::auth::tag::CHALLENGE_BODY.into(),
+    );
+    eq("BBC_AUTH_TAG_SETTLE_CTX", abi::auth::tag::SETTLE_CTX.into());
+    eq("BBC_AUTH_TAG_S_STATUS", abi::auth::tag::S_STATUS.into());
+    eq("BBC_AUTH_TAG_S_CONTEXT", abi::auth::tag::S_CONTEXT.into());
+    eq("BBC_AUTH_TAG_S_FIELD", abi::auth::tag::S_FIELD.into());
+    eq(
+        "BBC_AUTH_TAG_SETTLE_FIELD",
+        abi::auth::tag::SETTLE_FIELD.into(),
+    );
+    eq(
+        "BBC_AUTH_TAG_O_CHALLENGE",
+        abi::auth::tag::O_CHALLENGE.into(),
+    );
+    eq(
+        "BBC_AUTH_TAG_O_CHALLENGE_STATUS",
+        abi::auth::tag::O_CHALLENGE_STATUS.into(),
+    );
+    eq(
+        "BBC_AUTH_TAG_L_CHALLENGE_STATUS",
+        abi::auth::tag::L_CHALLENGE_STATUS.into(),
+    );
+    eq(
+        "BBC_AUTH_TAG_D_CHALLENGE_STATUS",
+        abi::auth::tag::D_CHALLENGE_STATUS.into(),
+    );
+    eq("BBC_HOOK_TAG_RSP_HEADER", abi::hook::tag::RSP_HEADER.into());
     eq(
         "BBC_TRANSPORT_TAG_D_ANSWER_SLAB",
         abi::transport::tag::D_ANSWER_SLAB.into(),

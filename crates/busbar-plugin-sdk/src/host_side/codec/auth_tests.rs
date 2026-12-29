@@ -104,6 +104,7 @@ fn login_begin_writes_the_core_minted_inputs_and_the_optional_pair() {
         scope,
         challenge: None,
         prior_grant: None,
+        challenge_status: None,
     };
     let mut w = Reply::new();
     encode_login(&mut w, &begin(None, None)).unwrap();
@@ -139,6 +140,7 @@ fn login_begin_writes_the_challenge_and_the_prior_grant_last() {
             scope: None,
             challenge: Some("Bearer error=\"insufficient_scope\", scope=\"a b\""),
             prior_grant: Some(b"\x00grant"),
+            challenge_status: None,
         },
     )
     .unwrap();
@@ -206,6 +208,8 @@ fn upstream<'a>() -> UpstreamIn<'a> {
         caller_grant: Some(b"grant"),
         min_valid_s: 30,
         framed: false,
+        challenge_status: None,
+        challenge_headers: &[],
     }
 }
 

@@ -29,8 +29,8 @@ const RESERVED_FIELDS: &str =
     "host content-length transfer-encoding connection te upgrade trailer keep-alive \
     forwarded cookie";
 
-/// A plane's declared caller carriers: `(protocol, head field, scheme)`.
-pub(crate) type Carriers = [(String, String, Option<String>)];
+/// A plane's declared caller carriers: `(protocol, place, field, scheme)`.
+pub(crate) type Carriers = [(String, u32, String, Option<String>)];
 
 /// The credentials core reads from a request itself, which are never sent upstream.
 #[derive(Default)]
@@ -66,19 +66,22 @@ impl Gate {
                 let text = format!("{passes} core holds no carriers for the data chain position(s) {}, so it cannot prove the caller's upstream key is not a credential the chain consumes", self.unjudged.join(", "));
                 return Err(Refusal::new(CONSUMED, text));
             }
-            let readable = |field: &str, scheme: Option<&str>| { let bearer = field == "authorization"; scheme.map_or(!bearer, |s| bearer && s == "Bearer") };
-            let declared: Vec<_> = carriers.iter().filter(|(w, f, s)| *w == member.protocol && readable(f, s.as_deref()) && member.mints.is_none()).collect();
+            let declared: Vec<_> = carriers.iter().filter(|(w, _, _, _)| *w == member.protocol && member.mints.is_none()).collect();
             if declared.is_empty() {
                 let text = format!("{passes} its protocol `{}` declares no carrier a caller may present its own upstream key on; use `own` or `connection`, or a plane that declares one", member.protocol);
                 return Err(Refusal::new(UNDECLARED, text));
             }
-            let taken = |field: &str| self.consumed.iter().any(|t| t.eq_ignore_ascii_case(field));
-            let Some((_, field, scheme)) = declared.iter().find(|(_, f, _)| !taken(f)) else {
-                let fields: Vec<&str> = declared.iter().map(|(_, f, _)| f.as_str()).collect();
+            let taken = |place: u32, field: &str| {
+                place == busbar_plugin_sdk::auth::CF_HEADER
+                    && self.consumed.iter().any(|t| t.eq_ignore_ascii_case(field))
+            };
+            let Some((_, place, field, scheme)) = declared.iter().find(|(_, p, f, _)| !taken(*p, f)) else {
+                let fields: Vec<&str> = declared.iter().map(|(_, _, f, _)| f.as_str()).collect();
                 let text = format!("{passes} every carrier its protocol `{}` declares for the caller's upstream key ({}) is read by the data chain ({}): a credential the gate consumed is never sent upstream. Have callers authenticate on a carrier the protocol does not declare, or use `own`", member.protocol, fields.join(", "), self.consumed.join(", "));
                 return Err(Refusal::new(CONSUMED, text));
             };
-            Ok(Caller { field: field.clone(), bearer: scheme.as_deref() == Some("Bearer") })
+            let bearer = scheme.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("Bearer"));
+            Ok(Caller { place: *place, field: field.clone(), bearer, scheme: scheme.clone() })
         }
     }
 }
@@ -89,7 +92,10 @@ impl_one! {
     /// is refused; one whose own word is `passthrough` refuses the configuration.
     pub(crate) fn assemble(settled: &Settled, plane: &busbar_config::Plane, routes: &[Route], mut sets: Vec<Set>, members: &mut [Member], carriers: &Carriers) -> Result<Vec<Set>, Refusal> {
         let term = plane.term.as_str();
-        for (_, field, _) in carriers {
+        for (_, place, field, _) in carriers {
+            if *place != busbar_plugin_sdk::auth::CF_HEADER {
+                continue;
+            }
             use crate::frozen_customer_text::{HEADER_PROOF, HEADER_RETIRED_ADMIN};
             let field = field.to_ascii_lowercase();
             let mut fixed = RESERVED_FIELDS.split(' ').chain([HEADER_PROOF, HEADER_RETIRED_ADMIN]);
@@ -149,48 +155,11 @@ impl_one! {
     }
 }
 
-/// Extracts the caller's upstream key from `head`; `None` fails closed rather than falling back to provider keys.
-pub(crate) fn presented<'h>(
-    caller: &Caller,
-    head: busbar_plugin_sdk::records::Records<'h>,
-) -> Option<&'h str> {
-    if caller.field.is_empty() {
-        return None;
-    }
-    let value = head
-        .flatten()
-        .filter(|rec| rec.tag == busbar_plugin_sdk::records::tag::PAIR)
-        .filter_map(|rec| rec.pair().ok())
-        .find(|(name, _)| name.eq_ignore_ascii_case(&caller.field))
-        .and_then(|(_, value)| std::str::from_utf8(value).ok())?
-        .trim();
-    let key = if caller.bearer {
-        let (scheme, rest) = value.split_once(' ')?;
-        scheme
-            .eq_ignore_ascii_case("Bearer")
-            .then(|| rest.trim_start_matches(' '))?
-    } else {
-        value
-    };
-    (!key.is_empty() && !key.contains(['\r', '\n'])).then_some(key)
-}
-
-/// The `WWW-Authenticate` challenge of a request that presents no upstream key (RFC 9110 §15.5.2): the scheme its carrier
-/// takes one in, or the field that carries it bare.
-pub(crate) fn challenge(caller: &Caller) -> Vec<u8> {
-    if caller.bearer {
-        return b"Bearer".to_vec();
-    }
-    format!("ApiKey header=\"{}\"", caller.field).into_bytes()
-}
-
-/// Refusal text naming only the carrier field (never any credential value).
-pub(crate) fn absent(caller: &Caller) -> String {
-    if caller.field.is_empty() {
-        return "authentication required: this member takes the caller's own upstream key and has no field to present it on; name a member set (BUSBAR-4074)".to_owned();
-    }
-    format!(
-        "authentication required: present your own upstream key on `{}` (BUSBAR-4074)",
-        caller.field
-    )
+impl_one! {
+    /// Extracts the caller's upstream key from its declared carrier (`CF_HEADER`, `CF_QUERY`, `CF_COOKIE`) and optional scheme.
+    pub(crate) fn presented<'h>(caller: &Caller, head: busbar_plugin_sdk::records::Records<'h>) -> Option<&'h str> { if caller.field.is_empty() { return None; } use busbar_plugin_sdk::auth::{CF_COOKIE, CF_QUERY}; use busbar_plugin_sdk::records::tag; let raw = match caller.place { CF_QUERY => head.flatten().find(|r| r.tag == tag::H_PATH).and_then(|r| r.text().ok())?.split_once('?')?.1.split('&').find_map(|p| p.split_once('=').and_then(|(k, v)| (k == caller.field).then_some(v)))?, CF_COOKIE => head.flatten().filter(|r| r.tag == tag::PAIR).filter_map(|r| r.pair().ok()).find(|(n, _)| n.eq_ignore_ascii_case("cookie")).and_then(|(_, v)| std::str::from_utf8(v).ok())?.split(';').find_map(|p| p.trim().split_once('=').and_then(|(k, v)| (k.trim() == caller.field).then_some(v.trim())))?, _ => head.flatten().filter(|r| r.tag == tag::PAIR).filter_map(|r| r.pair().ok()).find(|(n, _)| n.eq_ignore_ascii_case(&caller.field)).and_then(|(_, v)| std::str::from_utf8(v).ok())?.trim() }; let want = caller.scheme.as_deref().or_else(|| caller.bearer.then_some("Bearer")); let key = if let Some(w) = want { let (s, r) = raw.split_once(' ')?; s.eq_ignore_ascii_case(w).then(|| r.trim_start_matches(' '))? } else { raw }; (!key.is_empty() && !key.contains(['\r', '\n'])).then_some(key) }
+    /// The `WWW-Authenticate` challenge of a request that presents no upstream key (RFC 9110 §15.5.2).
+    pub(crate) fn challenge(caller: &Caller) -> Vec<u8> { if let Some(s) = caller.scheme.as_deref() { return s.as_bytes().to_vec(); } else if caller.bearer { return b"Bearer".to_vec(); } format!("ApiKey header=\"{}\"", caller.field).into_bytes() }
+    /// Refusal text naming only the carrier field (never any credential value).
+    pub(crate) fn absent(caller: &Caller) -> String { if caller.field.is_empty() { return "authentication required: this member takes the caller's own upstream key and has no field to present it on; name a member set (BUSBAR-4074)".to_owned(); } format!("authentication required: present your own upstream key on `{}` (BUSBAR-4074)", caller.field) }
 }

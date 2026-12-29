@@ -153,3 +153,50 @@ fn raw_manifest_records_without_sight_raw_json_flag_are_rejected() {
         "TR_MANIFEST_DOC without SIGHT_RAW_JSON must fail closed"
     );
 }
+
+#[test]
+fn fc_challenge_is_admitted_at_rev6_and_refused_before_rev6() {
+    let mut out = Reply::new();
+    out.put_pod(
+        p::tag::ATTEMPT,
+        &p::AttemptRec {
+            verdict: p::ATT_RETRY,
+            class: p::FC_CHALLENGE,
+            retry_after_s: 0,
+        },
+    )
+    .expect("fits");
+    let judge = |revision: u32| {
+        decode_answer(
+            Call::Piece(p::FROM_UPSTREAM),
+            false,
+            Declaration::legacy().with_additions(additions_of(KindCode::Plane, revision)),
+            Records::new(out.as_bytes()),
+            &mut |_| {},
+            &mut Silent,
+        )
+    };
+    assert_eq!(
+        judge(5),
+        Err(FaultReason::BadRecords(RecErr::Unknown(p::tag::ATTEMPT)))
+    );
+    assert_eq!(judge(6), Ok(()));
+}
+
+#[test]
+fn route_upgrade_admits_get_and_connect_and_refuses_post() {
+    use busbar_plugin_sdk::codes::route::{METHOD_CONNECT, METHOD_GET, METHOD_POST};
+    use busbar_plugin_sdk::host_side::codec::plane::describe::route_rules;
+
+    let route = |methods: u32| p::RouteRec {
+        route: 1,
+        methods,
+        flags: p::ROUTE_UPGRADE,
+        auth: p::CALLER_HOLDER,
+    };
+    assert_eq!(route_rules(&route(METHOD_GET)), Ok(()));
+    assert_eq!(route_rules(&route(METHOD_CONNECT)), Ok(()));
+    assert_eq!(route_rules(&route(METHOD_GET | METHOD_CONNECT)), Ok(()));
+    assert!(route_rules(&route(METHOD_POST)).is_err());
+    assert!(route_rules(&route(METHOD_GET | METHOD_POST)).is_err());
+}

@@ -20,6 +20,7 @@ fn the_callers_key_is_read_from_its_one_carrier_only() {
     let bearer = Caller {
         field: "authorization".into(),
         bearer: true,
+        ..Caller::default()
     };
     let sent = head(&[
         ("Authorization", "Bearer  sk-own"),
@@ -37,6 +38,7 @@ fn the_callers_key_is_read_from_its_one_carrier_only() {
     let header = Caller {
         field: "x-api-key".into(),
         bearer: false,
+        ..Caller::default()
     };
     assert_eq!(
         presented(&header, Records::new(sent.as_bytes())),
@@ -54,10 +56,12 @@ fn a_key_is_read_past_any_case_of_bearer_and_never_with_a_line_break() {
     let bearer = Caller {
         field: "authorization".into(),
         bearer: true,
+        ..Caller::default()
     };
     let header = Caller {
         field: "x-api-key".into(),
         bearer: false,
+        ..Caller::default()
     };
     let lower = head(&[("authorization", "bearer sk-own")]);
     assert_eq!(
@@ -129,7 +133,12 @@ fn assembled(
         .iter()
         .map(|(field, scheme)| {
             let scheme = scheme.map(str::to_owned);
-            ("openai".to_owned(), (*field).to_owned(), scheme)
+            (
+                "openai".to_owned(),
+                busbar_plugin_sdk::auth::CF_HEADER,
+                (*field).to_owned(),
+                scheme,
+            )
         })
         .collect();
     let mut members = vec![member("m", "a"), member("n", "b")];
@@ -229,7 +238,9 @@ fn a_member_called_by_name_takes_the_passthrough_its_section_or_entry_states() {
 #[test]
 fn a_caller_grant_names_a_passthrough_target_of_any_plane() {
     let grant = |name: &str| {
-        let bound = format!("chain: [anonymous], role_bindings: {{anonymous: {{\"*\": {{allow_caller_credential: [{name}]}}}}}}");
+        let bound = format!(
+            "chain: [anonymous], role_bindings: {{anonymous: {{\"*\": {{allow_caller_credential: [{name}]}}}}}}"
+        );
         let agents = "decisions:\n  models: {d: {provider: a}}\n  mine: {members: [d], upstream_credentials: passthrough}\n";
         let decisions = busbar_config::Plane {
             term: "decisions".into(),
@@ -242,4 +253,49 @@ fn a_caller_grant_names_a_passthrough_target_of_any_plane() {
     let refused = grant("own");
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(refused[0].contains("BUSBAR-3416"), "{refused:?}");
+}
+
+#[test]
+fn generalized_caller_carriers_support_custom_schemes_query_and_cookie() {
+    use busbar_plugin_sdk::auth::{CF_COOKIE, CF_HEADER, CF_QUERY};
+
+    let token = Caller {
+        place: CF_HEADER,
+        field: "authorization".into(),
+        bearer: false,
+        scheme: Some("Token".into()),
+    };
+    let sent = head(&[("Authorization", "token sk-custom-123")]);
+    assert_eq!(
+        presented(&token, Records::new(sent.as_bytes())),
+        Some("sk-custom-123")
+    );
+    assert_eq!(crate::byok::challenge(&token), b"Token");
+
+    let query = Caller {
+        place: CF_QUERY,
+        field: "api_key".into(),
+        bearer: false,
+        scheme: None,
+    };
+    let mut qhead = Reply::new();
+    qhead
+        .put_text(tag::H_PATH, "/v1/data?foo=1&api_key=qk-456&bar=2")
+        .expect("fits");
+    assert_eq!(
+        presented(&query, Records::new(qhead.as_bytes())),
+        Some("qk-456")
+    );
+
+    let cookie = Caller {
+        place: CF_COOKIE,
+        field: "upstream_tok".into(),
+        bearer: false,
+        scheme: None,
+    };
+    let chead = head(&[("cookie", "sid=abc; upstream_tok=ck-789; theme=dark")]);
+    assert_eq!(
+        presented(&cookie, Records::new(chead.as_bytes())),
+        Some("ck-789")
+    );
 }

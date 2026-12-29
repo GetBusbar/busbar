@@ -30,3 +30,5 @@
 #define BBC_HOOK_S_WIRE_FORMAT_SINCE "2"
 #define BBC_HOOK_TAG_PRIOR_TAIL ((uint16_t)0x0117u)
 #define BBC_HOOK_TAG_PRIOR_TAIL_SINCE "2;not_stated"
+#define BBC_HOOK_TAG_RSP_HEADER ((uint16_t)0x0118u)
+#define BBC_HOOK_TAG_RSP_HEADER_SINCE "2;not_stated"

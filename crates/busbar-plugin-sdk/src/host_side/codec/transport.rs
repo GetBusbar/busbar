@@ -15,8 +15,10 @@ use crate::transport::{
 };
 use crate::wire::{Breach, Wire};
 
-/// The HTTP status of the one head an UPGRADE may answer (RFC 9110 §15.2.2).
+/// The HTTP status of a traditional HTTP/1.1 `UPGRADE` head (RFC 9110 §15.2.2).
 pub const SWITCHING_PROTOCOLS: u32 = 101;
+/// The HTTP status of an Extended `CONNECT` / WebTransport `UPGRADE` head (RFC 8441 / RFC 9297).
+pub const OK_UPGRADE: u32 = 200;
 
 /// The most ALPN ids, and the most default lines, one `offer` answer may carry (§8.7).
 pub const OFFER_MAX: usize = 8;
@@ -407,11 +409,17 @@ impl Call<'_> {
         matches!(self, Call::Emit { piece, stream: 0, .. } if piece & E_HEAD != 0)
     }
 
-    /// `UPGRADE` is valid only in response to `emit(E_HEAD)` carrying `H_STATUS(101)`.
+    /// `UPGRADE` is valid in response to `emit(E_HEAD)` carrying `H_STATUS(101)` or
+    /// `H_STATUS(200)` with `H_METHOD("CONNECT")` (RFC 8441 / RFC 9297).
     fn upgrades(self) -> bool {
         match self {
             Call::Emit { piece, head, .. } => {
-                piece & E_HEAD != 0 && head_status(head) == Some(SWITCHING_PROTOCOLS)
+                piece & E_HEAD != 0
+                    && match head_status(head) {
+                        Some(SWITCHING_PROTOCOLS) => true,
+                        Some(OK_UPGRADE) => head_is_connect(head),
+                        _ => false,
+                    }
             }
             Call::Begin | Call::Ingest { .. } | Call::Timer | Call::Other => false,
         }
@@ -425,6 +433,15 @@ fn head_status(head: &[u8]) -> Option<u32> {
         .find(|rec| rec.tag == generic::H_STATUS)
         .and_then(|rec| rec.pod::<U32Rec>().ok())
         .map(|status| status.value)
+}
+
+/// Whether `head` carries `H_METHOD` equal to `"CONNECT"` (case-insensitive).
+fn head_is_connect(head: &[u8]) -> bool {
+    Records::new(head)
+        .map_while(Result::ok)
+        .find(|rec| rec.tag == generic::H_METHOD)
+        .and_then(|rec| rec.text().ok())
+        .is_some_and(|m| m.eq_ignore_ascii_case("CONNECT"))
 }
 
 /// Why an answer is not one: FAULT BadRecords, UnknownTag, or MissingToken.

@@ -44,6 +44,8 @@ pub struct HookReject {
     pub status: u16,
     pub message: String,
     pub hook: Option<String>,
+    /// Validated response headers (`RSP_HEADER*`) emitted alongside `VERB_REJECT`.
+    pub headers: Vec<(String, Vec<u8>)>,
 }
 
 fn reject(hook: Option<&str>, status: u16, message: impl Into<String>) -> HookReject {
@@ -51,13 +53,14 @@ fn reject(hook: Option<&str>, status: u16, message: impl Into<String>) -> HookRe
         status,
         message: message.into(),
         hook: hook.map(str::to_owned),
+        headers: Vec::new(),
     }
 }
 
 impl_one! {
-    /// A gate's own refusal: at its status when that is a 4xx, else 403 (a 5xx, which a client retries, is core's alone), in
-    /// core's words, its message appended when the operator exposes it.
-    fn verb_reject(bound: &BoundHook, out: &busbar_host::kinds::HookOutcome) -> HookReject { let status = out.reject_status.filter(|s| (400..=499).contains(s)).unwrap_or(403); let said = out.message.as_deref().filter(|_| bound.expose_message).and_then(exposed); reject(Some(&bound.name), status, said.unwrap_or_else(|| POLICY_REFUSED_MSG.to_owned())) }
+    /// A gate's own refusal: at its status when that is in `400..=599`, else `403`, in
+    /// core's words, its message appended when the operator exposes it, plus any validated `RSP_HEADER*`.
+    fn verb_reject(bound: &BoundHook, out: &busbar_host::kinds::HookOutcome) -> HookReject { let status = out.reject_status.filter(|s| (400..=599).contains(s)).unwrap_or(403); let said = out.message.as_deref().filter(|_| bound.expose_message).and_then(exposed); let mut r = reject(Some(&bound.name), status, said.unwrap_or_else(|| POLICY_REFUSED_MSG.to_owned())); r.headers = out.headers.iter().map(|(n, v)| (n.to_string(), v.clone())).collect(); r }
     /// Core's sentence with a hook's `message` after it: one line, at most 300 characters, never one naming an error code.
     fn exposed(message: &str) -> Option<String> { let line: String = message.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect(); let line = line.trim(); (!line.is_empty() && !line.contains("BUSBAR-")).then(|| format!("{POLICY_REFUSED_MSG}: {line}")) }
 }
@@ -355,7 +358,10 @@ impl HookRuntime {
                 Ok(opened) => Arc::new(opened),
                 Err(why) => {
                     let words = meta.words.join("`, `");
-                    warn(&format!("the routing hook of `{words}` did not open ({}): a member set that names one keeps its default order", why.text));
+                    warn(&format!(
+                        "the routing hook of `{words}` did not open ({}): a member set that names one keeps its default order",
+                        why.text
+                    ));
                     continue;
                 }
             };

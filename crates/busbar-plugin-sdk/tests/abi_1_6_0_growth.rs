@@ -39,8 +39,8 @@ const CORE_2_2_FP: u64 = 0xc6e4_ff8c_d1b3_2340;
 /// Core 2.3's generic fingerprint (`fp::GENERIC_FP`), restated: the `generic.minor 3` revision line.
 const CORE_2_3_FP: u64 = 0xd42e_db20_86b0_4351;
 
-/// `abi.frozen`'s fingerprint (`fp::fp_text`, whitespace skipped) after OWNER-VERIFY-MANIFEST-ABI-2026-12-24.
-const ABI_FROZEN_FP: u64 = 0x037e_70d7_d096_19e5;
+/// `abi.frozen`'s fingerprint (`fp::fp_text`, whitespace skipped) after additive 1.6.0 auth/hook/plane extensions.
+const ABI_FROZEN_FP: u64 = 0x07dd_2126_444d_9669;
 
 /// The lines core 2.1 adds to the generic section, and its second-number line at 2.0 and at 2.1.
 const CORE_2_1_ADDED: [&str; 1] = ["#define BBC_GENERIC_NEED_FLAG_REC_SEALED ((uint32_t)0x8u)"];
@@ -315,6 +315,8 @@ fn plane_revision_4_adds_f_ask_pending_and_keeps_revisions_2_and_3() {
     for want in [
         "#define BBC_PLANE_FB_VERIFY_MANIFEST ((uint64_t)0x80ull)",
         "#define BBC_PLANE_FB_VERIFY_MANIFEST_SINCE \"6\"",
+        "#define BBC_PLANE_FC_CHALLENGE ((uint32_t)0xDu)",
+        "#define BBC_PLANE_FC_CHALLENGE_SINCE \"6\"",
         "#define BBC_PLANE_F_ASK_PENDING ((uint32_t)0x20Fu)",
         "#define BBC_PLANE_F_ASK_PENDING_SINCE \"4\"",
         "#define BBC_PLANE_F_MEMBER_REFUSAL ((uint32_t)0x20Eu)",
@@ -404,12 +406,40 @@ fn auth_revision_2_adds_the_challenge_records_and_style() {
     let added = read("include/busbar/auth.added.h");
     let lines: Vec<&str> = added.lines().collect();
     for want in [
+        "#define BBC_AUTH_FB_SETTLE ((uint64_t)0x80ull)",
+        "#define BBC_AUTH_FB_SETTLE_SINCE \"2\"",
         "#define BBC_AUTH_STYLE_CHALLENGE ((uint64_t)0x10ull)",
         "#define BBC_AUTH_STYLE_CHALLENGE_SINCE \"2\"",
+        "#define BBC_AUTH_STYLE_OUTBOUND_CHALLENGE ((uint64_t)0x20ull)",
+        "#define BBC_AUTH_STYLE_OUTBOUND_CHALLENGE_SINCE \"2\"",
+        "#define BBC_AUTH_TAG_CHALLENGE_BODY ((uint16_t)0x0147u)",
+        "#define BBC_AUTH_TAG_CHALLENGE_BODY_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_CHALLENGE_FIELD ((uint16_t)0x0146u)",
+        "#define BBC_AUTH_TAG_CHALLENGE_FIELD_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_CHALLENGE_STATUS ((uint16_t)0x0145u)",
+        "#define BBC_AUTH_TAG_CHALLENGE_STATUS_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_D_CHALLENGE_STATUS ((uint16_t)0x018Eu)",
+        "#define BBC_AUTH_TAG_D_CHALLENGE_STATUS_SINCE \"2;not_stated\"",
         "#define BBC_AUTH_TAG_L_CHALLENGE ((uint16_t)0x012Cu)",
         "#define BBC_AUTH_TAG_L_CHALLENGE_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_L_CHALLENGE_STATUS ((uint16_t)0x012Eu)",
+        "#define BBC_AUTH_TAG_L_CHALLENGE_STATUS_SINCE \"2;not_stated\"",
         "#define BBC_AUTH_TAG_L_PRIOR_GRANT ((uint16_t)0x012Du)",
         "#define BBC_AUTH_TAG_L_PRIOR_GRANT_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_O_CHALLENGE ((uint16_t)0x0139u)",
+        "#define BBC_AUTH_TAG_O_CHALLENGE_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_O_CHALLENGE_STATUS ((uint16_t)0x013Au)",
+        "#define BBC_AUTH_TAG_O_CHALLENGE_STATUS_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_SETTLE_CTX ((uint16_t)0x0148u)",
+        "#define BBC_AUTH_TAG_SETTLE_CTX_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_SETTLE_FIELD ((uint16_t)0x014Cu)",
+        "#define BBC_AUTH_TAG_SETTLE_FIELD_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_S_CONTEXT ((uint16_t)0x014Au)",
+        "#define BBC_AUTH_TAG_S_CONTEXT_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_S_FIELD ((uint16_t)0x014Bu)",
+        "#define BBC_AUTH_TAG_S_FIELD_SINCE \"2;not_stated\"",
+        "#define BBC_AUTH_TAG_S_STATUS ((uint16_t)0x0149u)",
+        "#define BBC_AUTH_TAG_S_STATUS_SINCE \"2;not_stated\"",
     ] {
         assert!(lines.contains(&want), "auth.added.h states `{want}`");
     }
@@ -456,6 +486,8 @@ fn hook_revision_2_adds_the_send_and_output_items() {
         "#define BBC_HOOK_MESSAGE_BINARY ((uint64_t)0x2ull)",
         "#define BBC_HOOK_TAG_PRIOR_TAIL ((uint16_t)0x0117u)",
         "#define BBC_HOOK_TAG_PRIOR_TAIL_SINCE \"2;not_stated\"",
+        "#define BBC_HOOK_TAG_RSP_HEADER ((uint16_t)0x0118u)",
+        "#define BBC_HOOK_TAG_RSP_HEADER_SINCE \"2;not_stated\"",
     ] {
         assert!(lines.contains(&want), "hook.added.h states `{want}`");
     }
@@ -467,7 +499,7 @@ fn hook_revision_2_adds_the_send_and_output_items() {
     }
     assert!(!added.contains("PLANE"), "a hook knows no plane");
     assert_eq!(fp_text(added.as_bytes()), abi::hook::ADDITIONS_FP);
-    assert_eq!(abi::hook::ADDITIONS_FP, 0x9daa_21c5_0de7_acdd);
+    assert_eq!(abi::hook::ADDITIONS_FP, 0x62da_4a86_dee8_1d9f);
     assert_eq!(
         fp_text(read("include/busbar/hook.h").as_bytes()),
         0x8bda_e828_0d43_a846,

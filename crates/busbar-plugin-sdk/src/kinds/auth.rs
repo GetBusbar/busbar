@@ -198,14 +198,42 @@ crate::kind! {
         retired { 0x0100, 0x0101, 0x0102, 0x0129, 0x012B, 0x0180 }
         added {
             tags {
-                /// Member `Bearer` challenge (`1..=1024B`) passed to `LOGIN_BEGIN` for `STYLE_CHALLENGE` connect flows.
+                /// Member challenge (`1..=L_CHALLENGE_MAX`) passed to `LOGIN_BEGIN` for `STYLE_CHALLENGE` connect flows.
                 L_CHALLENGE = 0x012C, since = 2, absent = not_stated;
                 /// Caller's existing opaque grant passed to `LOGIN_BEGIN` for `STYLE_CHALLENGE` step-up flows.
                 L_PRIOR_GRANT = 0x012D, since = 2, absent = not_stated;
+                /// Upstream HTTP status code (`U32Rec`) passed to `LOGIN_BEGIN` alongside `L_CHALLENGE`.
+                L_CHALLENGE_STATUS = 0x012E, since = 2, absent = not_stated;
+                /// Upstream challenge response header (`PAIR(name, value)`, up to 8192B) passed to `outbound` retry.
+                O_CHALLENGE = 0x0139, since = 2, absent = not_stated;
+                /// Upstream HTTP challenge status (`U32Rec`) passed to `outbound` retry.
+                O_CHALLENGE_STATUS = 0x013A, since = 2, absent = not_stated;
+                /// Structured challenge refusal status (`U32Rec`: `400..=499` or `503`) returned from `verify`/`verify_io`/`settle`.
+                CHALLENGE_STATUS = 0x0145, since = 2, absent = not_stated;
+                /// Validated response header (`PAIR`, value <= 8192B) returned with `CHALLENGE_STATUS`.
+                CHALLENGE_FIELD = 0x0146, since = 2, absent = not_stated;
+                /// Optional response body (`<= CHALLENGE_BODY_MAX`) returned with `CHALLENGE_STATUS`.
+                CHALLENGE_BODY = 0x0147, since = 2, absent = not_stated;
+                /// Optional opaque settlement context (`<= SETTLE_CTX_MAX`) emitted on `verify`/`verify_io` OK and returned via `S_CONTEXT`.
+                SETTLE_CTX = 0x0148, since = 2, absent = not_stated;
+                /// Post-response settlement request status (`U32Rec` `100..=599`) sent on slot `verify_io` when `FB_SETTLE` is declared.
+                S_STATUS = 0x0149, since = 2, absent = not_stated;
+                /// Opaque settlement context bytes handed back to post-response settlement (`FB_SETTLE`).
+                S_CONTEXT = 0x014A, since = 2, absent = not_stated;
+                /// Upstream/response header pair (`PAIR`) passed to post-response settlement (`FB_SETTLE`).
+                S_FIELD = 0x014B, since = 2, absent = not_stated;
+                /// Validated response header (`PAIR`) emitted by post-response settlement (`FB_SETTLE`) onto the client response.
+                SETTLE_FIELD = 0x014C, since = 2, absent = not_stated;
+                /// Describe item (`U32Rec`): upstream HTTP challenge status (`400..=499` or `503`) handled by an outbound style.
+                D_CHALLENGE_STATUS = 0x018E, since = 2, absent = not_stated;
             }
             consts {
-                /// `D_STYLE_FLAGS`: defer caller connect until the member returns a 401/403 challenge (requires `STYLE_CALLER`).
+                /// `D_STYLE_FLAGS`: defer caller connect until the member returns a challenge (requires `STYLE_CALLER`).
                 STYLE_CHALLENGE: u64 = 16, since = 2;
+                /// `D_STYLE_FLAGS`: intercept declared upstream challenge statuses (e.g. 402/401) and retry once via `outbound`.
+                STYLE_OUTBOUND_CHALLENGE: u64 = 32, since = 2;
+                /// `D_FACTS`: opt into post-response settlement callback over `M_VERIFY_IO` (requires `M_VERIFY_IO`).
+                FB_SETTLE: u64 = 128, since = 2;
             }
         }
         /// Pure hot-path credential verification; missing core-issued lookups must run constant-time dummy verification before returning `BAD_CREDENTIAL`.
@@ -225,12 +253,19 @@ crate::kind! {
 
         extras {
             pub const STYLE_CHALLENGE_SINCE: u32 = ADDED_CONST_SINCE[0];
-            pub const L_CHALLENGE_MAX: usize = 1024;
+            pub const STYLE_OUTBOUND_CHALLENGE_SINCE: u32 = ADDED_CONST_SINCE[1];
+            pub const FB_SETTLE_SINCE: u32 = ADDED_CONST_SINCE[2];
+            pub const L_CHALLENGE_MAX: usize = 8192;
+            pub const CHALLENGE_MAX: usize = 8192;
+            pub const CHALLENGE_FIELDS_MAX: usize = 16;
+            pub const CHALLENGE_BYTES_MAX: usize = 16 << 10;
+            pub const CHALLENGE_BODY_MAX: usize = 16 << 10;
+            pub const SETTLE_CTX_MAX: usize = 8192;
 
-            /// Validate a `D_CHALLENGE` template (`1..=256B` of printable ASCII, as it goes out in a header value;
+            /// Validate a `D_CHALLENGE` template (`1..=CHALLENGE_MAX` bytes of printable ASCII, as it goes out in a header value;
             /// only `{public_url}` and `{mount}` placeholders allowed).
             pub fn challenge_ok(text: &str) -> bool {
-                if !(1..=256).contains(&text.len()) || !text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+                if !(1..=CHALLENGE_MAX).contains(&text.len()) || !text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
                     return false;
                 }
                 let mut rest = text;

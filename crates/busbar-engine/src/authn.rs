@@ -114,6 +114,8 @@ pub enum Outcome {
     Unverified {
         presented: bool,
     },
+    /// An auth verifier returned a structured HTTP challenge refusal (`CHALLENGE_STATUS` / `CHALLENGE_FIELD*` / `CHALLENGE_BODY?`).
+    Challenged(busbar_plugin_sdk::host_side::codec::auth::ChallengeRefusal),
     /// A member could not judge: the walk fails closed.
     Unavailable,
     /// Live key disabled by operator (refused 403).
@@ -146,17 +148,21 @@ pub trait SenderConstraint {
 /// A door's reading of one head's sender constraint ([`SenderConstraint::constraint`]), awaited before Authenticate.
 pub type Reading<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Constraint> + 'a>>;
 
-/// Response fields and optional short-circuit status collected from a chain's responders (`D_RESPONDER`).
+/// Response fields and optional short-circuit status collected from a chain's responders (`D_RESPONDER`)
+/// and verified auth plugin `RSP_FIELD*` records.
 #[derive(Debug, Default)]
 pub struct Stamp {
     pub status: Option<u16>,
     answers: Vec<busbar_plugin_sdk::host_side::codec::auth::Responded>,
+    extra: Vec<(Box<str>, Vec<u8>)>,
 }
 
 impl Stamp {
     impl_one! {
-        /// Every `RSP_FIELD` pair across responders, in chain order.
-        pub fn fields(&self) -> impl Iterator<Item = (&str, &[u8])> { self.answers.iter().flat_map(|a| a.fields()) }
+        /// Every `RSP_FIELD` pair across responders and verified auth plugins, in order.
+        pub fn fields(&self) -> impl Iterator<Item = (&str, &[u8])> { self.answers.iter().flat_map(|a| a.fields()).chain(self.extra.iter().map(|(n, v)| (n.as_ref(), v.as_slice()))) }
+        /// Appends validated response fields (e.g. from `verify` / `verify_io` `RSP_FIELD*`).
+        pub fn push_fields(&mut self, fields: &[(Box<str>, Vec<u8>)]) { self.extra.extend(fields.iter().cloned()); }
     }
 
     #[cfg(test)]
@@ -166,6 +172,7 @@ impl Stamp {
         Self {
             status: None,
             answers,
+            extra: Vec::new(),
         }
     }
 }
@@ -173,9 +180,13 @@ impl Stamp {
 impl Chain {
     impl_one! {
         /// Refuses a chain member whose module verifies no inbound caller, at boot and under `--validate` alike.
-        fn verifies(image: &Image, name: &str, module: &str) -> Result<(), Refusal> { if image.masks().0 & busbar_plugin_sdk::auth::M_VERIFY != 0 { return Ok(()); } Err(Refusal::new(BOOT_FATAL, format!("an auth chain cannot use this member: identity-providers.{name} (module '{module}') does not verify inbound callers"))) }
+        fn verifies(image: &Image, name: &str, module: &str) -> Result<(), Refusal> { if image.masks().0 & (busbar_plugin_sdk::auth::M_VERIFY | busbar_plugin_sdk::auth::M_VERIFY_IO) != 0 { return Ok(()); } Err(Refusal::new(BOOT_FATAL, format!("an auth chain cannot use this member: identity-providers.{name} (module '{module}') does not verify inbound callers"))) }
         /// Whether this auth chain contains any plugin verifier (needing header/peer marshalling).
         pub fn has_plugin(&self) -> bool { self.0.iter().any(|l| matches!(l, Link::Plugin { auth, .. } if auth.responder().is_none())) }
+        /// Whether any verifier in this chain uses async `M_VERIFY_IO` without sync `M_VERIFY`.
+        pub fn has_async_verify(&self) -> bool { self.0.iter().any(|l| matches!(l, Link::Plugin { auth, .. } if auth.responder().is_none() && !auth.is_sync_verify() && auth.has_verify_io())) }
+        /// Returns the `FB_SETTLE`-capable auth instance matching `provider`, if present in this chain.
+        pub fn settle_auth(&self, provider: &str) -> Option<Arc<Auth>> { self.0.iter().find_map(|l| match l { Link::Plugin { name, auth, .. } if name == provider && auth.has_settle() => Some(Arc::clone(auth)), _ => None }) }
         /// Walks the chain over `head` (a request head's records), judging core keys against `keys`.
         pub fn authenticate(&self, head: Records<'_>, keys: &Keys) -> Outcome { self.authenticate_for(head, &[], "", &[], keys, None) }
         /// Synchronous fast path for non-plugin chains (core keys / anonymous) when no async refresh or replay claim is needed.
@@ -270,8 +281,9 @@ impl Chain {
         }
     }
 
-    /// The data path's walk: an issued credential's replay claim awaits the Store, and a KEYS_STALE refresh its
-    /// answer (then the chain is walked once more), never blocking a worker.
+    /// The data path's walk: an issued credential's replay claim awaits the Store, async `M_VERIFY_IO`
+    /// verifiers run without blocking a worker, and a KEYS_STALE refresh awaits its answer (then the chain
+    /// is walked once more).
     pub async fn authenticate_async(
         &self,
         head: Records<'_>,
@@ -281,7 +293,12 @@ impl Chain {
         keys: &Keys,
     ) -> Outcome {
         let mut waits = settled(self, head, keys).await;
-        let mut outcome = self.walk(head, body, peer, tls_peer_cert, keys, None, &mut waits);
+        let mut outcome = if self.has_async_verify() {
+            self.walk_async(head, body, peer, tls_peer_cert, keys, &mut waits)
+                .await
+        } else {
+            self.walk(head, body, peer, tls_peer_cert, keys, None, &mut waits)
+        };
         if let Some(Waits::Refresh(done)) = &mut waits {
             let cur = *done.borrow();
             let refreshed = match cur {
@@ -292,7 +309,12 @@ impl Chain {
                 return Outcome::Unavailable;
             }
             waits = settled(self, head, keys).await;
-            outcome = self.walk(head, body, peer, tls_peer_cert, keys, None, &mut waits);
+            outcome = if self.has_async_verify() {
+                self.walk_async(head, body, peer, tls_peer_cert, keys, &mut waits)
+                    .await
+            } else {
+                self.walk(head, body, peer, tls_peer_cert, keys, None, &mut waits)
+            };
         }
         match waits {
             Some(Waits::Claim(scope, key, ttl, kind, subject)) => claimed(
@@ -303,6 +325,10 @@ impl Chain {
             ),
             _ => outcome,
         }
+    }
+
+    impl_one! {
+        async fn walk_async<'c>(&'c self, head: Records<'_>, body: &[u8], peer: &str, tls_peer_cert: &[u8], keys: &Keys, waits: &mut Option<Waits<'c>>) -> Outcome { if matches!(self.0.as_slice(), [Link::Anonymous]) { return Outcome::Verified(Principal::Anonymous); } let stale = matches!(waits, Some(Waits::Stale)); let HeadInfo { method, path, query, authority, headers, presented, core_key } = parse_head(head, self.has_plugin()); let asked = AuthIn { method, path, query, authority, headers: &headers, peer, tls_peer_cert, body, now_s: now_s() }; let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30); for link in &self.0 { match link { Link::Anonymous => return Outcome::Verified(Principal::Anonymous), Link::Keys => { let Some(token) = core_key else { continue }; if stale { return Outcome::Unavailable; } else if token.starts_with(crate::tokens::DELEGATE_PREFIX) { if let Some((id, delegate)) = keys.verify_delegate_with(token, None) { if keys.entry(&id).is_some_and(|e| !e.key.enabled) { return Outcome::Disabled; } return Outcome::Verified(Principal::Delegate { id, scopes: delegate.scopes, held: Held { g: delegate.g.unwrap_or_default(), exp: delegate.exp }, ids: delegate.ids }); } } return key_outcome(keys, keys.verified_with(token, None)); } Link::Plugin { auth, .. } if auth.responder().is_some() => {} Link::Plugin { .. } if core_key.is_some() => {} Link::Plugin { name, auth, operator } => { let resync_failed = std::cell::Cell::new(false); let lookup = |kind: &str, id: &str| match keys.secret_unless(stale, kind, id) { Ok(secret) => secret, Err(()) => { resync_failed.set(true); SecureVec::new() } }; let verdict = auth.verify_async(&asked, &lookup, deadline).await; if resync_failed.get() { crate::pipeline::warn(&format!("auth `{name}` failed closed: key store resync unavailable")); return Outcome::Unavailable; } match verdict { Verdict::Identity { subject, replay, facts, .. } if auth.granted_kind().is_some() => { if facts.live_until.is_some_and(|t| t <= asked.now_s) { return Outcome::Unverified { presented: true }; } let kind = auth.granted_kind().unwrap_or_default(); let Some((key, ttl)) = replay else { return key_outcome(keys, keys.issued_owner(kind, &subject)); }; *waits = Some(Waits::Claim(format!("{name}\0{subject}"), key, ttl, kind, subject)); return Outcome::Unavailable; } Verdict::Identity { subject, .. } if crate::token_exchange::reserved_subject(&subject) => return Outcome::Unverified { presented: true }, Verdict::Identity { subject, groups, replay, facts } => { if facts.live_until.is_some_and(|t| t <= asked.now_s) { return Outcome::Unverified { presented: true }; } return Outcome::Verified(Principal::Identity { provider: name.clone(), subject, operator: *operator, roles: groups, replay, facts }); } Verdict::NotMine => {} Verdict::Rejected => return Outcome::Unverified { presented: true }, Verdict::Challenge(ch) => return Outcome::Challenged(ch), Verdict::KeysStale => { *waits = refresh_stale(name, auth).map(Waits::Refresh); return Outcome::Unverified { presented: true }; } Verdict::Unavailable(why) => { crate::pipeline::warn(&format!("auth `{name}` could not judge: {why}")); return Outcome::Unavailable; } } } } } Outcome::Unverified { presented } }
     }
 
     /// Walks the chain. What its verdict waits on, if anything, is left in `waits`. While the key table is dirty, a
@@ -438,6 +464,7 @@ impl Chain {
                         }
                         Verdict::NotMine => {}
                         Verdict::Rejected => return Outcome::Unverified { presented: true },
+                        Verdict::Challenge(ch) => return Outcome::Challenged(ch),
                         Verdict::KeysStale => {
                             *waits = refresh_stale(name, auth).map(Waits::Refresh);
                             return Outcome::Unverified { presented: true };

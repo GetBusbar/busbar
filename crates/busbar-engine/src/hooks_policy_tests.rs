@@ -298,7 +298,9 @@ pub(crate) fn opened(defs: &str) -> Result<HookRuntime, String> {
 
 /// One `hooks.<name>` line of a gate that does `does`, with the keys `more`.
 pub(crate) fn gate(name: &str, does: &str, more: &str) -> String {
-    format!("  {name}: {{ module: hooks-policy-judge, kind: gate, settings: {{ do: \"{does}\", as: {name} }}, {more} }}\n")
+    format!(
+        "  {name}: {{ module: hooks-policy-judge, kind: gate, settings: {{ do: \"{does}\", as: {name} }}, {more} }}\n"
+    )
 }
 
 fn run<T>(call: impl std::future::Future<Output = T>) -> T {
@@ -419,13 +421,15 @@ fn a_gate_that_errors_or_never_answers_fails_closed_at_every_stage_and_says_why_
 }
 
 #[test]
-fn a_refusal_keeps_a_4xx_status_and_only_an_exposed_message_is_appended() {
+fn a_refusal_keeps_a_4xx_or_5xx_status_and_only_an_exposed_message_is_appended() {
     let refused = |does: &str, more: &str| {
         let def = gate("g", does, &format!("prompt: ro, phase: [request]{more}"));
         at_stage(&opened(&def).expect("opens"), "request").expect("refused")
     };
     assert_eq!(refused("429", "").status, 429);
-    assert_eq!(refused("503", "").status, 403, "a 5xx is core's alone");
+    assert_eq!(refused("503", "").status, 503, "5xx load-shed is permitted");
+    assert_eq!(refused("200", "").status, 403, "non-4xx/5xx clamps to 403");
+    assert_eq!(refused("600", "").status, 403, "out-of-range clamps to 403");
     let core = "the request was refused by policy";
     assert_eq!(refused("422", "").message, core);
     let exposed = refused("422", ", expose_message: true").message;
@@ -561,7 +565,9 @@ fn on_error_first_puts_the_candidates_back_in_config_order() {
 #[test]
 fn a_tap_sees_the_request_once_and_the_outcome_once_and_content_only_when_granted() {
     let tap = |name: &str, more: &str| {
-        format!("  {name}: {{ module: hooks-policy-judge, kind: tap, settings: {{ do: pass, as: {name} }}, phase: [request, response]{more} }}\n")
+        format!(
+            "  {name}: {{ module: hooks-policy-judge, kind: tap, settings: {{ do: pass, as: {name} }}, phase: [request, response]{more} }}\n"
+        )
     };
     let defs = format!("{}{}", tap("tap_ro", ", prompt: ro"), tap("tap_no", ""));
     let hooks = opened(&defs).expect("opens");

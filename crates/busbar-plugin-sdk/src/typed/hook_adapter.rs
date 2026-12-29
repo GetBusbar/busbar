@@ -490,6 +490,23 @@ impl<W: Sink> Verdicts<W> {
         })
     }
 
+    /// Refuse the request with optional HTTP status (`400..=599`, default `403`), message, and validated response headers (`RSP_HEADER*`).
+    pub fn reject_with_headers(
+        &mut self,
+        status: Option<u16>,
+        message: &str,
+        headers: &[(&str, &[u8])],
+    ) -> Result<(), Full> {
+        self.whole(|v| {
+            v.verdict(wire::VERB_REJECT, u32::from(status.unwrap_or(0)))?;
+            v.w.w().put_text(htag::MESSAGE, message)?;
+            for &(name, value) in headers {
+                v.w.w().put_pair(htag::RSP_HEADER, name, value)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Replace the request body with `body`. At a send or output call (`stage::SEND`, `stage::OUTPUT`, hook revision
     /// 2) `body` is the content's wire bytes, sent or released exactly; only under `grant::RW`.
     pub fn rewrite(&mut self, body: &[u8]) -> Result<(), Full> {

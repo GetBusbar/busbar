@@ -140,6 +140,8 @@ crate::kind! {
             tags {
                 /// Read-only trailing overlap bytes previously released/sent in this unit (absent on first window).
                 PRIOR_TAIL = 0x0117, since = 2, absent = not_stated;
+                /// Optional validated response header (`PAIR`) emitted alongside `VERB_REJECT`.
+                RSP_HEADER = 0x0118, since = 2, absent = not_stated;
             }
             consts {
                 /// Inline send gate (`POINT_ROUTE`, fail closed) or post-send tap (`POINT_NOTIFY`).

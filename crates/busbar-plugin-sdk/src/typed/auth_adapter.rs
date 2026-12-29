@@ -71,6 +71,8 @@ impl Facts {
     pub const LOGIN_REDIRECT: Self = Self(wire::FB_LOGIN_REDIRECT);
     pub const LOGIN_CREDENTIAL: Self = Self(wire::FB_LOGIN_CREDENTIAL);
     pub const PROVISION: Self = Self(wire::FB_PROVISION);
+    /// Post-response settlement callback (`M_VERIFY_IO` required).
+    pub const SETTLE: Self = Self(wire::FB_SETTLE);
     pub const fn and(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -86,6 +88,8 @@ impl Style {
     pub const FRAME: Self = Self(wire::STYLE_FRAME);
     /// Auth revision 2: connect after the member's challenge (only with `CALLER`; §12.12 C1-C6).
     pub const CHALLENGE: Self = Self(wire::STYLE_CHALLENGE);
+    /// Auth revision 2: intercept declared upstream challenge statuses (e.g. 402/401) and retry once via `outbound`.
+    pub const OUTBOUND_CHALLENGE: Self = Self(wire::STYLE_OUTBOUND_CHALLENGE);
     pub const fn and(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -141,6 +145,33 @@ impl<'w, W: Sink> Verdict<'w, W> {
     pub fn respond(self) -> Responder<'w, W> {
         Responder { w: self.w }
     }
+    /// Structured challenge refusal (`status` in `400..=499` or `503`), with validated headers and optional body.
+    pub fn challenge(self, status: u16) -> Result<Challenge<'w, W>, Fail> {
+        self.w.put_pod(
+            atag::CHALLENGE_STATUS,
+            &U32Rec {
+                value: u32::from(status),
+                _r: 0,
+            },
+        )?;
+        Ok(Challenge { w: self.w })
+    }
+}
+
+/// Structured HTTP challenge refusal sink (`CHALLENGE_FIELD*`, optional `CHALLENGE_BODY`).
+pub struct Challenge<'w, W: Sink> {
+    w: &'w mut W,
+}
+impl<'w, W: Sink> Challenge<'w, W> {
+    pub fn field(&mut self, name: &str, value: &[u8]) -> Result<(), Full> {
+        self.w.put_pair(atag::CHALLENGE_FIELD, name, value)
+    }
+    pub fn body(&mut self, body: &[u8]) -> Result<(), Full> {
+        self.w.put(atag::CHALLENGE_BODY, body)
+    }
+    pub fn done(self) -> Answer<'w> {
+        answered()
+    }
 }
 
 fn allow<'w, W: Sink>(w: &'w mut W, subject: &str) -> Result<Identity<'w, W>, Fail> {
@@ -188,6 +219,14 @@ impl<'w, W: Sink> Identity<'w, W> {
     pub fn replay(&mut self, key: &str, ttl_s: u64) -> Result<(), Full> {
         self.w
             .put_pod_tail(atag::REPLAY, &wire::ReplayRec { ttl_s }, key.as_bytes())
+    }
+    /// Attach a validated response header (`RSP_FIELD`) onto the client response when verified.
+    pub fn response_field(&mut self, name: &str, value: &[u8]) -> Result<(), Full> {
+        self.w.put_pair(atag::RSP_FIELD, name, value)
+    }
+    /// Attach opaque settlement context (`SETTLE_CTX`) handed back to `Auth::settle`.
+    pub fn settle_context(&mut self, ctx: &[u8]) -> Result<(), Full> {
+        self.w.put(atag::SETTLE_CTX, ctx)
     }
     /// One observation of declared metric `id`, added to its counter.
     pub fn count(&mut self, id: u32, n: u64) -> Result<(), Full> {
@@ -301,6 +340,26 @@ impl Served<'_> {
     }
     pub fn body(&mut self, body: &[u8]) -> Result<(), Full> {
         self.w.put(atag::SV_BODY, body)
+    }
+}
+
+/// A post-response settlement answer (`Facts::SETTLE`): validated response headers or a fail-closed challenge.
+pub struct Settled<'w> {
+    w: &'w mut Reply,
+}
+impl<'w> Settled<'w> {
+    pub fn field(&mut self, name: &str, value: &[u8]) -> Result<(), Full> {
+        self.w.put_pair(atag::SETTLE_FIELD, name, value)
+    }
+    pub fn challenge(self, status: u16) -> Result<Challenge<'w, Later>, Fail> {
+        self.w.put_pod(
+            atag::CHALLENGE_STATUS,
+            &U32Rec {
+                value: u32::from(status),
+                _r: 0,
+            },
+        )?;
+        Ok(Challenge { w: self.w })
     }
 }
 
@@ -433,7 +492,36 @@ macro_rules! views {
         }
     )*};
 }
-views!(Request, LoginIn, OutboundIn, FrameIn, ServeIn);
+views!(Request, LoginIn, OutboundIn, FrameIn, ServeIn, SettleIn);
+
+/// Post-response settlement request inputs (`Facts::SETTLE`).
+#[derive(Clone, Copy)]
+pub struct SettleIn<'a>(&'a [u8]);
+impl<'a> SettleIn<'a> {
+    fn at(b: &'a [u8]) -> Self {
+        SettleIn(b)
+    }
+    pub fn status(&self) -> u16 {
+        Records::new(self.0)
+            .map_while(Result::ok)
+            .find(|rec| rec.tag == atag::S_STATUS)
+            .and_then(|rec| rec.pod::<U32Rec>().ok())
+            .and_then(|s| u16::try_from(s.value).ok())
+            .unwrap_or(0)
+    }
+    pub fn subject(&self) -> &'a str {
+        text(self.0, tag::ID_SUBJECT).unwrap_or_default()
+    }
+    pub fn context(&self) -> &'a [u8] {
+        find(self.0, atag::S_CONTEXT).unwrap_or_default()
+    }
+    pub fn headers(&self) -> impl Iterator<Item = Header<'a>> + use<'a> {
+        pairs(self.0, atag::S_FIELD).map(|(name, value)| Header { name, value })
+    }
+    pub fn now_s(&self) -> Option<u64> {
+        fact(self.0, wire::F_NOW_S)
+    }
+}
 
 impl<'a> Request<'a> {
     /// verify_io's request records: AuthReq's fields in order.
@@ -503,6 +591,14 @@ impl<'a> LoginIn<'a> {
     pub fn prior_grant(&self) -> Option<&'a [u8]> {
         find(self.0, atag::L_PRIOR_GRANT)
     }
+    /// Upstream HTTP status code alongside `challenge` (`L_CHALLENGE_STATUS`).
+    pub fn challenge_status(&self) -> Option<u16> {
+        Records::new(self.0)
+            .map_while(Result::ok)
+            .find(|rec| rec.tag == atag::L_CHALLENGE_STATUS)
+            .and_then(|rec| rec.pod::<U32Rec>().ok())
+            .and_then(|s| u16::try_from(s.value).ok())
+    }
 }
 
 /// An outbound request: the upstream request the credential is for, and what core lends.
@@ -541,6 +637,18 @@ impl<'a> OutboundIn<'a> {
     pub fn now_s(&self) -> Option<u64> {
         fact(self.0, wire::F_NOW_S)
     }
+    /// Upstream HTTP status code on an outbound challenge retry (`O_CHALLENGE_STATUS`).
+    pub fn challenge_status(&self) -> Option<u16> {
+        Records::new(self.0)
+            .map_while(Result::ok)
+            .find(|rec| rec.tag == atag::O_CHALLENGE_STATUS)
+            .and_then(|rec| rec.pod::<U32Rec>().ok())
+            .and_then(|s| u16::try_from(s.value).ok())
+    }
+    /// Upstream challenge headers on an outbound challenge retry (`O_CHALLENGE*`).
+    pub fn challenge_headers(&self) -> impl Iterator<Item = Header<'a>> + use<'a> {
+        pairs(self.0, atag::O_CHALLENGE).map(|(name, value)| Header { name, value })
+    }
 }
 
 /// One message of a held stream to wrap.
@@ -566,6 +674,18 @@ impl<'a> FrameIn<'a> {
     }
     pub fn now_s(&self) -> Option<u64> {
         fact(self.0, wire::F_NOW_S)
+    }
+    /// Upstream HTTP status code on an outbound challenge retry (`O_CHALLENGE_STATUS`).
+    pub fn challenge_status(&self) -> Option<u16> {
+        Records::new(self.0)
+            .map_while(Result::ok)
+            .find(|rec| rec.tag == atag::O_CHALLENGE_STATUS)
+            .and_then(|rec| rec.pod::<U32Rec>().ok())
+            .and_then(|s| u16::try_from(s.value).ok())
+    }
+    /// Upstream challenge headers on an outbound challenge retry (`O_CHALLENGE*`).
+    pub fn challenge_headers(&self) -> impl Iterator<Item = Header<'a>> + use<'a> {
+        pairs(self.0, atag::O_CHALLENGE).map(|(name, value)| Header { name, value })
     }
 }
 
@@ -610,6 +730,8 @@ pub trait DescribeAuth {
     fn outbound_style(&mut self, word: &str) -> &mut Self;
     fn style_flags(&mut self, word: &str, flags: Style) -> &mut Self;
     fn style_schema(&mut self, word: &str, json_schema: &str) -> &mut Self;
+    /// Declare an upstream HTTP challenge status (`400..=499` or `503`) handled by this outbound plugin.
+    fn challenge_status(&mut self, status: u16) -> &mut Self;
 }
 
 impl DescribeAuth for Describe<'_> {
@@ -653,6 +775,12 @@ impl DescribeAuth for Describe<'_> {
             n.put_text(tag::TEXT, json_schema)
         })
     }
+    fn challenge_status(&mut self, status: u16) -> &mut Self {
+        self.item_parts(
+            atag::D_CHALLENGE_STATUS,
+            &[&u32::from(status).to_le_bytes(), &0u32.to_le_bytes()],
+        )
+    }
 }
 
 /// `Open::describe`, in the auth images' order: D_METHODS and D_FACTS from the trait's consts, the schema, then the
@@ -684,9 +812,19 @@ pub fn verify<T: Auth>(p: &T, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) ->
     Ok(())
 }
 
-/// The legacy async `Auth::verify_io`.
+/// The legacy async `Auth::verify_io` (also dispatches `Facts::SETTLE` calls carrying `S_STATUS`).
 pub async fn verify_io<T: Auth>(p: &T, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
     let mut out = Reply::new();
+    let is_settle = req.with(|bytes| find(bytes, atag::S_STATUS).is_some());
+    if is_settle {
+        let input = Input {
+            bytes: req,
+            _v: PhantomData,
+        };
+        p.settle(Ctx::new(h), input, Settled { w: &mut out })
+            .await?;
+        return Ok(out);
+    }
     let input = Input {
         bytes: req,
         _v: PhantomData,
@@ -891,6 +1029,8 @@ pub enum LoginRecord<'a> {
     Challenge(&'a [u8]),
     /// Auth revision 2: L_PRIOR_GRANT.
     PriorGrant(&'a [u8]),
+    /// Auth revision 2: L_CHALLENGE_STATUS (`U32Rec`).
+    ChallengeStatus(&'a [u8]),
     /// A record this vocabulary does not name for a login.
     Other,
     /// The request's framing is broken here; the walk ends.
@@ -917,6 +1057,7 @@ impl<'a> LoginIn<'a> {
                 atag::L_SCOPE => LoginRecord::Scope(b),
                 atag::L_CHALLENGE => LoginRecord::Challenge(b),
                 atag::L_PRIOR_GRANT => LoginRecord::PriorGrant(b),
+                atag::L_CHALLENGE_STATUS => LoginRecord::ChallengeStatus(b),
                 _ => LoginRecord::Other,
             }
         })
@@ -937,6 +1078,10 @@ pub enum OutboundRecord<'a> {
     CallerCred(&'a [u8]),
     Scope(&'a [u8]),
     CallerGrant(&'a [u8]),
+    /// O_CHALLENGE (pair shape).
+    Challenge(&'a [u8]),
+    /// O_CHALLENGE_STATUS (`U32Rec`).
+    ChallengeStatus(&'a [u8]),
     /// A FACT (Pod `FactRec`).
     Fact(&'a [u8]),
     /// A record this vocabulary does not name for an outbound request.
@@ -960,6 +1105,8 @@ impl<'a> OutboundIn<'a> {
                 atag::O_CALLER_CRED => OutboundRecord::CallerCred(b),
                 atag::O_SCOPE => OutboundRecord::Scope(b),
                 atag::O_CALLER_GRANT => OutboundRecord::CallerGrant(b),
+                atag::O_CHALLENGE => OutboundRecord::Challenge(b),
+                atag::O_CHALLENGE_STATUS => OutboundRecord::ChallengeStatus(b),
                 tag::FACT => OutboundRecord::Fact(b),
                 _ => OutboundRecord::Other,
             }

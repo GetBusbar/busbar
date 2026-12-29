@@ -312,8 +312,15 @@ pub mod route1 {
         if (route.auth & WHO_OPERATOR != 0) != (route.flags == ROUTE_ADMIN) {
             return Err(RouteFault::OperatorAdmin);
         }
-        if route.flags == ROUTE_UPGRADE && has.method_get != 0 && route.methods != has.method_get {
-            return Err(RouteFault::UpgradeNotGet);
+        if route.flags == ROUTE_UPGRADE && has.method_get != 0 {
+            let allowed = if has.method_get == crate::codes::route::METHOD_GET {
+                crate::codes::route::METHOD_GET | crate::codes::route::METHOD_CONNECT
+            } else {
+                has.method_get
+            };
+            if route.methods & !allowed != 0 {
+                return Err(RouteFault::UpgradeNotGet);
+            }
         }
         Ok(())
     }

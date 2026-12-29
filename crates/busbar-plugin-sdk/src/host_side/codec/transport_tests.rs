@@ -953,6 +953,21 @@ mod session {
         for bad in [&written, &trailing, &stray] {
             assert_eq!(run(bad, on_101), Err(GRAMMAR));
         }
+        // RFC 8441 Extended CONNECT / RFC 9297 WebTransport: 200 OK with H_METHOD("CONNECT") allows UPGRADE.
+        let mut connect_ok = Reply::new();
+        connect_ok.put_text(generic::H_METHOD, "CONNECT").unwrap();
+        connect_ok
+            .put_pod(generic::H_STATUS, &U32Rec { value: 200, _r: 0 })
+            .unwrap();
+        let on_connect_200 = Call::Emit {
+            piece: E_HEAD,
+            stream: 1,
+            head: connect_ok.as_bytes(),
+        };
+        assert_eq!(
+            run(&upgrade, on_connect_200).expect("extended CONNECT 200 upgrade"),
+            ["upgrade websocket", "leftover first"]
+        );
     }
 
     /// The whole answer is checked before the sink sees an item: a good part before a bad CLOSE gives the

@@ -74,6 +74,8 @@ pub struct HookVerdict<'a> {
     pub restrict: Vec<Box<str>>,
     pub message: Option<&'a str>,
     pub rewrite: Option<crate::secure::SecureVec>,
+    /// Validated response headers (`RSP_HEADER*`) emitted alongside `VERB_REJECT`.
+    pub headers: Vec<(&'a str, &'a [u8])>,
 }
 
 /// The D_POINTS mask bit of a decision point.
@@ -297,7 +299,7 @@ pub fn decode_verdict(recs: Records<'_>) -> Result<(HookVerdict<'_>, bool), RecE
     }
     let mut out = HookVerdict {
         verb: v.verb,
-        // Core clamps to 400..=499 (else 403); 0 or an out-of-range number states no status.
+        // Core clamps to 400..=599 (else 403); 0 or an out-of-range number states no status.
         reject_status: (v.verb == VERB_REJECT)
             .then(|| u16::try_from(v.reject_status).ok().filter(|s| *s != 0))
             .flatten(),
@@ -305,8 +307,10 @@ pub fn decode_verdict(recs: Records<'_>) -> Result<(HookVerdict<'_>, bool), RecE
         restrict: Vec::new(),
         message: None,
         rewrite: None,
+        headers: Vec::new(),
     };
     let (mut order, mut message, mut rewrite) = (false, false, false);
+    let mut header_bytes: usize = 0;
     for rec in recs {
         let rec = rec?;
         match rec.tag {
@@ -334,6 +338,17 @@ pub fn decode_verdict(recs: Records<'_>) -> Result<(HookVerdict<'_>, bool), RecE
                     return Err(RecErr::Size);
                 }
                 out.rewrite = Some(crate::secure::SecureVec::from(rec.body));
+            }
+            tag::RSP_HEADER if out.verb == VERB_REJECT => {
+                let (name, value) = rec.pair()?;
+                header_bytes = header_bytes.saturating_add(name.len() + value.len());
+                if !super::auth::response_field_ok(name, value)
+                    || out.headers.len() >= super::auth::RSP_FIELDS_MAX
+                    || header_bytes > super::auth::RSP_BYTES_MAX
+                {
+                    return Err(RecErr::Size);
+                }
+                out.headers.push((name, value));
             }
             gtag::METRIC => has_metrics = true,
             gtag::LEDGER | gtag::LEDGER_UNREAD => {}

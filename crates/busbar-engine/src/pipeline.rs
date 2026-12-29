@@ -1094,6 +1094,7 @@ impl Node {
         pub fn authenticating(mut self, chain: Chain) -> Self { self.chain = ArcSwap::from_pointee(chain); self.generation.fetch_add(1, Ordering::Release); self }
         /// The data chain every request is authenticated by from now on (an apply or reload).
         pub fn rechain(&self, chain: Chain) { self.chain.store(Arc::new(chain)); self.generation.fetch_add(1, Ordering::Release); }
+        pub(crate) fn auth_chain(&self) -> Arc<Chain> { self.chain.load_full() }
         /// Triggers due scheduled background refreshes on refreshable auth plugins in the active chains.
         pub(crate) fn refresh_due_auth(&self) { self.chain.load().refresh_due(); for s in self.servings().iter() { for (_, c) in &s.route_chains { c.refresh_due(); } } }
         /// Whether any active auth chain holds a plugin with scheduled background refresh enabled.
@@ -1604,7 +1605,9 @@ impl Node {
     ) -> Result<crate::lines::LineAdmission, String> {
         let presented = credential.is_some();
         let wrong_aud = || {
-            format!("the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`.")
+            format!(
+                "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
+            )
         };
         let refused = || format!("the credential in {env} was refused by the auth chain.");
         let unavailable = || "the auth chain is temporarily unavailable.".to_owned();
@@ -1650,6 +1653,7 @@ impl Node {
                     "this deployment's `auth.chain` is configured, so an unauthenticated stdio session is refused exactly as an unauthenticated POST is. Set {env} to a credential the chain admits (audience-bound to `{plane}.canonical_uri`)."
                 ));
             }
+            Outcome::Challenged(_) => return Err(refused()),
             Outcome::Disabled => return Err(format!("the credential in {env} is disabled.")),
             Outcome::Unavailable => return Err(unavailable()),
         };
@@ -2111,6 +2115,10 @@ impl Node {
                     Outcome::Unverified { presented } => {
                         return refuse_401(matched, (method, path), out, presented).await;
                     }
+                    Outcome::Challenged(ch) => {
+                        answer_challenge(out, method, &ch);
+                        return flush(out).await;
+                    }
                     Outcome::Unavailable => {
                         crate::envelope::refuse(
                             matched,
@@ -2176,6 +2184,11 @@ impl Node {
                         );
                         return flush(out).await;
                     }
+                }
+            }
+            if let Principal::Identity { facts, .. } = &principal {
+                if !facts.rsp_fields.is_empty() {
+                    out.add_stamp_fields(&facts.rsp_fields);
                 }
             }
             if let Some(rest) = path
@@ -2612,6 +2625,9 @@ pub(crate) trait SyncRespond {
     fn set_stamp(&self, stamp: crate::authn::Stamp) {
         let _ = stamp;
     }
+    fn add_stamp_fields(&self, fields: &[(Box<str>, Vec<u8>)]) {
+        let _ = fields;
+    }
 }
 
 /// Handshake slot between the single non-generic pipeline/exchange future and the stack-pinned [`drive_loop`].
@@ -2644,6 +2660,7 @@ impl<'a> DynOut<'a> {
         pub(crate) fn with_security_policy(&self, f: &mut dyn FnMut(Option<&str>, bool)) { self.sync.with_security_policy(f); }
         pub(crate) fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { self.sync.emit_stamped(pieces, arg, parts, head_stamped) }
         fn set_stamp(&mut self, stamp: crate::authn::Stamp) { self.sync.set_stamp(stamp); }
+        fn add_stamp_fields(&mut self, fields: &[(Box<str>, Vec<u8>)]) { self.sync.add_stamp_fields(fields); }
         /// Whether the caller has left, as far as its connection shows without a write to it.
         pub(crate) fn is_gone(&self) -> bool { self.sync.is_gone() }
         /// Synchronizes cancellation with [`drive_loop`] after a `select!`/`timeout` drops a pending `flush`/`message` future.
@@ -2736,6 +2753,12 @@ impl<R: Respond> SyncRespond for RefCell<Wrapped<'_, R>> {
         fn is_gone(&self) -> bool { self.borrow().out.as_deref().is_some_and(Respond::is_gone) }
         fn close(&self, reason: u32) { self.borrow_mut().close(reason); }
         fn set_stamp(&self, stamp: crate::authn::Stamp) { self.borrow_mut().stamp = Some(stamp); }
+        fn add_stamp_fields(&self, fields: &[(Box<str>, Vec<u8>)]) {
+            self.borrow_mut()
+                .stamp
+                .get_or_insert_with(crate::authn::Stamp::default)
+                .push_fields(fields);
+        }
         fn hold(&self, msg: Msg) { self.borrow_mut().held = Some(msg); } fn held(&self) -> Option<Msg> { self.borrow_mut().held.take() }
     }
 }
@@ -2930,11 +2953,15 @@ pub(crate) fn warn(line: &str) {
 impl_one! {
     trait EmitCut { fn emit_raw(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String>; fn cut_raw(&mut self); }
     impl<R: Respond> EmitCut for R { fn emit_raw(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.emit(pieces, arg, parts) } fn cut_raw(&mut self) { self.cut(); } }
-    pub(crate) fn answer_core<R: Respond>(out: &mut R, status: u16, body: &str, extra: &[(&str, &[u8])]) { whole_dyn(out, status, JSON, body, extra); }
+    pub(crate) fn answer_core<R: Respond>(out: &mut R, status: u16, body: &str, extra: &[(&str, &[u8])]) { whole_bytes_dyn(out, status, JSON, body.as_bytes(), extra); }
     pub(crate) fn bare<R: Respond>(out: &mut R, status: u16) { bare_dyn(out, status); }
     /// Emits a complete response (chunked at `PIECE` bytes when larger).
-    pub fn whole<R: Respond>(out: &mut R, status: u16, kind: &[u8], body: &str, extra: &[(&str, &[u8])]) { whole_dyn(out, status, kind, body, extra); }
-    fn whole_dyn(out: &mut dyn EmitCut, status: u16, kind: &[u8], body: &str, extra: &[(&str, &[u8])]) { let mut head = Reply::new(); let length = itoa(body.len()); let status = U32Rec { value: u32::from(status), _r: 0 }; let mut wrote = head.put_pod(g::H_STATUS, &status).and_then(|()| head.put_pair(g::PAIR, "content-type", kind)).and_then(|()| head.put_pair(g::PAIR, "content-length", length.text())); for (name, value) in extra { wrote = wrote.and_then(|()| head.put_pair(g::PAIR, name, value)); } let sent = wrote.map_err(|_| "a core answer does not fit".to_owned()).and_then(|()| { if body.len() <= PIECE { return out.emit_raw(t::E_HEAD | t::E_BODY | t::E_END, 0, &[head.as_bytes(), body.as_bytes(), &[]]); } out.emit_raw(t::E_HEAD, 0, &[head.as_bytes()])?; for piece in body.as_bytes().chunks(PIECE) { out.emit_raw(t::E_BODY, 0, &[piece])?; } out.emit_raw(t::E_END, 0, &[&[]]) }); if let Err(why) = sent { warn(&why); out.cut_raw(); } }
+    pub fn whole<R: Respond>(out: &mut R, status: u16, kind: &[u8], body: &str, extra: &[(&str, &[u8])]) { whole_bytes_dyn(out, status, kind, body.as_bytes(), extra); }
+    /// Writes a complete response with arbitrary body bytes (e.g. structured auth challenge refusal).
+    pub(crate) fn whole_bytes<R: Respond>(out: &mut R, status: u16, kind: &[u8], body: &[u8], extra: &[(&str, &[u8])]) { whole_bytes_dyn(out, status, kind, body, extra); }
+    /// Writes a structured auth challenge refusal (`CHALLENGE_STATUS`, validated `CHALLENGE_FIELD*`, optional `CHALLENGE_BODY`).
+    pub(crate) fn answer_challenge<R: Respond>(out: &mut R, method: &str, ch: &busbar_plugin_sdk::host_side::codec::auth::ChallengeRefusal) { let (mut kind, mut fields) = (JSON, Vec::with_capacity(ch.fields.len())); for (n, v) in &ch.fields { if n.eq_ignore_ascii_case("content-type") { kind = v.as_slice(); } else { fields.push((n.as_ref(), v.as_slice())); } } let body: &[u8] = if method.eq_ignore_ascii_case("HEAD") { &[] } else { ch.body.as_deref().unwrap_or(UNVERIFIED.as_bytes()) }; whole_bytes(out, ch.status, kind, body, &fields); }
+    fn whole_bytes_dyn(out: &mut dyn EmitCut, status: u16, kind: &[u8], body: &[u8], extra: &[(&str, &[u8])]) { let mut head = Reply::new(); let length = itoa(body.len()); let status = U32Rec { value: u32::from(status), _r: 0 }; let mut wrote = head.put_pod(g::H_STATUS, &status).and_then(|()| head.put_pair(g::PAIR, "content-type", kind)).and_then(|()| head.put_pair(g::PAIR, "content-length", length.text())); for (name, value) in extra { wrote = wrote.and_then(|()| head.put_pair(g::PAIR, name, value)); } let sent = wrote.map_err(|_| "a core answer does not fit".to_owned()).and_then(|()| { if body.len() <= PIECE { return out.emit_raw(t::E_HEAD | t::E_BODY | t::E_END, 0, &[head.as_bytes(), body, &[]]); } out.emit_raw(t::E_HEAD, 0, &[head.as_bytes()])?; for piece in body.chunks(PIECE) { out.emit_raw(t::E_BODY, 0, &[piece])?; } out.emit_raw(t::E_END, 0, &[&[]]) }); if let Err(why) = sent { warn(&why); out.cut_raw(); } }
 }
 
 fn bare_dyn(out: &mut dyn EmitCut, status: u16) {

@@ -11,8 +11,8 @@ plane 1 0x9901ca484715c01f
 transport 1 0x4d311699dfb91ee3
 store.added revision=1 floor=1 minor=0 0xcbf29ce484222325
 secret.added revision=1 floor=1 minor=0 0xcbf29ce484222325
-auth.added revision=2 floor=1 minor=0 0x78f0f838e6b596b0
-hook.added revision=2 floor=1 minor=0 0x9daa21c50de7acdd
+auth.added revision=2 floor=1 minor=0 0x09db84de4825e023
+hook.added revision=2 floor=1 minor=0 0x62da4a86dee81d9f
 export.added revision=1 floor=1 minor=0 0xcbf29ce484222325
-plane.added revision=6 floor=1 minor=0 0xd55b129de6f6a26b
+plane.added revision=6 floor=1 minor=0 0xd1d3a766333e6033
 transport.added revision=2 floor=1 minor=0 0xf62bb5b85fd000eb

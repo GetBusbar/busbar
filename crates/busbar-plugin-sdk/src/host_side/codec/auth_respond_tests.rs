@@ -94,8 +94,10 @@ fn at_most_sixteen_fields_are_admitted() {
 #[test]
 fn at_most_eight_kib_of_fields_are_admitted() {
     let name = "access-control-allow-headers";
-    let fits = vec![b'a'; RSP_BYTES_MAX - name.len()];
+    let half = (RSP_BYTES_MAX / 2) - name.len();
+    let fits = vec![b'a'; half];
     let mut w = Reply::new();
+    w.put_pair(t::RSP_FIELD, name, &fits).unwrap();
     w.put_pair(t::RSP_FIELD, name, &fits).unwrap();
     assert!(decoded(&w, true).is_ok());
     w.put_pair(t::RSP_FIELD, "v", b"").unwrap();
@@ -103,13 +105,13 @@ fn at_most_eight_kib_of_fields_are_admitted() {
 }
 
 #[test]
-fn a_status_outside_200_to_299_is_refused() {
-    for value in [0, 199, 300, 401, 599] {
+fn a_status_outside_200_to_599_is_refused() {
+    for value in [0, 199, 600] {
         let mut w = Reply::new();
         status(&mut w, value);
         assert_eq!(decoded(&w, true).unwrap_err(), RecErr::Size, "{value}");
     }
-    for value in [200, 299] {
+    for value in [200, 299, 402, 503, 599] {
         let mut w = Reply::new();
         status(&mut w, value);
         assert_eq!(
@@ -188,13 +190,27 @@ fn an_identity_or_verdict_record_from_a_responder_is_refused() {
 }
 
 #[test]
-fn a_responder_record_from_a_verifier_is_refused() {
+fn a_verifier_accepts_rsp_field_and_refuses_rsp_status() {
     let mut field = Reply::new();
     field.put_text(tag::ID_SUBJECT, "ada").unwrap();
-    field.put_pair(t::RSP_FIELD, "vary", b"origin").unwrap();
+    field
+        .put_pair(t::RSP_FIELD, "authentication-info", b"nextnonce=\"abc\"")
+        .unwrap();
+    field
+        .put_pair(t::RSP_FIELD, "payment-response", b"eyJ0eCI6IjB4MSJ9")
+        .unwrap();
+    let VerifyRead::Identity(id) = decode_verify_ok(Records::new(field.as_bytes())).unwrap() else {
+        panic!("expected verified identity");
+    };
     assert_eq!(
-        decode_verify_ok(Records::new(field.as_bytes())).unwrap_err(),
-        RecErr::Unknown(t::RSP_FIELD)
+        id.rsp_fields,
+        vec![
+            (
+                Box::from("authentication-info"),
+                b"nextnonce=\"abc\"".to_vec()
+            ),
+            (Box::from("payment-response"), b"eyJ0eCI6IjB4MSJ9".to_vec()),
+        ]
     );
     let mut alone = Reply::new();
     status(&mut alone, 204);
@@ -202,4 +218,69 @@ fn a_responder_record_from_a_verifier_is_refused() {
         decode_verify_ok(Records::new(alone.as_bytes())).unwrap_err(),
         RecErr::Unknown(t::RSP_STATUS)
     );
+}
+
+#[test]
+fn structured_challenge_refusal_and_settle_codec_roundtrip() {
+    // Valid 402 structured challenge refusal with PAYMENT-REQUIRED + Cache-Control + body.
+    let mut w = Reply::new();
+    w.put_pod(t::CHALLENGE_STATUS, &U32Rec { value: 402, _r: 0 })
+        .unwrap();
+    let big_val = vec![b'A'; 8190];
+    w.put_pair(t::CHALLENGE_FIELD, "payment-required", &big_val)
+        .unwrap();
+    w.put_pair(t::CHALLENGE_FIELD, "cache-control", b"private, no-store")
+        .unwrap();
+    w.put(t::CHALLENGE_BODY, br#"{"x402Version":2}"#).unwrap();
+    let VerifyRead::Challenge(ch) = decode_verify_ok(Records::new(w.as_bytes())).unwrap() else {
+        panic!("expected structured challenge");
+    };
+    assert_eq!(ch.status, 402);
+    assert_eq!(ch.fields.len(), 2);
+    assert_eq!(ch.fields[0].0.as_ref(), "payment-required");
+    assert_eq!(ch.fields[0].1.len(), 8190);
+    assert_eq!(ch.body.as_deref(), Some(&br#"{"x402Version":2}"#[..]));
+
+    // Disallowed statuses (200, 302, 500) fail closed.
+    for bad in [200u32, 302, 500] {
+        let mut w = Reply::new();
+        w.put_pod(t::CHALLENGE_STATUS, &U32Rec { value: bad, _r: 0 })
+            .unwrap();
+        assert_eq!(
+            decode_verify_ok(Records::new(w.as_bytes())).unwrap_err(),
+            RecErr::Size
+        );
+    }
+    // 503 and any 4xx are accepted.
+    for ok in [400u32, 401, 402, 403, 407, 429, 451, 503] {
+        let mut w = Reply::new();
+        w.put_pod(t::CHALLENGE_STATUS, &U32Rec { value: ok, _r: 0 })
+            .unwrap();
+        assert!(matches!(
+            decode_verify_ok(Records::new(w.as_bytes())),
+            Ok(VerifyRead::Challenge(c)) if c.status == ok as u16
+        ));
+    }
+
+    // Settle OK with SETTLE_FIELD headers.
+    let mut s = Reply::new();
+    s.put_pair(t::SETTLE_FIELD, "payment-response", b"eyJ0eCI6IjB4MiJ9")
+        .unwrap();
+    s.put_pair(t::SETTLE_FIELD, "vary", b"PAYMENT-SIGNATURE")
+        .unwrap();
+    let SettleRead::Fields(fields) = decode_settle_ok(Records::new(s.as_bytes())).unwrap() else {
+        panic!("expected settle fields");
+    };
+    assert_eq!(fields.len(), 2);
+
+    // Settle challenge override (fail closed 402).
+    let mut s = Reply::new();
+    s.put_pod(t::CHALLENGE_STATUS, &U32Rec { value: 402, _r: 0 })
+        .unwrap();
+    s.put_pair(t::CHALLENGE_FIELD, "payment-required", b"retry")
+        .unwrap();
+    let SettleRead::Challenge(ch) = decode_settle_ok(Records::new(s.as_bytes())).unwrap() else {
+        panic!("expected settle challenge");
+    };
+    assert_eq!(ch.status, 402);
 }

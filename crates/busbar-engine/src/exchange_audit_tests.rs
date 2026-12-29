@@ -410,6 +410,7 @@ fn an_upstream_key_that_is_missing_is_challenged_for() {
     let caller = |field: &str, bearer| crate::snapshot::Caller {
         field: field.to_owned(),
         bearer,
+        ..crate::snapshot::Caller::default()
     };
     let said = |caller| crate::byok::challenge(&caller);
     assert_eq!(said(caller("authorization", true)), b"Bearer");
@@ -3207,6 +3208,7 @@ fn a_gates_refusal_is_rendered_with_the_requests_body() {
         status: 403,
         message: "refused".to_owned(),
         hook: None,
+        headers: Vec::new(),
     };
     let mut out = Flushing(Heard::default(), |_: &Heard| Ok::<(), String>(()));
     {
