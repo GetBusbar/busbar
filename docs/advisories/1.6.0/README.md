@@ -17,3 +17,5 @@ Each advisory states its affected versions, its evidence (file:line and/or commi
 either its fix or why no fix is made.
 
 See also: [Upgrade from 1.5.5 to 1.6.0](../../migration-1.6.md) for the upgrade steps and `busbar-migrate` companion tool.
+
+See the release notes for full migration steps.
