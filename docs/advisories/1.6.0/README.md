@@ -1,6 +1,6 @@
 # 1.6.0 advisories
 
-These are shipped-behavior and billing-correctness disclosures gathered for the 1.6.0 release —
+These are shipped-behavior and billing-correctness disclosures gathered for the 1.6.0 release,
 distinct from [`docs/security/advisories/`](../../security/advisories/), which tracks confirmed security vulnerabilities disclosed per
 [SECURITY.md](../../../SECURITY.md)'s severity/backport process. None of the four items below is a
 SECURITY.md-scoped vulnerability; each says so explicitly and states why. The security directory holds only
@@ -17,3 +17,5 @@ Each advisory states its affected versions, its evidence (file:line and/or commi
 either its fix or why no fix is made.
 
 See also: [Upgrade from 1.5.5 to 1.6.0](../../migration-1.6.md) for the upgrade steps and `busbar-migrate` companion tool.
+
+See the release notes for full migration steps.
