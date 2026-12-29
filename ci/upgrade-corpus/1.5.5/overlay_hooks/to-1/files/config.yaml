@@ -1,0 +1,70 @@
+# 1.5.5 deployment: the admin API wrote hooks, groups and an identity provider to the overlay file
+# beside this one (busbar-overlay.json); 1.5.5 ran this file with the overlay folded over it.
+config_version: 1
+listen: 0.0.0.0:8080
+listen_insecure_transport:
+  accept:
+  - plaintext
+  reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
+auth:
+  chain: [idp1]
+  role_bindings:
+    idp1:
+      "*":
+        allowed_pools:
+        - "*"
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+models:
+  sonnet:
+    provider: anthropic
+groups:
+  base_group: {}
+  eng:
+    enabled: true
+hooks:
+  shadowed:
+    module: new-gate
+    groups:
+    - eng
+    phase:
+    - response
+    kind: gate
+    timeout_ms: 1
+    on_error:
+      hook: api_hook
+    on_empty: weighted
+    prompt: "no"
+    user: "no"
+    priority: 0
+  api_hook:
+    module: ratelimit
+    settings:
+      rps: 10
+    kind: gate
+    timeout_ms: 5
+    on_error: reject
+    prompt: "no"
+    user: ro
+    priority: 3
+pools:
+  hooks: [api_hook]
+  main:
+    members:
+      - model: sonnet
+    hooks: [cheapest, shadowed]
+limits:
+  max_inbound_concurrent: 512
+export:
+  exp1:
+    module: webhook
+    settings:
+      url: https://hooks.example/in
+identity-providers:
+  idp1:
+    module: oidc
+    settings:
+      issuer: https://idp.example
+store:
+  module: memory

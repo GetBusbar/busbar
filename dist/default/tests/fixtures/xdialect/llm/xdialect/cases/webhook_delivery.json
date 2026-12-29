@@ -1,0 +1,135 @@
+{
+  "id": "webhook_delivery",
+  "op": "webhook",
+  "caller": {
+    "anthropic": {
+      "error": {
+        "document": "core",
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/llm/webhooks/openai",
+        "body": {
+          "id": "evt_1",
+          "type": "response.completed",
+          "created_at": 1719000000,
+          "data": {
+            "id": "resp_abc"
+          }
+        }
+      }
+    },
+    "openai": {
+      "error": {
+        "document": "core",
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/llm/webhooks/openai",
+        "body": {
+          "id": "evt_1",
+          "type": "response.completed",
+          "created_at": 1719000000,
+          "data": {
+            "id": "resp_abc"
+          }
+        }
+      }
+    },
+    "responses": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/llm/webhooks/openai",
+        "headers": {
+          "webhook-id": "{webhook_id}",
+          "webhook-timestamp": "{webhook_timestamp}",
+          "webhook-signature": "{webhook_signature}"
+        },
+        "body": {
+          "id": "evt_1",
+          "type": "response.completed",
+          "created_at": 1719000000,
+          "data": {
+            "id": "resp_abc"
+          }
+        },
+        "local_answer": {
+          "received": true,
+          "response_id": "resp_abc",
+          "type": "response.completed"
+        }
+      }
+    },
+    "gemini": {
+      "error": {
+        "document": "core",
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/llm/webhooks/openai",
+        "body": {
+          "id": "evt_1",
+          "type": "response.completed",
+          "created_at": 1719000000,
+          "data": {
+            "id": "resp_abc"
+          }
+        }
+      }
+    },
+    "bedrock": {
+      "error": {
+        "document": "core",
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/llm/webhooks/openai",
+        "body": {
+          "id": "evt_1",
+          "type": "response.completed",
+          "created_at": 1719000000,
+          "data": {
+            "id": "resp_abc"
+          }
+        }
+      }
+    },
+    "cohere": {
+      "error": {
+        "document": "core",
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/llm/webhooks/openai",
+        "body": {
+          "id": "evt_1",
+          "type": "response.completed",
+          "created_at": 1719000000,
+          "data": {
+            "id": "resp_abc"
+          }
+        }
+      }
+    }
+  },
+  "upstream": {
+    "responses": {
+      "whole": {
+        "local": true
+      }
+    }
+  },
+  "facts": [
+
+  ],
+  "units": {
+  }
+}

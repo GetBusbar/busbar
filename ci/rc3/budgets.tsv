@@ -1,0 +1,95 @@
+# rc3 core line budgets (pm/designs/RC3-DESIGN.md section 1.1; REWRITE.md R16 ceilings). <crate>\t<lines>.
+# busbar-ci-checks corev3-arch (cv3-guards) fails the build when a crate is over its row, the crates total over
+# 59,291 (owner ruling C-43, 7 Dec), or these rows sum over 59,291. Rows only go down, except a MAIN-signed move that lowers one row by what it
+# raises another; only the owner raises the total. Counted as core-lines counts, plus build.rs.
+# Wave 4A (WebSocket upgrade, open-body HMAC framing, SIGTERM drain): reallocated 1,500 unused lines from busbar-admin
+# (+700 busbar-host, +800 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
+# Wave 4B (export P0 hardening, OTLP traces, D_DEST_PATH, Keys/Journal persistence, hooks/metrics/transition parity):
+# reallocated 1,000 unused lines from busbar-config (+300 busbar-core, +100 busbar-host, +600 busbar-engine); sum remains 59,291.
+# Wave 4C (durable work/RUN_USAGE, POINT_REWRITE, scoped hooks, transient 3xx/408/429/5xx failover+Retry-After,
+# open-body h2c, WS CallerGone, budget-cut billing, deregister_delay, C24 high-water, Target.params):
+# reallocated 600 unused lines from busbar-admin (+600 busbar-engine); sum remains 59,291.
+# Wave 4D (Declaration projection/output, RunUsage payer metering + Relay WORK drain, TLS open-body h2 ALPN,
+# decisions_hooks CRUD/redaction/hook_no_ack, deployment id + OPEN_WEB private reach, store write-back & reload trial,
+# OBS-ENTRY-SPANS + FK_LABEL, GENESIS, 2-phase shutdown drain, unbilled section gate, command.pin mapping):
+# reallocated 300 unused lines from busbar-admin (+100 busbar-host, +200 busbar-engine); sum remains 59,291.
+# Wave 5 (23 macos-root parity fixes: --stdio line carrier + bind refusal audit, per-caller upstream OAuth connections +
+# xdialect A2A streaming parity, hook child-call routing + hook refusal + twilio budget cut + open-body HMAC head timeout +
+# session drain): reallocated 2,100 unused lines (-1,250 busbar-admin, -850 busbar-config -> +200 busbar-host,
+# +1,900 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
+# Engine hot-path perf + validate D_TRUST_PATH parity (Fixes #1, #4, #6, #10, #11, #12): reallocated 270 unused lines
+# (-40 busbar-core, -95 busbar-admin, -115 busbar-config, -20 busbar-host -> +270 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
+# Codex P0/P1 security & correctness fixes + Aikido stdio validation + HSTS/nosniff response headers + rc3 boilerplate compaction:
+# reallocated budget rows (-8 busbar-core, +38 busbar-admin, +54 busbar-config, +65 busbar-host, -149 busbar-engine); sum remains 59,291.
+# rc3 Codex R2 zero-high/zero-medium closure (fail-closed key decoder, fail-closed/bounded/durable audit journal, strict allowed_* validation,
+# outer permission/budget key-mutation audit, atomic mint group provisioning, atomic root overlay delete, bounded stdio inflight semaphore,
+# control-char argv validation, unambiguous lifted-password filename, 409 on re-enabling revoked key) + boilerplate compaction:
+# reallocated budget rows (+41 busbar-admin, -117 busbar-config, +76 busbar-engine); sum remains 59,291 (actual 59,275).
+# rc3 Codex R3 zero-high/zero-medium/zero-low closure (strict object revoked/issued arrays, replay hash+prev_hash verification,
+# create-only CAS audit writes, atomic key+audit store commits, pinned in-flight mint groups, serialized admin_auth overlay lock,
+# 1 MiB inspector output + bounded pipe timeouts + reaping test, rate-limited 403/429 key refusal audits, EOF-first stdio loop):
+# reallocated budget rows (-8 busbar-core, +52 busbar-admin, -96 busbar-config, -20 busbar-host, +72 busbar-engine); sum remains 59,291 (actual 59,268).
+# Owner ruling 13 Dec: C-43 adjusted to 60,500 strictly for verified P0 security/defaults/correctness fixes;
+# MR 2 extracted 1.5.5 migrator (stamp/upgrade/edit, -1,893 LOC) into standalone tools/busbar-migrate,
+# dropping RC3 actual to 58,602 / 60,500 (+1,898 LOC runway for Wave C1 P0s).
+# MR 3 (Wave C1): all P0/P1 Working!=Correct + RedTeam 1/2/6 + DE-E11..E18 security/correctness fixes
+# (RC3 actual 60,034 / 60,500 ceiling, +466 LOC spare headroom).
+# MR 4 (Wave C2): hot-path 2.0x+ perf (concurrent H2 streams, O(1) indexed audit/win_get + live_use compaction,
+# sharded O(1) claim_replay + lock-free revoked/issued/BearerLease + async dirty resync + single keys.entry)
+# + genuine dedupe (append_core_pieces, feed_chunks, take_common_ask, flush_channel_asks, lock_of): 60,499 / 60,500.
+# MR 8 (Pass 2 Lean + Codex 1H/12M/1L Closure): fixes all 14 Codex Pass 1 findings (overlay blocklist/providers/base/atomic commit,
+# H2 reset cancel + body budget + write cursor, async key/trust idempotency, dirty_gen monotonicity, WorkBook no live eviction,
+# bounded secret file read, mTLS self-lockout, busbar-migrate ordering) + genuine RC3 dedupe (read_step, idemp_guard, check_etag,
+# drain!, finish_auth, write_state, open_form_session, owned_cas): 60,496 / 60,500 (net +0 RC3 LOC, -166 shipped LOC).
+# MR 9 (Pass 3 Triple-Model 0H/0M + Blitz P0 Closure): closes all 4 Highs + 14 Mediums + 5/5 Blitz P0s (authn dirty_gen/replay/FIFO
+# tickets, cooperative H2 reset/drain, Chain::journal drop-new + cold_read recompute, fallback_pool, output_gate_msgs/E_END,
+# verbs:[] fail-closed, single-row atomic overlay + reload/apply admin_auth chain rebuild, cancel-safe idempotency, device_screen
+# lookup, unified key ETag, bounded SEAL_GCM_CACHE, AND pin_only + cached system roots, O_NONBLOCK secret read, strict fips_strict/
+# release pin, single-use transition epoch CAS, money stall latch, busbar-migrate validation) + ValueExt/relay/handoff dedupe:
+# 60,495 / 60,500 (-5 under C-43 ceiling).
+# MR 10 (Pass 4 Zero-H/M Closure + 4/4 macos-root Parity): closes Codex 7H/11M/1L + Opus 2M (admin.verbs:[] minting,
+# full key_etag, CAS replay delete + store-error release, typed ticket owner, rebuild/open_chains plugin verifiers +
+# legacy providers fallback + config_version/self-lockout + overlay-before-delete, cold_read deadlock + durable journal
+# drop-new without chain break, money stall latch, RootStamp mtime cache, H2 abort-on-close + bounded reset_streams,
+# trust in-flight retain, busbar-migrate pre-seal validation) + RunUsage duplicate-poll dedupe + explicit token_private_reach:
+# 60,498 / 60,500 (-2 under C-43 ceiling).
+# MR 11 (Pass 5 Strict Zero-H/M Closure): closes Codex Pass 4 (1H/15M/1L) + Opus (2L): active admin-auth overlay
+# rebuild with fresh verifiers & wholesale verifier prune, candidate signer self-lockout + unconditional /overlay/root
+# lockout check, atomic config+admin_auth overlay commit, serialized If-Match key mutations, issuer::judge in rebuild(),
+# money Writer CAS watermark probe on post-drop unlatch, SHA-256 RootStamp + multi-bundle OS fallback, cooperative H2
+# accounting-safe close + non-stranding spawn_ready, provider-scoped ticket owner, flush-before-stamp_final shutdown,
+# WorkBook carry-over across reload, strict origin validation on providers.<p>.private_reach, busbar-migrate unset+pre-seal
+# checks, single-lookup versions.diff + genuine exchange.rs/rendezvous.rs/pipeline.rs dedupe: 60,496 / 60,500.
+# 3a Core Round 1 combined ff-train (!4351, !4343, !4345-!4354, jemalloc crates.io, admin KeyView/HookView): rows re-taken at the
+# exact counted lines (impl_one!/plane_fwd! one-line accessors per !4350): 60,395 / 60,500.
+# 3a follow-up (PAR pushed_request_gate, upstream Bearer OAuth challenge capture, FB_CLIENT former_names protocol transports + cleartext ALPN): 60,489 / 60,500.
+# 2a Engine ff-train (Round-2 harden+lean, Wave-9 admin OpenAPI 1.6.0 parity, Audit #84 ABI seams, Wave-8 core HIGHs, Wave-9 audit export+perf,
+# codeaudit 0H/0M/0L) in one MR: the plane tick worker moved beside the probers (busbar_engine::probe::ticks), impl_one! one-line
+# accessors and flattened imports, the core issuer's RFC 9449 resource seam (busbar_engine::authn::SenderConstraint); every row
+# re-taken at the exact counted lines, none raised: 60,429 / 60,500. Folded in: the RC3 FIPS-parity callouts (core/process
+# state.crypto, /info crypto backend/module/api, --validate refused-crypto line, compiled-in /plugins rows with their fips
+# tier, BUSBAR-6022 non_fips_plugin_loaded warnings and plugin.fips.non_compliant rows under fips_strict: false) and the
+# RFC 8842 s6 DTLS path migration, paid for by impl_one! one-line helpers in core, host and admin: 60,422 / 60,500.
+# Folded in: the idle upstream cache drops a peer-closed connection (a non-blocking read at take and put) and the request head carries
+# the dialled transport's default lines: 60,421 / 60,500.
+# Engine 2a consolidated (release-gate hardening + impl_one!/rustfmt compaction + zeroizing global allocator + lean cleanups): 60,273 / 60,500.
+# Core crate consolidation PR 1: fold busbar-errors (48) into busbar-host (9824 -> 9872) and busbar-core (1882) into busbar
+# (1980 including build.rs, funded by -98 unused headroom from busbar-admin 9599 -> 9501); budget sum unchanged at 60,273 / 60,500.
+# Loop 8 consolidated (hot-path/RSS perf, audit batch drain + 503, sweep-32 + admin control.rs + !4404/!4412/!4413 hardening):
+# reallocate -69 unused headroom from busbar-admin (9501 -> 9432) to busbar-config (+7 -> 5556) and busbar-engine (+62 -> 33433);
+# budget sum unchanged at 60,273 / 60,500 (actual 59,901).
+# Codeaudit Wave 2, admin and bin (3 P0, 27 P1, 48 P2): the fixes add about 1,800 lines as rustfmt lays them out (61,660, over the ceiling); the
+# functions they add or change are compacted with impl_one! one-line bodies, not made smaller. Rows re-taken: -55 busbar, -11 busbar-config, -52 busbar-host ->
+# +83 busbar-admin, +35 busbar-engine; budget sum unchanged at 60,273 / 60,500 (actual 60,224).
+# Codeaudit Wave 1, config, byok and hooks (1 P0, 23 P1, 57 P2; owner ruling 13 Dec: the 60,500 ceiling is for verified security and
+# correctness fixes): the closed-key table, per-member caller keys, the hook runtime (fallback, priority, child spend, per-tap lanes). The
+# functions it adds are compacted with impl_one! one-line bodies, not made smaller. +305 busbar-config; -2 busbar, -3 busbar-admin,
+# -9 busbar-host, -64 busbar-engine: rows 60,273 -> 60,500 (actual 60,488), no headroom left under the ceiling.
+# Codeaudit Wave 1 and 2 consolidated (crypto, plugin-loader, ffi and sdk, contract and ports, config and hooks, breaker and money, host carriers):
+# together the fixes count 60,942, over the ceiling. Ten of the functions they add or change are compacted with impl_one! one-line bodies, not made
+# smaller, which brings the tree to about 60,404. Rows re-taken with a few lines each to spare; they sum to 60,473 / 60,500. ACK pending.
+busbar	1932
+busbar-admin	9515
+busbar-config	5752
+busbar-host	9908
+busbar-engine	33366

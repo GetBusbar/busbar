@@ -1,0 +1,10 @@
+mock:
+  protocol: openai
+  base_url: "http://127.0.0.1:{upstream_port}"
+  error_map: {}
+decide:
+  protocol: jev
+  base_url: "http://127.0.0.1:{upstream_port}"
+rt:
+  protocol: openai_realtime
+  base_url: "http://127.0.0.1:{upstream_port}"

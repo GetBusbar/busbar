@@ -1,0 +1,165 @@
+# Setup scripts are an experimental nextest feature; it must be named here or the config does not parse.
+experimental = ["setup-scripts"]
+
+# D-PERF-TESTS-GATE + owner decision 3a: the perf-cap tests (ci/perf-cap-tests.txt, and only those)
+# never run in a gating test job. Every gating profile excludes them (the default profile's
+# `default-filter`; CI's `ci` profile inherits it), and the `perf` profile runs exactly them (CI's
+# non-gating `perf-caps` job, `--profile perf`). There they run one at a time in the `perf-cap`
+# group and are retried twice: a wall-clock or memory cap measured on a shared Spot runner that
+# passes on a retry passes, and nextest reports it FLAKY. All three filters below are generated from
+# the list, one `(binary_id & test)` pair per line, no wildcard; busbar-ci-checks
+# `perf_cap_tests_tests` fails if any of them and the list differ.
+[profile.default]
+default-filter = '''
+not (
+(binary_id(=busbar-default::root_1) & test(=cap_perf_streams_2000::cap_perf_streams_2000))
+| (binary_id(=busbar-default::root_1) & test(=e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::root_1) & test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
+)
+'''
+
+# The upgrade fixtures exercise the standalone CLI. Build it once per nextest run from
+# the root lockfile, outside the distribution graph, including on archive runners.
+[scripts.setup.standalone-migrator]
+command = ["sh", "-ec", """
+if [ -z "$BUSBAR_TEST_MIGRATE_BIN" ]; then
+    root=$(git rev-parse --show-toplevel)
+    cargo build --locked --manifest-path "$root/Cargo.toml" --target-dir "$root/target" -p busbar-migrate --bin busbar-migrate
+    echo "BUSBAR_TEST_MIGRATE_BIN=$root/target/debug/busbar-migrate" >> "$NEXTEST_ENV"
+fi
+"""]
+
+[[profile.default.scripts]]
+filter = 'binary(/^root_[1-4]$/)'
+setup = 'standalone-migrator'
+
+# Q24 wipe proofs read freed memory back via `/proc/self/mem`, so their test processes keep freed
+# pages mapped on raw jemalloc (matching `.config/nextest.toml` for archive runs).
+[scripts.setup.canary-jemalloc]
+command = ["sh", "-c", "echo _RJEM_MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_ms:-1 >> \"$NEXTEST_ENV\""]
+
+[[profile.default.scripts]]
+filter = 'binary(=freed_memory_holds_no_credential) | binary(=freed_memory_holds_no_credential_h2)'
+setup = 'canary-jemalloc'
+
+[profile.perf]
+default-filter = '''
+(binary_id(=busbar-default::root_1) & test(=cap_perf_streams_2000::cap_perf_streams_2000))
+| (binary_id(=busbar-default::root_1) & test(=e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::root_1) & test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
+'''
+
+[test-groups]
+"perf-cap" = { max-threads = 1 }
+"serial-admin-mcp" = { max-threads = 1 }
+"xdialect-nodes" = { max-threads = 6 }
+"xdialect-llm" = { max-threads = 2 }
+"plugin-matrix" = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = '''
+(binary_id(=busbar-default::root_1) & test(=cap_perf_streams_2000::cap_perf_streams_2000))
+| (binary_id(=busbar-default::root_1) & test(=e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::root_1) & test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
+'''
+test-group = "perf-cap"
+retries = 2
+
+# cap.perf.streams-2000 holds ~4,500 threads and ~4,500 sockets for its whole run; it runs alone so
+# it neither starves nor is starved by the tests beside it.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::root_1) & test(=cap_perf_streams_2000::cap_perf_streams_2000)'
+threads-required = "num-test-threads"
+
+# The gating load smoke (PROD-READINESS, tests/e2e_load_smoke.rs) runs about 95 s by design (boot,
+# warm, 60 s of load at c=8, a 30 s memory watch). It is not a perf cap (not in ci/perf-cap-tests.txt):
+# it gates. Its clients and the node take four threads' worth of the runner, and it is given a stated
+# limit instead of whatever slow-timeout a profile sets: marked slow at 120 s, stopped at 240 s.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::root_1) & test(/^e2e_load_smoke::/)'
+threads-required = 4
+slow-timeout = { period = "120s", terminate-after = 2 }
+
+# The MCP cross-dialect table (e2e_xdialect_mcp) was stopped at 120 s in loop 40027 before its older-caller rows ran.
+# Given a stated limit: marked slow at 120 s, stopped at 480 s (172 s in loop 40475; it is not cut, its red-first cases and billing read across rows).
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::root_1) & test(=e2e_xdialect::e2e_xdialect_mcp)'
+slow-timeout = { period = "120s", terminate-after = 4 }
+
+# The llm table's parts (550 rows in 24 parts, every row several runs) run two at a time, ahead of the rest: in
+# pipeline 52811 four of them failed to connect to their own nodes at one instant (12:30:12.70) at six wide.
+# priority starts them ahead: nextest otherwise takes root_1 in name order, so they began about 57 s in and ran alone
+# for the last 71 to 86 s (jobs 654407, 657324).
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::root_1) & test(/^e2e_xdialect::e2e_xdialect_llm_part_/)'
+test-group = "xdialect-llm"
+priority = 50
+
+# Every XDIALECT test boots its own node and one far end per upstream dialect and runs its rows at once: all
+# 34 of them side by side took the macOS host past what it answers, and five parts at 12:00:50 failed to connect
+# to their own node ("Operation timed out") beside a health probe test that missed its ticks (pipeline 52809
+# macos-root 217243; the engine-owned llm corpus now runs its rows here). Six at a time.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::root_1) & test(/^e2e_xdialect::/)'
+test-group = "xdialect-nodes"
+
+# Each plugin_matrix case boots two full nodes (the case and its all-five reference) and probes every
+# plane route. Running all 14 side by side alongside xdialect-llm saturated macOS loopback (pipeline 133762).
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::root_1) & test(/^plugin_matrix::/)'
+test-group = "plugin-matrix"
+
+# The LLM cross-dialect table was split into parts; part_00 carries the slowest rows.
+# Marked slow at 120 s, stopped at 240 s.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::root_1) & test(=e2e_xdialect::e2e_xdialect_llm_part_00)'
+slow-timeout = { period = "120s", terminate-after = 2 }
+
+# CI (busbar-release pipeline/check/test.yml runs every partition with `--profile ci`). It replaces the
+# tooling repo's old ci/nextest.toml. A test still running after 120 s (30 s x 4) is killed and fails,
+# so one hanging test cannot hold its partition; the overrides below keep the long tests their limits.
+# The JUnit report is <target>/nextest/ci/junit.xml: the partition keeps it and `busbar-ci-checks
+# verdict` judges it. Nothing is retried; the default profile's perf-cap exclusion is inherited.
+[profile.ci]
+inherits = "default"
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci.junit]
+path = "junit.xml"
+
+# The aggregate runs ten isolated deployment drivers serially (six of them measured 427 s alone):
+# a ten-minute outer cap; every driver keeps its own deadlines.
+[[profile.ci.overrides]]
+filter = 'test(/::every_admin_error_surface_answers_its_declared_status$/)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# The SigV4 fixture compiles and boots the release product: cold compilation is part of the test.
+[[profile.ci.overrides]]
+filter = 'test(=sigv4_both_ways::sigv4_is_verified_inbound_and_signed_outbound)'
+slow-timeout = { period = "60s", terminate-after = 20 }
+
+# TEMPORARY (decision 315b, CDT-FLAKY-ADMIN-CUSTODY / CDT-FLAKY-MCP-STDIO): the admin_application
+# suite and mcp_stdio_serve share a resource across test processes; until the root cause is fixed
+# they run one at a time, each test with its own assertions. Delete with the root-cause fix.
+[[profile.ci.overrides]]
+filter = '''
+test(/^distribution::admin_application_/)
+| test(/^mcp_stdio_serve::(a_bound_session_serves_and_eof_with_a_live_subscription_exits_promptly|a_broken_stdout_ends_the_line_session_without_waiting_for_stdin_eof|a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it|a_door_deployment_with_an_empty_chain_refuses_to_boot|a_governed_deployment_refuses_a_wrong_audience_credential|a_governed_deployment_refuses_an_uncredentialed_stdio_session|a_keyless_admitted_credential_with_no_grant_is_refused|a_real_created_namespace_retains_its_baseline_and_cannot_be_initialized_as_fresh_twice|a_shutdown_signal_ends_a_live_line_session_cleanly|a_stdin_read_error_is_not_a_successful_eof|an_ungranted_tool_is_refused_per_call_on_the_line|the_catalog_sections_are_required_only_when_a_linked_plane_requires_them|the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing)$/)
+'''
+test-group = "serial-admin-mcp"
+
+# ENV-KEEPALIVE-TIMING: a test that asserts a wall-clock bound runs with no other test beside it.
+[[profile.ci.overrides]]
+filter = '''
+test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_requests_are_not_stalled)
+| test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast)
+| test(=e2e_keepalive_latency::e2e_keepalive_latency_tls_kept_alive_requests_are_not_stalled)
+'''
+threads-required = "num-test-threads"
+
+# The root-tests CI partition's own profile (see the root .config/nextest.toml): its report is
+# dist/default/target/nextest/ci-root-tests-1-1/junit.xml (this workspace's store), read in place.
+[profile.ci-root-tests-1-1]
+inherits = "ci"
+[profile.ci-root-tests-1-1.junit]
+path = "junit.xml"

@@ -1,519 +1,598 @@
 # Operations
 
-Running Busbar in production: process configuration, health/readiness, the metrics
-to watch, circuit-breaker and health-probe behavior, failover/exhaustion outcomes,
-governance/admin usage, and troubleshooting.
+Running Busbar in production. Each topic lives in one place; where another page owns the full
+reference, this page links to it.
 
-## Process configuration
+- [Running multiple instances (HA)](#running-multiple-instances-ha)
+- [Configuration and validation](#configuration-and-validation)
+- [TLS and mTLS](#tls-and-mtls)
+- [Health, readiness and shutdown](#health-readiness-and-shutdown)
+- [Monitoring](#monitoring)
+- [Circuit breaker, health probing and failover](#circuit-breaker-health-probing-and-failover)
+- [Governance and the admin API](#governance-and-the-admin-api)
+- [Platforms: ARM and Windows](#platforms-arm-and-windows)
+- [Backup and restore](#backup-and-restore)
+- [Troubleshooting](#troubleshooting)
 
-Busbar is a single native binary configured by two YAML files and environment
-variables.
+## Running multiple instances (HA)
 
-| Env var | Default | Purpose |
-|---|---|---|
-| `BUSBAR_CONFIG` | `/etc/busbar/config.yaml` | Path to the deployment config. **The one bootstrap env var** — it locates config.yaml itself. |
-| Provider key vars | n/a | Named by each provider's `api_key: { env: ... }` reference (e.g. `ANTHROPIC_KEY`). |
-| Token/secret vars | n/a | Anything referenced via `${VAR}` in either file (client tokens, admin token, …). |
+1. **Run N identical nodes behind a load balancer.** Every node gets the same `config.yaml` and
+   providers catalog. The balancer health-checks each node on `GET /readyz` and routes around a
+   node that answers `503`; supervisors restart on `GET /livez` only (see
+   [Health, readiness and shutdown](#health-readiness-and-shutdown)). On Kubernetes this is a
+   Deployment with several replicas, a Service and a PodDisruptionBudget; on VMs, N hosts behind
+   nginx, HAProxy or a cloud L4/L7 balancer.
+2. **Point every node at the same durable shared store.** Configure the same `store:` plugin and
+   settings on every node (see [`store`](configuration.md#store)). `store: { module: memory }` is
+   RAM in one process: each node would hold its own keys, usage and configuration, all lost on
+   restart. The base `store:` is also where runtime configuration lives
+   ([Config mutability](#config-mutability-locked--overlay)). A node keeps serving the
+   configuration it last loaded: after an admin change made through one node, run
+   `POST /api/v1/admin/config/reload` on each of the others, or run with `config.locked: true` and
+   roll out `config.yaml` changes to every node.
+3. **Use the same signing key on every node.** Point every node's `auth.signing_key` at the same
+   secret reference. A virtual-key token minted on one node is verified on another, so a node with
+   a different key refuses it. Generate the key once (`busbar --generate-signing-key`) and store it
+   as a shared secret; never let each node resolve its own.
+4. **Turn on sticky sessions if you use session affinity.** Pool `affinity` pins a session to a
+   lane within one node. If clients depend on it, make the balancer route a session to the same
+   node (by the affinity header, `x-session-id` by default, or a cookie). MCP transport sessions
+   are also held by one node: clients reconnect after that node restarts.
+5. **Set the deregistration delay.** Set `shutdown.deregister_delay` to the balancer's
+   health-check period times its failure threshold, and size the supervisor grace period from it
+   ([Readiness propagation before shutdown](#readiness-propagation-before-shutdown)).
+6. **Give every replica a startup budget for the first start** (next section).
 
-**Operational config moved into `config.yaml` (1.5.3).** Several knobs that used to be env vars now
-live in config.yaml, so they are reviewable, `--validate`-checked, and part of the deployment artifact.
-The old env vars **still work for one release** (each logs a deprecation warning) but are the migration
-path, not the home:
+What stays per node:
 
-| Deprecated env var | New config.yaml key |
+- **Circuit-breaker and target health.** Each node learns upstream health from its own traffic, on
+  every plane. A new node re-learns within seconds; nothing needs sharing.
+- **Governance state in `store: memory` is per-instance; enforcement is per-node either
+  way.** The `store:` block is optional and literal in 1.6.0: absent means no store, and features that keep records are refused by name (BUSBAR-3120); standalone `busbar-migrate` inserts `store: {module: memory}` when upgrading a 1.5.5 config; `memory` is ephemeral RAM per instance. A cluster-shared
+  store plugin genuinely shares keys and the token ledger across N nodes (but
+  NOT the durable audit log - see below), and each node's write-behind flush ships
+  ADDITIVE per-(model, tier) token deltas so the store converges on the true fleet
+  totals. Hard caps (`requests`, `budget`, and every unit a plane declares, by its name) evaluate against
+  this node's live admissions plus every peer's committed usage read from the shared store. Because
+  usage deltas flush write-behind on a short interval (and tokens are metered when a response completes),
+  N concurrent nodes sharing a cap can temporarily overshoot by up to the write-behind flush window and
+  in-flight work before converging once committed totals land. Once a window's observed total reaches the
+  cap, every node answers 429 until the window rolls.
+- **Every node writes the durable admin audit log, each to its own chain.** A node
+  appends its audit rows to a hash chain of its own in the shared store, named by
+  the node's stable identity (`node.id`, or the identity its data directory keeps:
+  `stable_id` in the `core/process` node list), so a restarted process continues its
+  node's chain; one running process holds the identity at a time (BUSBAR-1056), so the
+  chain never forks. A node that keeps no identity across boots starts a new chain at
+  each boot, and chains an earlier 1.6 build named by incarnation (`node_<16 hex>`)
+  stay closed and keep verifying. Sequence numbers and
+  `prev_hash` count within that chain, so no node waits on, retries against or
+  overwrites another, and no node ever detaches its durable sink because another
+  exists. Every boot verifies every chain on its own: a break is reported for the
+  chain it is in and hides no other. A store upgraded from 1.5.5 keeps its single
+  chain as the closed chain `admin`, read and verified in place, never appended to
+  or rewritten. `GET /audit` reads the store, so every instance answers for the whole
+  fleet: without `chain=` it merges every chain by time (each row names its `chain`;
+  each page lists every chain with its retained range and count, so a missing row
+  shows); with `chain=<id>` it serves that chain in `seq` order, the exact feed to
+  follow per node when you need every row (`complete` is only claimed for one
+  chain). The exported `events` stream carries the chain as `node_id`. The store
+  alone cannot show a whole chain, or a chain's newest rows, being deleted: keep the
+  exported stream as the external record.
+
+So: scale out freely behind an LB. Over a shared store the hard caps hold for the whole
+fleet; over `store: memory` every node enforces its caps alone.
+
+### First start with several replicas
+
+On an empty shared store, one replica performs the dataset's first start while the others wait. A
+waiting process binds **no listener**, so no probe answers until it is admitted. It logs, on its
+first wait and every 10 s after (`BUSBAR-9013`):
+
+```text
+waiting on first start of this dataset by writer <id>: last change <n> s ago, takeover in <m> s if it stays unchanged. ...
+```
+
+It is admitted as soon as the owner publishes. If the owner's progress (its birth record, writer
+row and, during a 1.5.5 import, the import progress row) stays unchanged for the stall window, 90 s
+plus 35 s per plane the owner already completed, one waiter takes the first start over
+(`BUSBAR-9014`) and finishes it.
+
+The window lives in memory, so **killing a waiter early resets its wait**; if every replica is
+killed early, a crashed first-start owner is never replaced. Give each replica a startup budget of
+at least **200 + 105 x P seconds**, where P is the number of conditional-records planes
+configured: on Kubernetes a `startupProbe` whose `failureThreshold x periodSeconds` covers it (the
+README example ships 10 s x 100 = 1000 s, enough for P <= 7), or a systemd/VM supervisor start
+timeout. Liveness and readiness probes start only after the startup probe succeeds.
+
+Only crashes, SIGKILL and hangs need this budget. A replica that refuses boot cleanly, or receives
+SIGTERM/SIGINT (a probe kill or pod deletion, inside `terminationGracePeriodSeconds`) while it owns
+the first start, retires its own writer on the way out (`BUSBAR-9017`), and the next start takes
+over at once.
+
+**The 1.5.5 upgrade boot.** The first boot of 1.6.0 over a 1.5.5 dataset (after standalone `busbar-migrate` stamps the config) adds M, all store migration time
+before the listener binds: each store's data step, any pre-admission check, and the import of 1.5.5
+records. M grows with the 1.5.5 audit and usage history; raise the startup budget by M for that boot
+(measure it on a copy). A store's data step (and a pre-admission check) is one transaction that a
+kill rolls back, so it restarts from zero: the budget must cover each of them whole, or the upgrade
+never completes. Only the record import resumes: a probe that fires during it sends SIGTERM, the
+owner hands over on exit, and the next process resumes from the records left, so during the import a
+short budget slows the upgrade and loses nothing.
+
+## Configuration and validation
+
+### Process configuration
+
+Busbar is a single native binary configured by `config.yaml`, the providers catalog and the
+environment variables those files reference.
+
+Two optional CLI flags name the input files:
+
+- `-c <path>` / `--config <path>` (also `--config=<path>`): path to config.yaml.
+  Precedence: **`-c`/`--config` > `BUSBAR_CONFIG` > `/etc/busbar/config.yaml`** (default).
+- `--providers <path>` (also `--providers=<path>`): path to the providers catalog.
+  Precedence: **`--providers` > `providers_file:` in config.yaml > `providers.yaml` next to the
+  resolved config.yaml** (default).
+
+When a flag overrides a lower layer the operator also set (a different `BUSBAR_CONFIG`, or a
+`providers_file:` in config.yaml), boot logs a notice naming both.
+
+| Env var | Purpose |
 |---|---|
-| `BUSBAR_PROVIDERS` | `providers_file:` (top-level; default `providers.yaml` next to config.yaml) |
-| `BUSBAR_CONFIG_OVERLAY` | `config.overlay.file` (see [config mutability](#config-mutability-locked--overlay)) |
-| `BUSBAR_WORKER_THREADS` | `advanced.worker_threads` |
-| `BUSBAR_UPSTREAM_HTTP1_ONLY` | `advanced.upstream_http1_only` |
-| `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | `advanced.upstream_h2_prior_knowledge` |
+| `BUSBAR_CONFIG` | Path to config.yaml (default `/etc/busbar/config.yaml`). Overridden by `-c`/`--config`. |
+| Provider key vars | Named by each provider's `api_key: { env: ... }` reference (e.g. `ANTHROPIC_KEY`). |
+| Token/secret vars | Anything referenced via `${VAR}` or `{ env: VAR }` in either file. |
 
-`TOKIO_WORKER_THREADS` is still honored as a fallback for `advanced.worker_threads`.
+`RUST_LOG` is not read: the console log filter is `log:` in config.yaml (reloadable) or
+`--log <filter>` for one run (see [`log`](configuration.md#log)). A few variables are read for
+specific purposes: `BUSBAR_DATA_DIR` (the node's own data directory: the plugin registry's data
+when plugins are enabled, and the file `node-identity` that keeps the node's stable identity across
+restarts, minted or the configured [`node.id`](configuration.md#node); without it the node takes
+a new identity at every boot unless `node.id` names it, and a copied directory is a second node
+refused at boot as BUSBAR-1056), `BUSBAR_RESTORE_WITNESS` (this node's
+[restore witness](#restore-detection) file),
+`BUSBAR_RECORD_BOOTSTRAP_RECEIPT` (see
+[cold record bootstrap](operations/cold-record-bootstrap.md)), and `BUSBAR_INCREMENTAL_SCAN` (opts the
+admission gate into its incremental-scan tenant).
+Launch variables 1.5.5 read are converted at start, each named in one
+`BUSBAR-3029` line; see [the upgrade guide](migration-1.6.md#environment-inputs).
+
+**Worker threads.** The request path is CPU-bound (parse, translate, serialize), so throughput
+scales with data-plane workers. On unix each worker is a **single-threaded runtime**, and one
+accept thread on the data port hands each new connection to the worker holding the fewest;
+the admin plane and background tasks run on a separate control-runtime thread. The count is
+[`advanced.worker_threads`](configuration.md#advancedworker_threads) (at most 128 run, read once at
+start) when the configuration states it, with `BUSBAR_WORKER_THREADS` winning over it and
+`TOKIO_WORKER_THREADS` standing in for an unset key, as in 1.5.5 (each said once,
+[BUSBAR-3029](diagnostics.md)); without any of them Busbar runs **one worker per CPU core the
+process may use** (`available_parallelism`, which follows the process's CPU affinity and cpuset
+and, on Linux, the container's CPU limit). Each worker carries a
+thread stack and, on glibc, its own malloc arena, so idle memory grows slowly with the count; for a
+footprint-sensitive sidecar set `advanced.worker_threads` to 1 or 2. The container image sets
+`MALLOC_ARENA_MAX=2`; set it in the service environment when you run the release binary directly. The workers
+are threads named `busbar-worker-0` ... `busbar-worker-N-1`, and `ss -tlnp` shows one listen socket on the
+data port.
+
+**A worker held by a hung plugin stops taking connections.** A plane plugin is called directly on
+the worker serving the request. If a plugin entry passes its watchdog ceiling, Busbar quarantines
+the instance (`plugin_hung` in the log), but the call still holds that worker's thread. At the next
+housekeeping tick (`advanced.usage_flush_interval_ms`) Busbar finds the held worker and closes its
+listener (`core_stopped`, with the worker's index): it is handed nothing more and the
+accept thread sends new connections to the other workers. Connections already queued on that listener are
+**reset** unless `net.ipv4.tcp_migrate_req = 1` (Linux 5.14+) moves them to another worker. When the
+plugin call returns, the worker rejoins with a new listener (`core_resumed`). A call that never
+returns keeps that worker out until the process restarts; with one worker, new connections queue in
+the kernel until the call returns. A data door listening through a carrier plugin stops and resumes
+admitting the same way, but connections the carrier accepted meanwhile wait in the carrier.
+
+Startup is fail-loud: an unset `${VAR}`, an unknown provider reference, an unknown protocol or auth
+mode, or an invalid `on_exhausted` action stops the process with a diagnostic. A provider whose
+`api_key` reference does not resolve refuses boot (`BUSBAR-8020`), and refuses an admin
+apply/reload the same way; declare `api_key: none` for an upstream that takes no credential. A
+configuration with no `auth:` block, or with an empty `auth.chain: []`, is refused; the open
+posture is written explicitly as `auth: { chain: [anonymous] }` with `auth.role_bindings.anonymous`
+naming what such a caller may reach.
+
+Upstream requests time out after `limits.upstream_request_timeout_secs` (default 300 s), read at
+boot. Each worker keeps up to 1024 idle keep-alive upstream connections in all, for at most 10 s
+each; both are fixed, and `limits.idle_conns_per_host` is accepted but has no effect.
 
 ### Config mutability (`locked` + `overlay`)
 
-The top-level `config:` block governs whether the admin API may change config at runtime and where those
-changes persist. **Durable by default:** with nothing specified, config is *mutable* and admin-API
-mutations persist to `busbar-overlay.json` next to config.yaml — so a group or hook provisioned over the
-admin API **survives a restart** out of the box.
+The top-level `config:` block governs whether the admin API may change config at runtime. Changes
+persist only in the configured Store. A durable Store keeps hooks, groups, settings, plugin version
+pins and named definitions across restart; an ephemeral Store loses them on restart.
 
 ```yaml
 config:
   locked: false                 # false = mutable (admin API may change config); true = immutable
-  overlay:
-    file: busbar-overlay.json    # where mutations persist; default = next to config.yaml
 ```
 
-- **`locked: true`** — an immutable/GitOps deployment: admin-API config mutations are *refused* at
-  runtime (edit config.yaml and `POST /config/reload` instead). The overlay is ignored.
-- **Boot invariant — `locked` XOR a writable overlay.** A *mutable* config with **no writable overlay**
-  (you set `overlay: false`, or the config directory is read-only) **refuses to boot**, with a message
-  telling you to either point `config.overlay.file` at a writable path or set `config.locked: true`.
-  This makes "applied but silently lost on restart" impossible to reach.
-  - **Read-only config dir (e.g. `/etc/busbar` on a read-only mount):** the default overlay path is
-    unwritable, so an unconfigured mutable busbar refuses to boot. Fix: set a writable
-    `config.overlay.file`, or set `config.locked: true` (a read-only/GitOps deployment never persists
-    runtime mutations anyway). See the [upgrade note](migration-1.5.md#153-config-consolidation).
-
-**Worker threads and scaling.** Busbar's request path is CPU-bound (parse, translate, serialize), so
-throughput scales with worker threads. The default is **one worker per available core**
-(`available_parallelism`, which respects CPU affinity and the cgroup **cpuset**, but **not** the CFS
-`cpu.max` bandwidth quota, which it cannot see), which gives linear scaling: ~9,750 req/s per core,
-sub-millisecond, to ~156k on 16 cores in our [benchmark](https://getbusbar.com/performance). Each worker
-carries a thread stack and, on glibc, its own malloc arena, so idle memory grows slowly with the count. For
-a **footprint-sensitive sidecar** set `advanced.worker_threads: 1` (or `2`). On a **CPU-quota-limited pod** (a
-k8s CPU *limit* on a many-core node) the default sizes to the node's full core count and oversubscribes the
-quota: **set `advanced.worker_threads` to your CPU limit**; likewise to cap a shared box, set it to the cores
-you want Busbar to use. Scale up by default, tune down deliberately. *(Before 1.4.0 the default was capped
-at `min(cores, 4)`, which pinned throughput to ~4 cores regardless of box size, set the value explicitly on
-older binaries.)*
-
-Startup is fail-loud: an unset `${VAR}`, an unknown provider reference, an unknown
-protocol or auth mode, or an invalid `on_exhausted` action stops the process with a
-diagnostic. A provider whose key env var is empty logs a warning and runs (its lane
-will fail auth on first use). `auth.chain: []` prints a loud open-relay warning.
-
-The HTTP client uses a 300s request timeout and pools up to 1024 idle keep-alive connections per upstream host.
+- **`locked: true`** is an immutable/GitOps deployment: admin-API config mutations are *refused*
+  (edit config.yaml and `POST /config/reload` instead), and the Store overlay is ignored.
+- Mutable management requires the Store's atomic conditional-record capability. Every mutation
+  persists before its config generation is published; failed persistence refuses the mutation.
+- 1.5.5 `config.overlay` file/boolean selectors are refused by configuration parsing. Standalone
+  `busbar-migrate` removes the selector, keeps `config.locked`, and folds the old file overlay
+  into `config.yaml` (with encrypted backups) before 1.6.0 boots. Serving does not read `BUSBAR_CONFIG_OVERLAY` or use files as overlay
+  state. A read-only config directory has no effect on Store persistence.
+- The base `store:` is the overlay anchor. Boot opens that Store and recovers the complete overlay
+  before opening hooks, planes or exporters. An unavailable, incomplete, corrupt or newer Store
+  overlay refuses boot; `--config-only` boots from the base inputs alone and leaves the Store
+  records untouched. It affects boot only: a later admin reload, apply or config write re-merges
+  the Store overlay and persists to it. `--validate` never opens a Store.
+- A live reload keeps the same anchor. Changing the base `store:` selects a different anchor at
+  the next boot; move its state deliberately. There is no fallback to an old anchor.
+- A running generation pins the overlay head it recovered. After another node updates the
+  overlay, this node must complete a reload before it can mutate config again. A failed rebuild
+  leaves the old generation serving, and refuses further mutations when the Store head has changed.
+- The anchor Store and the secret modules needed to open it must satisfy the base trust policy
+  before their Store-held version pins are read. A plugin rollback that would make one of those
+  bootstrap dependencies unavailable is refused before its pin is persisted.
 
 ### Validating configuration (`busbar --validate`)
 
-`busbar --validate` runs the exact load → resolve → validate pipeline the gateway runs at boot,
-then exits, **without** starting the server. It binds no port, writes nothing to disk, spawns no
-tasks, and makes no network call, so it is safe to run anywhere, including in CI and against a config
-edited on a live host before you reload it. It does read the files your `file:` secret references
-name, because since 1.5.3 it resolves those references rather than only checking their shape.
+`busbar --validate` runs the load, resolve and validate pipeline boot runs, then exits without
+starting the server. It binds no port, starts no server tasks, opens no application Store and makes
+no network call, so it is safe in CI and against a config edited on a live host before you reload
+it. It does read the files your `file:` secret references name, and it runs plugin preflight: every
+plugin manifest is checked (signature and trust, conflicts, ABI and version floors), and authorized
+native grammar and check callbacks may run.
 
 ```sh
-BUSBAR_CONFIG=./config.yaml BUSBAR_PROVIDERS=./providers.yaml busbar --validate
-# ok: config valid — 2 provider(s), 2 model(s), 1 pool(s)
+busbar --validate -c ./config.yaml --providers ./providers.yaml
+# `ok: config valid`, then the count of providers, members and member groups
+#   ...
 #   note: 1 env var(s) referenced but unset here — required at runtime: BUSBAR_CLIENT_TOKEN
 ```
 
-Two different mechanisms read the environment, and `--validate` treats them differently. Read both of
-the middle bullets before you wire this into CI.
-
-- **Exit `0`** = valid; **`1`** = errors (same diagnostics boot prints: invalid YAML, removed keys,
-  dangling pool/lane references, malformed auth chains, cert-file and `base_url`/`path` SSRF violations).
-  Use it as a CI gate: `busbar --validate && deploy`.
-- **`${VAR}` interpolation is lenient, and needs no value.** A `${VAR}` token anywhere in
-  `config.yaml` that is unset in your shell is reported in a `note:` ("required at runtime") rather
-  than failing. (At real boot an unset `${VAR}` is still a hard error.)
-- **`env:` and `file:` secret REFERENCES are resolved, and one that cannot resolve fails the run.**
-  A secret reference is the `{ env: VAR }` / `{ file: /path }` form on `providers.*.api_key`,
-  `tls.cert` / `tls.key` / `tls.client_ca` (and the `admin_tls` equivalents), `auth.signing_key`, and
-  the `admin-tokens` token. Since 1.5.3 `--validate` reads each one and exits `1` naming the first
-  that fails, where it previously checked only the shape and exited `0`. So a CI job needs the same
-  variables and files the deployment has, or a config whose references resolve in that environment.
-  A reference served by a secret PLUGIN is not resolved here, since the plugin may not be loadable.
-  Boot is unchanged: an unresolvable reference logs a warning and Busbar serves, with every request
-  to that provider failing upstream. It checks *structure* and secret resolution, never upstream
-  reachability.
-- Honors `BUSBAR_CONFIG`, `BUSBAR_PROVIDERS`, and `--safe-mode` exactly as boot does. Because it reuses
-  the boot path, a clean `--validate` means a clean boot.
+- **The crypto features the linked backend refuses are named.** On a backend that refuses any (the
+  FIPS edition), a valid run adds one line, `crypto: <backend> refuses <names>`, since a configured feature
+  that needs one is refused when it is used: each algorithm by the name its refusal carries (`MD5`,
+  `SHA1`, `RSA_OAEP_SHA1`, `DTLS_SRTP`, ...). The standard build refuses none and prints no such line.
+- **Exit `0`** = valid; **`1`** = errors (the diagnostics boot prints: invalid YAML, removed keys,
+  dangling pool/lane references, malformed auth chains, cert-file and `base_url`/`path` SSRF
+  violations). Use it as a CI gate: `busbar --validate && deploy`.
+- **`${VAR}` interpolation needs no value here.** An unset `${VAR}` is reported in a `note:`
+  ("required at runtime") rather than failing. At boot it is a hard error.
+- **`env:` and `file:` secret references are resolved, and one that cannot resolve fails the
+  run.** That covers `providers.*.api_key`, `tls.cert` / `tls.key` / `tls.client_ca` (and the
+  `admin_tls` equivalents), `auth.signing_key` and the operator-credential token. A CI job
+  therefore needs the variables and files the deployment has. A reference served by a secret
+  plugin is not resolved here.
+- Honors `-c`/`--config`, `--providers`, `BUSBAR_CONFIG` and `--config-only` exactly as boot does.
+  Passing does not guarantee boot, plugin readiness or backend reachability.
 
 ### Inspecting the SSRF denylist (`busbar --print-metadata-blocklist`)
 
-Provider `base_url` values are checked against a cloud-metadata denylist, so a compromised or
-mistyped config cannot turn Busbar into a reader of your instance credentials. The list the running
-binary actually enforces is the built-in set plus whatever you added under
-`security.blocked_metadata_hosts`, which means it is not something you can read off the config file
-alone. This flag prints it, one entry per line, and exits `0`:
+Outbound destinations are checked against a cloud-metadata denylist, so a compromised or mistyped
+config cannot turn Busbar into a reader of your instance credentials. The enforced list is the
+built-in set plus `security.blocked_metadata_hosts`. This flag prints it, one entry per line, and
+exits `0`, or exits `1` when boot would be refused for a reason that is not the config file itself:
 
 ```sh
-BUSBAR_CONFIG=./config.yaml busbar --print-metadata-blocklist
+busbar -c ./config.yaml --print-metadata-blocklist
 ```
 
 - The built-in set always prints, so the flag works before a deployment is wired up.
-- Your `security.blocked_metadata_hosts` entries are appended when `BUSBAR_CONFIG` points at a config
-  that reads and parses. If it does not, the flag prints the built-in set alone and says so on stderr
-  rather than handing you a silently incomplete list. Run Busbar normally to see the parse error.
-- It does NOT subtract the allow-overrides. `security.allow_metadata_hosts`, a provider's own
-  `allow_metadata_hosts`, and `allow_all_metadata` still win at request time, so a host printed here
-  can still be reachable if you unblocked it. See
-  [the configuration reference](configuration.md#security) for how the two sides combine.
+- Your `security.blocked_metadata_hosts` entries are appended when the config (`-c`/`--config`,
+  else `BUSBAR_CONFIG`) interpolates and parses. If it does not, the flag prints the built-in set
+  alone and says so on stderr. A named file that cannot be read is also a failure: exit `1`.
+- Every host printed is refused for every outbound connection; there are no allow-overrides
+  (BUSBAR-3136). See [`security`](configuration.md#security).
 
-## Inbound TLS & mutual-TLS (mTLS)
+<a id="inbound-tls--mutual-tls-mtls"></a>
 
-Busbar terminates TLS natively for the client↔Busbar hop. Add an optional `tls`
-block to `config.yaml`; when it is **absent**, Busbar serves plain HTTP exactly as
-before (no behavior change). When present, Busbar handles the TLS handshake itself,
-no sidecar required.
+## TLS and mTLS
 
-```yaml
-listen: "0.0.0.0:8443"
-tls:
-  cert: { file: /etc/busbar/tls/fullchain.pem }  # PEM cert chain, leaf first (secret reference)
-  key:  { file: /etc/busbar/tls/privkey.pem }    # PEM private key (PKCS#8 / PKCS#1 / SEC1)
-  # client_ca: { file: /etc/busbar/tls/ca.pem }  # OPTIONAL: see "Mutual TLS" below
-```
+Inbound TLS, mutual TLS, certificate rotation and connection hardening are on their own page:
+[Inbound TLS and mutual TLS](tls.md).
 
-Each of `cert`, `key`, and `client_ca` is a **secret reference**, not a bare path: the
-`{ file: /path }` form above reads PEM bytes from disk, and `{ env: VAR }` reads them from an
-environment variable (or `{ module: <secret-plugin>, settings: {…} }` from a secret backend). The
-plaintext `cert_file`/`key_file`/`client_ca_file` path keys of earlier releases are gone in 1.5.0.
+<a id="health--readiness"></a>
+<a id="listeners-and-health-checks"></a>
 
-**Certificate & key formats.** `cert` resolves to a PEM certificate chain with the leaf
-(server) certificate first, followed by any intermediates: exactly what most CAs
-ship as `fullchain.pem`. `key` resolves to the matching PEM private key in PKCS#8
-(`BEGIN PRIVATE KEY`), PKCS#1 (`BEGIN RSA PRIVATE KEY`), or SEC1
-(`BEGIN EC PRIVATE KEY`) encoding. Busbar advertises **http/1.1** over ALPN.
+## Health, readiness and shutdown
 
-**Fail-fast.** Any missing, unreadable, or unparseable cert/key/CA file stops the
-process at startup with a message naming the offending file: a misconfigured
-certificate can never silently downgrade or half-start the listener. Key bytes are
-never logged.
+| Route | Listener | Access and purpose |
+| --- | --- | --- |
+| `/livez` | Data and admin listeners | Authentication exempt; listener TLS/mTLS still applies. Process liveness only, independent of upstreams and the store. Use it for restart-triggering liveness and startup probes. |
+| `/readyz` | Data and admin listeners | Authentication exempt; listener TLS/mTLS still applies. `200 ok` when configured planes, usable lanes, governance custody and journal admission are ready, else `503 not ready`. A side-effect-free snapshot; it does not probe a remote store. Use it for readiness and load-balancer checks. |
+| `/healthz` | Data and admin listeners | Observational response, kept for compatibility. From the first shutdown signal it answers `503 draining`, as `/readyz` answers `503`, so a balancer that checks either routes around a draining node. |
+| `/stats` | Data listener | Per-lane health snapshot and pool membership, JSON; behind the auth chain. Field reference: [observability → /stats](observability.md#stats). |
+| `/metrics`, `/metrics/hooks` | Admin listener only, with admin auth (the data listener never serves them) | See [observability → /metrics](observability.md#metrics). |
+| `/api/v1/admin/*` | Admin listener, default `127.0.0.1:8081` | The configured admin authentication; a network-exposed admin listener requires mTLS unless explicitly waived. |
 
-### Mutual TLS (client-cert auth)
+An upstream outage can make `/readyz` or `/healthz` return `503` while the process is healthy,
+which is why restarts key on `/livez`. `busbar --validate` checks configuration, not the running
+process.
 
-Set `client_ca` (a secret reference resolving to a PEM CA bundle) to require **mutual TLS**: every client must
-present a certificate that chains to that CA, or the TLS handshake is rejected before
-any request is processed. This is transport-level zero-trust: only holders of a
-cert your CA signed can establish a connection at all, with no service mesh or
-external proxy. It composes with (and runs before) the normal `auth` token / virtual-key
-check. A client with a missing or wrong certificate is dropped at handshake; the
-rejection is contained to that one connection and never affects the server or other
-clients.
+### Readiness propagation before shutdown
 
-### Certificate rotation
+The first operator signal, or an admin restart, makes `/readyz` return `503` and `/healthz` return
+`503 draining` at once. `/livez` is
+unaffected. Listeners, request handling and credential refresh continue for
+`shutdown.deregister_delay` (default none, `0s`..`300s`, captured at boot; set it to your load
+balancer's health-check period times its failure threshold, see
+[`shutdown`](configuration.md#shutdown)). Then listeners drain and the fixed 20-second engine
+drain starts. Repeated requests do not restart the allowance. A second OS signal skips the
+allowance and cuts the requests still open at once. The spend of what
+completed is saved in either case.
 
-Certs are loaded once at startup, so rotation always needs a restart — but it does not need a
-shell. Push the new cert/key/CA through the admin API, then restart in-product:
+Set the supervisor grace period to at least `deregister_delay + 3s + 20s + 6s + operator margin`: 29 s
+before margin with the default, so the Kubernetes example uses 40 s. The allowance cannot
+guarantee delivery through an arbitrarily slow external load balancer.
 
-```bash
-curl -X PUT http://localhost:8081/api/v1/admin/config/settings \
-  -H "x-admin-token: $ADMIN_TOKEN" -H 'content-type: application/json' \
-  --data '{"tls": {"cert": {"file": "..."}, "key": {"file": "..."}, "client_ca": {"file": "..."}}}'
-# -> {"reload_to_apply": ["tls"], "note": "... takes effect on the next restart ..."}
+During a rolling deploy, remove the draining node from rotation when readiness falls. Once listeners drain, an in-flight request can finish inside the drain window. A held session is told the service is restarting; a live media session has up to 3 s to end and be recorded before open requests are drained. A plane that supports an ending notification can send final messages before the transport closes (WebSocket close code `1012`). A realtime client should reconnect through the load balancer and open a new session on a ready node.
 
-curl -X POST http://localhost:8081/api/v1/admin/restart \
-  -H "x-admin-token: $ADMIN_TOKEN"
-```
+### Exit statuses
 
-The `PUT` stores the new material durably (overlay-persisted) and reports `tls` under
-`reload_to_apply` — restart-scoped, per the [`PUT /config/settings`](/docs/admin-api/#the-config-plane)
-table. `POST /restart` then applies it: it drains through the same graceful-shutdown path a signal
-takes (in-flight requests finish first), which is exactly why a restart on rotation is safe under
-live traffic — the same guarantee this section always relied on, now reachable without shelling in.
-If no process supervisor is detected, the endpoint refuses with `409 conflict` unless the request
-sets `confirm: true` (an unsupervised exit would leave Busbar down).
-
-Without admin API access (or without a config overlay configured), the file-level fallback still
-works: replace the PEM files on disk and restart Busbar directly (e.g. `systemctl restart busbar`).
-
-**Reverse proxy alternative.** A TLS-terminating reverse proxy (nginx, Caddy,
-Envoy) in front of a plain-HTTP Busbar still works if you prefer to manage certs
-there: simply omit the `tls` block.
-
-### Connection-level hardening (slow-loris)
-
-When Busbar terminates TLS itself, the native listener bounds the request **header-read**
-phase (30 s) in addition to the TLS handshake, so a client that completes the handshake
-and then trickles request headers one byte at a time cannot pin a connection open
-indefinitely. This bound applies only to reading the request headers: it never limits a
-streaming response, so long model completions are unaffected.
-
-The plain-HTTP listener (no `tls` block) does **not** apply a header-read timeout. For an
-**edge-facing** deployment, either enable the `tls` block (recommended) or front Busbar
-with a reverse proxy / load balancer (nginx, Caddy, Envoy, an ALB), which terminates
-client connections and provides its own slow-client protection. A plain-HTTP Busbar
-directly exposed to untrusted networks is not recommended.
-
-## Health & readiness
-
-| Endpoint | Auth | Meaning |
+| Status | Meaning | Operator action |
 |---|---|---|
-| `GET /healthz` | open | `200 ok` if **any** lane is usable; `503` otherwise. Use for liveness/readiness probes. |
-| `GET /metrics` | virtual key | Prometheus exposition. OPT-IN: mounted only when an `export:` instance with `module: prometheus` is configured (with its required `settings.buffer_seconds`); otherwise the path 404s like any other. Requires a valid key with a non-empty `auth.chain`, open under `chain: []`. Restrict at the network layer if unauthenticated scraping is needed. |
-| `GET /stats` | virtual key | Per-lane health snapshot + pool membership, JSON. |
+| 0 | Clean: the writer retired | none |
+| 75 | Completed spend is durable, but the writer did not retire or the audit tail was not all saved | safe to restart |
+| 70 | Spend not persisted, or not known to be | investigate the stderr evidence before restarting; money-loss signal |
+| 143 | Signalled before the listener came up | restart |
 
-`/stats` returns, per lane: `model`, `provider`, `max_concurrent`, `limit` (alias of
-`max_concurrent`), `inflight`, `free_slots`, `available` (free permits for a bounded lane,
-or `"unbounded"`), `at_capacity` (`true` when a bounded lane is at its `max_concurrent`
-limit and is therefore shedding/spilling rather than queueing), `availability`,
-`recovery_hint_ms`, `breaker_state`, `ok`, `err`, `usable`, `dead`, `dead_reason`,
-`cooldown_remaining_s`, `streak`, and `budget`. It is the first place to look when a pool
-is degraded.
+- **systemd:** set `SuccessExitStatus=75`, never 70, so a 70 exit stays a failure that alerts.
+- **Kubernetes:** a 75 exit shows as `Error`, but the restart is safe. Alert on 70.
 
-`availability` renders the shared `classify` taxonomy — the same one routing dispatches on,
-so `/stats` cannot drift from behaviour. It is `"available"` when the lane would admit a
-request, or the reason it can't: `"breaker_open"`, `"at_capacity"`, `"dead"`,
-`"budget_exhausted"`, `"probe_in_flight"`, or `"shedding"`. `recovery_hint_ms` is the honest
-lower bound (ms) on when that lane could next serve (`null` when available or the reason has
-no self-recovery, e.g. dead/budget). The breaker (`breaker_state`: `"closed"`/`"open"`/
-`"half_open"`) and capacity (`at_capacity`) axes are exposed INDEPENDENTLY: a saturated Open
-lane shows `breaker_state: "open"` AND `at_capacity: true` — so you can see why such a lane's
-breaker never recovers (its recovery probe needs a dispatch it can never win), rather than the
-signal being collapsed into one string.
+## Monitoring
 
-## Running multiple instances (HA)
+Metrics, `/stats` and the signals to alert on are documented in
+[observability](observability.md): [metrics to watch](observability.md#metrics-to-watch), the
+[metric reference](observability.md#metric-reference), and how `/metrics` is served
+([/metrics](observability.md#metrics)). Every operator log line carries a
+`BUSBAR-NNNN` code; look it up in the [diagnostics catalog](diagnostics.md).
 
-Busbar is **stateless** (apart from governance ledgers, see below), so the robust
-production shape is **N instances behind a load balancer**, each configured
-identically, each health-checked on `GET /healthz`. Any instance serves any request;
-lose one and the LB routes around it. On Kubernetes this is `replicaCount` + the
-Service/Ingress + a PodDisruptionBudget; on VMs it is N hosts behind an external LB
-(nginx, HAProxy, or a cloud L4/L7 balancer) probing `/healthz`.
+### Audit flusher stall
 
-Three things are worth understanding before you scale out:
+Each request hands its audit line to its own core's outbox. One flusher commits every core's lines
+to the store as a group, every `advanced.usage_flush_interval_ms` (see
+[`advanced.wait_for_commit`](configuration.md#advancedwait_for_commit), not available in this release).
 
-- **Circuit-breaker and lane health are per-instance.** Each instance learns upstream
-  health independently from its own traffic. This is correct (a lane that's dead for
-  one instance is usually dead for all) and a new instance re-learns within seconds.
-  Nothing is shared or needs sharing.
-- **Session affinity is per-instance.** The `affinity` header pins a session to a lane
-  *within one instance*. Across instances, an LB that spreads a client's requests will
-  spread its affinity too. If you depend on affinity, enable **sticky sessions** at the
-  LB (e.g. by the affinity header / a cookie) so a session lands on the same instance.
-- **Governance state defaults to per-instance memory; enforcement is per-node either
-  way.** The default `store: memory` is ephemeral RAM per instance. A cluster-shared
-  store (postgres/valkey) genuinely shares keys and the token ledger across N nodes (but
-  NOT the durable audit log - see below), and each node's write-behind flush ships
-  ADDITIVE per-(model, tier) token deltas so the store converges on the true fleet
-  totals - but the budget hard
-  cap is still checked from each node's in-memory counters, so between flushes N nodes
-  splitting traffic can admit up to ~N times a configured cap. For a strict single
-  ceiling, run a single instance (scale vertically); the proxy path itself scales
-  horizontally without this caveat.
-- **The durable audit log takes exactly ONE writer.** Audit sequence numbers are
-  allocated in-process, so two nodes sharing a store reach for the same numbers and
-  overwrite each other's entries, breaking the hash chain the next boot verifies. A
-  node that detects another writer logs an error and detaches its durable sink,
-  continuing to audit to its in-memory ring (ephemeral) rather than corrupting
-  the shared log. Point at most one node at a durable audit store; `GET /audit` is
-  per-instance either way (it serves that node's in-memory ring, never the store).
-- **The signing key (`auth.signing_key`) must be the SAME secret on every node.**
-  It is fleet-shared: every node verifying the same virtual-key tokens must resolve
-  the same ed25519 signing key. A token minted on one instance fails verification on
-  another if they disagree, so point every node's `auth.signing_key` at the identical
-  secret reference (never let each instance generate or resolve its own).
+**What you see when it cannot commit** (store unreachable, disk full, the journal's custody failed):
 
-So: for a gateway without group limits, scale out freely behind an LB. With limits,
-either accept the per-node cap semantics over a shared store, or keep enforcement on
-one instance and scale the box, not the count.
+- At the first failed flush, one warning: `audit flusher could not commit; retrying each tick`,
+  with the reason.
+- Once the last good commit is older than the stall limit (the larger of 2 seconds and three
+  `advanced.usage_flush_interval_ms` intervals): one error `BUSBAR-2060`
+  (`durability-stalled`). From then on, new requests that create a record are refused with the
+  "durability unavailable" refusal (HTTP 503) and are not run. Health checks still answer. Requests
+  already admitted finish. Lines already handed over stay in memory and are retried every tick; none
+  are dropped.
+- If the journal refuses to stage a line after accepting staging (its custody failed), that line is
+  lost and `BUSBAR-2060` says so, with `reason=stage` and the count. Nothing from that flush is
+  reported as committed.
+- The node's money writer has the same stall limit: once money has waited unsaved for longer than
+  it with no money batch committed, it logs its own `BUSBAR-2060` (with `limit_ms`) once per stall
+  and refuses new billable requests with the same 503 until a money batch commits again.
 
-## Metrics to watch
+**How to recover:** fix the store (free disk space, restore its reachability). No restart is needed.
+At the next good commit the flusher logs `audit flusher committed again; durable service resumed`,
+the refusal stops, and the held lines are committed in their original order. If the journal's
+custody itself failed (a `native journal custody failed` reason), restart the engine. The restart
+writes its signed after-restart notice, which marks the interval in which records can be missing.
 
-All metrics are Prometheus counters/histograms exposed at `/metrics`, which is opt-in: with no `module: prometheus` instance under `export:` busbar records nothing and does not mount the endpoint. Its `settings.buffer_seconds` (required when you opt in) sets how many seconds of observations are retained — quantiles cover that window, `_sum`/`_count` stay cumulative, and memory is bounded by the window rather than by uptime.
+## Circuit breaker, health probing and failover
 
-| Metric | Type | Labels | Watch for |
-|---|---|---|---|
-| `busbar_requests_total` | counter | `ingress_protocol`, `pool`, `outcome` | `outcome` is `ok` / `client_error` / `exhausted` (503) / `error`. A rising `exhausted` means pools are running out of healthy members. |
-| `busbar_upstream_attempts_total` | counter | `pool`, `lane` | Real upstream calls (re-counted per failover hop). |
-| `busbar_upstream_failures_total` | counter | `pool`, `lane`, `disposition` | `disposition` is `transient_upstream` / `attempt_timeout` / `hard_down` / `context_length`. Concentration on one lane points at a sick backend. |
-| `busbar_breaker_trips_total` | counter | `pool`, `lane` | Each hard-down/trip. Spikes = a backend going down. |
-| `busbar_failovers_total` | counter | `pool`, `reason` | `reason` is `timeout` / `connect` / `transient_upstream` / `attempt_timeout` / `hard_down` / `context_length`. |
-| `busbar_translations_total` | counter | `from`, `to` | Cross-protocol translation hops. |
-| `busbar_request_duration_seconds` | histogram | `ingress_protocol`, `pool` | End-to-end latency. |
-| `busbar_key_spend_cents` | gauge | `key` (+ mint labels) | Per-virtual-key derived spend in cents (all-time attribution bucket; spend derives from the token ledger x the current rate card at scrape time). |
-| `busbar_key_tokens_total` | gauge | `key` (+ mint labels) | Tokens consumed by each virtual key (all-time attribution bucket). |
-| `busbar_bucket_spend_cents` | gauge | `bucket`, `group`, `window` | Derived spend per (group, window) enforcement bucket (`bucket` = `group:<name>@<window>`). |
-| `busbar_bucket_budget_remaining_cents` | gauge | `bucket`, `group`, `window` | Budget cap minus derived spend, only for buckets carrying a `budget` limit. Enables Prometheus burn-rate alerting per group. |
-| `busbar_bucket_tokens` | gauge | `bucket`, `group`, `window`, `model`, `tier` | Per-(bucket, model, tier) token counters (the raw material for external cost dashboards). |
-| `busbar_lane_state` | gauge | `pool`, `lane` | Circuit-breaker health per lane (the independent breaker axis): `0` = Closed, `1` = HalfOpen, `2` = Open (tripped). Side-effect-free at scrape. |
-| `busbar_lane_available` | gauge | `pool`, `lane` | Unified availability from the shared `classify` taxonomy (the same one routing dispatches on): `1` = the lane would admit a request right now, `0` = unavailable for ANY reason (breaker Open, at-capacity, dead, budget, probe-in-flight). Pair with `busbar_lane_state` (breaker) and `busbar_lane_available_permits` (capacity) to see which axis is the cause. Replaces the former `busbar_lane_at_capacity`. Side-effect-free. |
-| `busbar_lane_recovery_hint_ms` | gauge | `pool`, `lane` | Honest lower bound (ms) on when an unavailable lane could next serve, from the same `recovery_hint_ms` that feeds `Retry-After`: breaker `until` for an Open lane, the at-capacity floor (2000ms) for a saturated one. `0` when available or the reason has no self-recovery (dead/budget). Side-effect-free. |
-| `busbar_lane_inflight` | gauge | `pool`, `lane` | In-flight requests (held concurrency permits) per lane — the depth companion to `busbar_lane_available`. Side-effect-free. |
-| `busbar_lane_available_permits` | gauge | `pool`, `lane` | Free concurrency permits for a bounded lane (`0` = saturated) — the independent capacity axis. Unbounded lanes emit no sample. Side-effect-free. |
-| `busbar_pool_queued` | gauge | `pool` | Requests currently parked in the `on_exhausted: queue` bounded wait, per pool. Reads `0` until the queue policy is wired. Side-effect-free. |
-| `busbar_route_policy_selections_total` | counter | `pool`, `policy` | Requests where a selection strategy (a native strategy or a gate hook) produced a usable ranked order. Only incremented on a successful `Order` outcome; abstains and on-error fallbacks are not counted. |
-| `busbar_route_policy_rejections_total` | counter | `pool`, `policy`, `status` | Requests deliberately rejected by a routing hook's `reject` verb (a 4xx to the caller, no upstream dispatched). A guardrail saying no, not a failure. |
-| `busbar_webhook_logs_dropped_total` | counter | n/a | Request-log webhook deliveries shed because the in-flight delivery pool was saturated (a slow/unreachable webhook endpoint). A non-zero rate means request logs are being silently dropped, scale the endpoint or alert. |
-| `busbar_file_logs_dropped_total` | counter | n/a | Request-log file appends shed because that sink's in-flight append pool was saturated (a slow/stalled filesystem — full disk, hung NFS/EBS mount). A non-zero rate means request-log lines are being dropped, check the mount or alert. |
-| `busbar_billing_truncated_total` | counter | n/a | Same-protocol non-stream responses whose body exceeded the translate-body cap, so the terminal `usage` frame was missed and the request billed zero tokens (the client still got a full response). A non-zero rate signals an over-cap billing gap. |
+Busbar learns target health from real outcomes and stops sending to a failing target; optional
+active probes and in-flight failover sit on top. The full reference is on its own pages:
 
-`/metrics` requires a valid key with a non-empty `auth.chain`, it is treated as an
-information-disclosure surface and goes through the same auth check as other routes.
-Only `chain: []` admits scrapes unconditionally. Restrict it at the network layer (firewall, reverse proxy) if you
-need unauthenticated scraping under your threat model.
+- [Circuit breaker](circuit-breaker.md): what is per pool and per lane, how failures are
+  classified, the state machine, trip conditions, cooldown, hard-down, the MCP and A2A planes, and
+  [active health probing](circuit-breaker.md#active-health-probing).
+- [In-flight failover](failover.md): the first-byte boundary, the failover budget, context-length
+  failover, session affinity and [pool exhaustion](failover.md#pool-exhaustion).
+- [Reliability guide](reliability.md): how the layers fit together, with one worked example.
 
-## Circuit breaker
+For triage: `/stats` shows each lane's `breaker_state`, `availability` and `dead_reason`; a rising
+`outcome="exhausted"` on `busbar_requests_total` means pools are running out of healthy members.
 
-The breaker decides health from real request outcomes (passive), with optional
-active probing layered on top. The disposition pipeline (see
-[architecture.md](architecture.md)) decides *whether* an outcome counts as an
-upstream fault; this section covers *what happens to the lane* once it does.
+A plugin instance has a breaker of its own ([Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances)):
+an opened instance is served again two seconds after its last fault, once its hung calls have returned.
+It takes no settings, and a `plugins.breakers` block is refused.
 
-Breaker state is **per-(pool, lane)**: a lane that is a member of more than one pool
-carries independent Open/Closed/HalfOpen state, streak, cooldown, and error window in
-each pool, so one pool's traffic tripping a lane does not bench it for the others.
-Direct/ad-hoc routes (`POST /{provider}/{model}`, `POST /{model}`) and `/stats` share a
-single lane-default cell. The concurrency limit and the `max_requests` lifetime budget
-are **not** per-pool, they cap the shared upstream, so they apply across every pool.
-A successful active health probe (it tests the shared upstream) clears the breaker in
-*every* cell for the lane.
+<a id="governance--the-admin-api"></a>
 
-### States
-
-<svg viewBox="0 0 700 260" role="img" aria-label="Circuit-breaker state machine. Closed serves traffic and trips to Open when the trip condition is met. Open is skipped during selection until the cooldown expires, which moves the lane to HalfOpen. HalfOpen admits exactly one probe: a successful probe returns the lane to Closed, while a failed probe returns it to Open with a longer cooldown." style="width:100%;height:auto;max-width:700px;font-family:ui-sans-serif,system-ui,sans-serif;">
-  <defs>
-    <marker id="cb-arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
-    </marker>
-  </defs>
-  <rect x="0" y="0" width="700" height="260" fill="#ffffff"/>
-
-  <!-- Return arc: HalfOpen &#8594; Closed (recovery, over the top) -->
-  <path d="M600,110 C600,40 100,40 100,110" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#cb-arw)"/>
-  <text x="350" y="34" text-anchor="middle" fill="#64748b" font-size="11">probe succeeds &#8594; back to Closed</text>
-
-  <!-- Return arc: HalfOpen &#8594; Open (below) -->
-  <path d="M600,166 C600,232 350,232 350,166" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#cb-arw)"/>
-  <text x="480" y="248" text-anchor="middle" fill="#64748b" font-size="11">probe fails (longer cooldown)</text>
-
-  <!-- Forward arrows -->
-  <g stroke="#94a3b8" stroke-width="2" marker-end="url(#cb-arw)">
-    <line x1="162" y1="138" x2="248" y2="138"/>
-    <line x1="422" y1="138" x2="518" y2="138"/>
-  </g>
-  <text x="205" y="130" text-anchor="middle" fill="#64748b" font-size="11">trip condition</text>
-  <text x="470" y="130" text-anchor="middle" fill="#64748b" font-size="11">cooldown expires</text>
-
-  <!-- Closed -->
-  <rect x="40" y="116" width="122" height="44" rx="22" fill="#ecfccb" stroke="#d9f99d"/>
-  <text x="101" y="143" text-anchor="middle" fill="#35510b" font-size="14" font-weight="700">Closed</text>
-
-  <!-- Open -->
-  <rect x="248" y="116" width="122" height="44" rx="22" fill="#fee2e2" stroke="#fecaca"/>
-  <text x="309" y="143" text-anchor="middle" fill="#b91c1c" font-size="14" font-weight="700">Open</text>
-
-  <!-- HalfOpen -->
-  <rect x="518" y="116" width="122" height="44" rx="22" fill="#fef9c3" stroke="#fde68a"/>
-  <text x="579" y="143" text-anchor="middle" fill="#a16207" font-size="14" font-weight="700">HalfOpen</text>
-
-  <!-- Subtle self-note near Closed -->
-  <text x="101" y="182" text-anchor="middle" fill="#94a3b8" font-size="10">single sub-threshold failure</text>
-  <text x="101" y="195" text-anchor="middle" fill="#94a3b8" font-size="10">&#8594; brief skip, stays Closed</text>
-</svg>
-
-- **Closed**: the lane serves traffic. A single upstream failure that does **not**
-  meet the trip condition still arms a short cooldown (the lane is briefly skipped),
-  but the breaker stays Closed.
-- **Open**: the lane is tripped and skipped during selection until its cooldown
-  expires.
-- **HalfOpen**: on cooldown expiry, the next selection attempt transitions the lane
-  to HalfOpen and admits **exactly one** probe request (single-flight via CAS). A
-  successful probe completes recovery to Closed (streak/error window cleared); a
-  failed probe reopens the lane with an escalated cooldown.
-
-### Trip conditions
-
-Configured per pool via `breaker.trip` (see
-[configuration.md](configuration.md#breaker)):
-
-- **`error_rate`** (default): trips when the failure fraction over `window_secs`
-  reaches `threshold` (default 0.5), but never before `min_requests` (default 5)
-  outcomes have accrued in the window.
-- **`consecutive`**: trips on `consecutive_n` consecutive failures (default 3).
-
-### Cooldown & backoff
-
-Cooldown grows exponentially with the consecutive failure streak, doubling from
-`base_cooldown_secs` up to `max_cooldown_secs`, with ±10% jitter once the streak is
-nonzero. A server `Retry-After` header is always honored as a **floor**: even if it
-exceeds `max_cooldown_secs`. Defaults (no `breaker:` block): base 15s, max 120s.
-
-### Hard-down vs transient
-
-- A **transient** fault (5xx/timeout/network/overload/rate-limit) drives the trip
-  evaluation and, on trip, opens the breaker: recoverable via the half-open probe.
-- A **hard-down** fault (billing/quota or auth) opens the breaker immediately with a
-  long *sticky* cooldown (30 min) rather than waiting for a trip threshold, it does
-  **not** set a permanent `dead` flag, so it is still recoverable: a successful active
-  probe (or organic half-open probe) brings it back. An **auth** hard-down also relays the
-  error to the caller; a **billing** hard-down fails the request over to another
-  member.
-
-## Active health probing
-
-Passive health alone only learns a lane is sick when real traffic hits it, and only
-recovers it on the next organic request. Active probing (per-provider `health:`
-config) adds a background prober:
-
-| Mode | Behavior |
-|---|---|
-| `none` (default) | No probing; pure passive health. |
-| `dead` | Periodically re-probe **only tripped** lanes, so a recovered upstream is picked back up promptly. |
-| `active` | Periodically probe **every** lane, so a silently-dead upstream trips out before real traffic hits it. Sends a tiny billable one-token request per interval. |
-
-Each probing lane gets one background task. `interval_secs` (default 30) and
-`timeout_secs` (default 5) are honored (floored at 1s). The first tick is skipped so
-Busbar doesn't probe before any traffic establishes health. A lane with no key is
-skipped (a guaranteed 401 would only thrash the breaker). A 2xx probe recovers a
-tripped lane to Closed and increments the lane's `ok` counter by one; a failed probe records a
-transient (which, on a Closed lane in `active` mode, can trip it out).
-
-## Failover & exhaustion
-
-For a single request, Busbar will retry across pool members up to the failover
-`max_hops` (default 3) and within the `timeout_secs` budget (default 120). Failover is
-allowed **only before the first upstream byte reaches the client**: once streaming
-has started, a failure cannot fail over (the client holds a partial response); the
-lane records the breaker fault and the stream terminates with an SSE `error` event,
-and the client must retry.
-
-When all members are unusable, the pool's `on_exhausted` action decides:
-
-- `reject` / `status_503` (default): `503` with `Retry-After` — the soonest genuine
-  member cooldown, or a small saturation floor when exhaustion is pure at-capacity
-  (not the misleading `1`).
-- `least_bad`, serve the soonest-cooldown member that still has a free permit
-  (skipping a saturated one), degraded and logged loudly.
-- `{ fallback_pool: <name> }`, route to another pool (loop-guarded).
-
-If `outcome="exhausted"` (503) is climbing in `busbar_requests_total`, check
-`/stats` for dead/tripped lanes and consider a `fallback_pool` or `least_bad` policy
-for graceful degradation.
-
-## Governance & the admin API
+## Governance and the admin API
 
 Data-plane callers authenticate with **signed, expiring virtual keys** (the built-in `keys`
 verifier in `auth.chain`). Keys are managed over the admin API on the separate `admin_listen`,
-guarded by `auth.admin_auth` (the built-in `admin-tokens` operator credential, sent as
-`Authorization: Bearer <admin_token>` or `X-Admin-Token: <admin_token>`, or an IdP role with
-`admin_scope`).
+guarded by `auth.admin_auth`: the operator credential sent as `Authorization: Bearer <token>`, or an
+IdP role. The 1.5 `X-Admin-Token` header is not accepted.
 
-Minting, listing, rotating, and revoking keys — the routes, request/response shapes, the mint-body
-field reference, and the scope lattice — are owned by the **[Admin API reference](/docs/admin-api/)**.
-The limit/group model those keys charge through is owned by
-**[Configuration → Virtual keys and enforcement](/docs/configuration/#virtual-keys-and-enforcement)**.
-This guide stays on the operational picture. In brief: `POST /api/v1/admin/keys` mints a key and
-returns the signed token **once**; a key is pure auth (every limit lives on the bound `group`), it
-EXPIRES (default 90 days — re-mint or rotate before then), and `DELETE` puts its subject on the
-durable revocation denylist immediately.
+**No default admin credential ships.** The `admin-tokens` module is configured with the SHA-256
+digest of a token the operator generates, and refuses to open on a malformed digest or the digest of
+an empty token. The host only sees the digest, so it cannot measure the token's length: generate the
+token from at least 32 random bytes and keep it in an operator secret store.
 
-### Enforcement model
+**The operator credential follows `config.yaml`.** Edit its `identity-providers` definition in
+`config.yaml` and reload (`POST /api/v1/admin/config/reload`). EVERY rebuild that re-reads the
+file from disk adopts the file's operator credential the same way: a reload, a plugin reload or
+rollback, a config rollback, and a hook or group edit (create, replace, patch or delete). So a hook
+or group edit made after `config.yaml` was changed but not yet reloaded also applies the file's
+credential and writes its rows, or is refused if the file removes it. Whichever rebuild it is, one
+that changes the digest, or adds a definition where the process started with none, is applied: the
+next admin request is judged by the new definition (the old token is refused `401`, the new one
+admitted). When it goes live it writes one `auth.operator.accepted` audit row per changed
+definition, whose resource is `operator:reloaded/<definition>#changed` (or `#added`), never the
+credential or its digest. A rebuild that leaves the definitions unchanged writes no such row. A
+rebuild that removes an operator definition (deletes it or points it at another module) is refused
+as a whole: the running configuration and its credential keep serving, the refusal names the
+definition and says a restart is required, and one `auth.operator.refused` row
+(`operator:removed/<definition>#reload`) records it. An apply, a validate, `PUT /config/settings`
+or a `document_patch` cannot change the credential: it is held to `config.yaml` and such a body is
+refused (`auth.operator.refused`). Boot audits the credential it accepts (`auth.operator.accepted`).
 
-- **Verification is stateless**: signature + expiry + the revocation denylist; policy (group,
-  pools) resolves from the store by the token's subject, so a PATCH takes effect without
-  re-issuing the credential.
-- **Admission walks the bound group's chain** and ANDs every limit of every group: `requests`
-  (precise, `429` + `Retry-After`), `tokens` (best-effort post-paid, `429` + `Retry-After`),
-  `budget` (derived spend, the vendor-native quota status with `error.type:
-  insufficient_quota`; Bedrock signals over-budget as `400`), `concurrent` (in-flight gauge,
-  `429`). The rejection names the exact blocking bucket (group + metric + window). A frozen
-  group (`enabled: false`) rejects with `403`.
-- **Spend derives from the TOKEN LEDGER**: a flat `per_request_fee` is charged (as +1 request)
-  atomically pre-forward, and the response's per-(model, tier) token split is ledgered at
-  stream end. Spend = requests x fee + tokens x `rate_card` rates, recomputed on every check;
-  with no rate card, tokens price at 0 and only the flat fee counts.
-- **Ledgers default to in-memory** (ephemeral); configure a durable store plugin
-  (`store: { module: sqlite|postgres|valkey, settings: {...} }`) to persist keys, usage, and
-  the denylist across restarts.
+Where the rest lives:
 
-> Limit windows are per-process, and the caps are enforced per node even over a shared store
-> (see the fleet caveat above).
+- Minting, listing, rotating, disabling, revoking and deleting keys, and the scope lattice:
+  [Admin API → Keys](admin-api.md#keys). A key expires (default 90 days; rotation does not renew
+  it), and `DELETE` denylists its subject immediately.
+- Groups, limits and how admission enforces them:
+  [Configuration → Virtual keys and enforcement](configuration.md#virtual-keys-and-enforcement).
+- Containing a self-serve key (disable, revoke, delete across sign-in and Refresh):
+  [token exchange](token-exchange.md).
+
+> Limit windows are per-process; hard caps hold across the fleet on a shared store
+> (see the fleet notes above).
+
+### When the admin auth plugin cannot recover
+
+There is no break-glass credential: no spare account, role or configuration key. An admin auth
+plugin that faults recovers on its own through the breaker probe, and while it is down the admin API
+answers `503` with a `Retry-After` header. If it cannot recover (it was stopped for an integrity
+failure, or its configuration is wrong), every admin call is refused, including
+`POST /config/reload`, `POST /plugins/reload` and the reopen verb
+(`POST /api/v1/admin/plugins/{kind}/{name}/reopen`, which reopens an open instance and never a
+stopped one), because they need the admin API. The way out is on
+the host: stop the process, fix the cause, start it again.
+
+1. Read the cause. The audit row and the critical diagnostic written when the plugin stopped name
+   its kind, instance and reason. Read them in the process log; no admin call is needed.
+2. Fix it: replace the plugin artefact, or correct the `auth` block in `config.yaml`. Check the file
+   with `busbar --validate`, which does not open the Store.
+3. A wrong setting made through the admin API sits in the stored overlay, which is applied over
+   `config.yaml`, so editing the file alone does not remove it. Start with `--config-only` (the
+   overlay is not read and is left untouched) or set `config.locked: true` (the overlay is ignored),
+   then repair the stored setting. See [Config mutability](#config-mutability-locked--overlay).
+4. Restart. A start opens every instance fresh: a stopped state does not survive a restart, and the
+   stop that caused it stays in the audit log.
+
+Whoever can do this already controls the host and the configuration file, so it grants nothing new.
+In a cluster, roll the pods with the fixed configuration or image.
+
+**Stated limit.** With a single admin auth provider and no host access, there is no remedy. Busbar
+adds no hidden way in.
+
+## Platforms: ARM and Windows
+
+### Running on 64-bit ARM — two builds, one release
+
+Every release ships **two** 64-bit ARM Linux binaries. They are the same code from the same
+pipeline; only the CPU generation they target differs:
+
+| Build | ISA floor | Use it on | Binary asset | Container image |
+| --- | --- | --- | --- | --- |
+| ARMv8.1 | ARMv8.1 (LSE) | AWS Graviton2+, Ampere, Google Axion, Azure Cobalt, NVIDIA Grace, Raspberry Pi 5, Apple Silicon under Linux | `busbar-aarch64-unknown-linux-gnu-armv8.1.tar.gz` | `getbusbar/busbar` (the default multi-arch manifest's `linux/arm64` entry) |
+| Baseline | ARMv8.0 | Every arm64 Linux host, including Raspberry Pi 3 / 4 / Pi 400 / CM4 and other Cortex-A72/A53-class boards | `busbar-aarch64-unknown-linux-gnu.tar.gz` (the 1.5.5 asset name) | `getbusbar/busbar:<version>-armv8.0` |
+
+**Why two:** ARMv8.1 added native atomic read-modify-write instructions (LSE). Built for the
+ARMv8.0 baseline, atomic operations go through helper-function calls, measured at about 12% of
+self-time under concurrent load on an ARM server. The default `linux/arm64` container image ships
+the ARMv8.1 (`+lse`) build (`release/release-targets.json`) so cloud and modern ARM64 hosts get
+native LSE throughput out of the box. For ARMv8.0-only hosts without LSE, pull
+`getbusbar/busbar:<version>-armv8.0` or download the unsuffixed baseline archive.
+
+**Symptoms of the wrong choice:** the `-armv8.1` build on an ARMv8.0 board dies at once with
+`SIGILL` / "illegal instruction"; use the baseline. The baseline on modern hardware runs correctly
+but leaves atomic-heavy throughput on the table. `busbar --build-info` names the build: the
+`-armv8.1` build prints `target-features=+lse`, the baseline `target-features=default`.
+
+Both are built with PGO, checked by the same per-artifact contract, and listed in the same
+release-key-signed `SHA256SUMS` (see [Verifying a busbar release](verify.md)).
+
+### Running on Windows
+
+`x86_64-pc-windows-msvc` is a release target (`busbar-x86_64-pc-windows-msvc.zip`, built without
+PGO). Platform differences:
+
+| Area | On unix | On Windows |
+|---|---|---|
+| **Operator-supplied config and secret files** (`config.yaml`, `file:` references) | Restrict with file and directory permissions | Restrict with filesystem ACLs; Unix mode bits do not apply. |
+| **Plugin staging** ([plugins](plugins.md)) | Per-process staging dir `0700`, file made `0400` before the load and re-verified at its name before and after it; the boot sweep removes staging left by a crashed process | The file is held open read-only with read sharing only (no write, rename or delete while loaded) and re-verified at its name before and after the load. Directory and file inherit the `%TEMP%` ACL (per-user in a default setup). The **boot sweep removes nothing**: it cannot tell whether the prior process is dead, so an abandoned staging directory accumulates per crash under `%TEMP%`. This costs disk, not integrity: a staged file is regenerated from the verified in-memory bytes on every load. |
+| **Durable write** (`fsync` of the directory after a rename) | The directory entry is fsynced, so a publish survives power loss | **Not performed**. File contents are still fsynced before the rename, so a power loss can lose the rename (old file, or no file) but never yields a torn file. |
+| **Orderly shutdown** | `SIGINT` and `SIGTERM` both drain | Busbar handles `CTRL_C`, `CTRL_BREAK`, `CTRL_CLOSE` and `CTRL_SHUTDOWN` (Ctrl+C, Ctrl+Break, a closing console, `docker stop` on a Windows container, machine shutdown). `TerminateProcess` (Task Manager "End task", `taskkill /F`) cannot be intercepted and does **not** drain. |
+| **Data-plane topology** | One single-threaded runtime per worker, fed by one accept thread | One single-threaded worker (`busbar-worker-0`), fed by the accept thread. The configured worker count has no effect. |
+
+**Run busbar under a service wrapper.** Busbar 1.6.0 is not a native Windows service: it does not
+register with the Service Control Manager. To run it as a service, use a service wrapper that
+starts `busbar.exe` as a console process and stops it by sending Ctrl+C or Ctrl+Break, with a stop
+timeout of at least the drain budget: `deregister_delay + 3s + 20s + 6s + operator margin`, 29 s before
+margin with the default (see [Readiness propagation before
+shutdown](#readiness-propagation-before-shutdown)). Send one stop event only: a second one ends the
+drain at once. Closing the console window starts the same drain, but Windows ends the process about
+5 seconds after a close, so only what settles in that time is drained. `taskkill /F`, Task Scheduler
+"End" and anything else that calls `TerminateProcess` end the process at once and do **not** drain.
+
+**Select an explicit config path.** The default `/etc/busbar/config.yaml` is not a Windows path. Use
+`-c C:\ProgramData\busbar\config.yaml` or set `BUSBAR_CONFIG`.
+
+**`transport: stdio` MCP servers on Windows.**
+
+- **`command:` must be absolute for the host platform** (a drive-qualified `C:\path\to\server.exe`
+  or an absolute UNC path). Bare names and relative paths are refused; Busbar never selects the
+  executable through a shell or `PATH`. A configured working directory must also be absolute.
+- **The child's environment is cleared.** Busbar never hands its own environment (provider keys,
+  store credentials, admin tokens) to a configured child; the child gets only the values named in
+  `env:`. Windows programs often need `SystemRoot`/`windir`, `PATH`, `TEMP`/`TMP` or `APPDATA`:
+  name the ones your child requires.
+- Unix-domain socket targets are refused on Windows.
+
+<a id="configuration-recovery-boundaries"></a>
+
+## Backup and restore
+
+<a id="backup-set-and-order"></a>
+Busbar does not back up, restore, export or import Store data. Back up and restore the Store with
+your database's own tools:
+
+- **SQLite** (`sqlite`): the online backup API (`sqlite3 <file> ".backup <copy>"`) or
+  `VACUUM INTO`; copy the database file itself only while no node has it open.
+- **PostgreSQL** (`postgres`): a base backup (`pg_basebackup`) with its WAL archive, or `pg_dump`.
+- **MySQL** (`mysql`): a consistent snapshot (`mysqldump --single-transaction`, or a physical
+  backup tool).
+- **Valkey** (`valkey`): an RDB snapshot (`BGSAVE`), with the AOF if you run one.
+- **Memory** (`memory`): holds nothing across a restart; there is nothing to back up.
+
+Take the Store backup together with the configuration (`config.yaml`, `config.yaml.1.5.5` if the
+upgrade left one, the providers catalog) and your own copy of the admin audit (`GET /audit/stream`,
+or `GET /audit` and `GET /audit/range` read on a schedule): it is the only record of what changed
+after the backup. Note which secret-source key versions, plugin packages and release keys document
+the deployment runs. To restore, stop **every** node that can reach the Store, restore the Store
+and the configuration with the same tools, then start the nodes. Do not back up or restore the
+restore witness below.
+
+<a id="restore-detection"></a>
+<a id="restoring-from-a-backup-what-it-undoes-and-what-to-do-next"></a>
+**What Busbar does when it starts on a restored Store.** Start every node with
+`BUSBAR_RESTORE_WITNESS` naming a file on that node's own persistent disk, one per node (for
+example `/var/lib/busbar/restore-witness`). The node keeps a high-water mark there and in the
+Store, the Store first, at start, every lease renewal (3 seconds) and a clean stop. A node that
+starts on a Store behind its witness, or one with an older restore epoch, knows the Store went back
+in time. Then:
+
+- the first node to start bumps the dataset's **restore epoch** (the others adopt it);
+- the configuration generation jumps to at least `restore_epoch << 40`, so `config_generation` and
+  the config ETag never repeat a value served before the restore;
+- replay claims (signed-request replay keys) and hosted login states from before the restore are
+  refused as already used: a replay-protected request is refused for one replay window;
+- the node that bumped the epoch writes one `StoreRestore` journal record and one `store.restored`
+  audit row (severity `error`, with `restore_epoch`, `detected_at`, `witnessed_seq`,
+  `witnessed_epoch`, `stored_seq`, `stored_epoch`).
+
+What you see: that audit row, an error line in each node's log, and a new `config_generation` in
+`GET /info`. A witness file that cannot be read refuses the start and names the path; deleting it
+starts a new baseline. Without a witness nothing is detected. A running node whose Store mark
+changed beneath it fails its lease renewal.
+
+**Restoring from a backup** returns keys, configuration, usage, budgets, rate-card history, trust
+decisions and floors to the backup point; the admin audit history ends there. Requests already
+served and upstream charges already made stay. After a restore: re-apply every key revocation
+first (rotate credentials revoked for cause), then the other lost admin changes from your audit
+copy (or the Console's findings when the engine is connected to a Console), using a fresh ETag.
 
 ## Troubleshooting
 
 | Symptom | Where to look |
 |---|---|
-| `503` on every request | `/stats`, are all lanes `dead` or in cooldown? Check `dead_reason`. |
-| A lane stuck `dead` with `billing` reason | Upstream wallet/quota; the lane recovers on a successful probe once funded. Consider `health.mode: dead`. |
-| A lane stuck `dead` with `auth` reason | Wrong/expired credential behind the provider's `api_key` reference. |
-| A few `401`s from a Vertex AI or Azure (Entra ID) lane right after startup | The lane's first OAuth token is still minting. `jwt-bearer` / `oauth-client-credentials` lanes fetch an access token in the background at boot (and on every reload); for up to ~1s before it lands, the earliest calls return `401`. Clears itself within a second, no action needed. Static-key lanes (`bearer` / `api-key` / SigV4) never have this window. |
-| `429` from Busbar itself | A group limit blocked. The body's `error.type` distinguishes the cause: `rate_limit_error` = requests/tokens/concurrent limit (the message names group + metric + window); `insufficient_quota` = a budget limit (Bedrock ingress signals over-budget as `400` instead). Check `GET /api/v1/admin/keys/{id}/usage`. |
-| `403` from Busbar | The virtual key's `allowed_pools` doesn't include the target. |
-| Startup panic: "unset environment variable" | A `${VAR}` (possibly in a comment) isn't exported. |
-| Startup panic: "not found in providers.yaml" | A `config.yaml` provider name isn't in the catalog. |
-| Cross-protocol responses missing fields | Expected, only the modeled IR subset survives a cross-protocol hop; same-protocol routes are lossless. |
-| High `busbar_failovers_total` for one lane | That backend is flapping; inspect its `busbar_upstream_failures_total` `disposition`. |
+| `503` on every request | `/stats`: are all lanes in cooldown or carrying a `dead_reason`? Or `BUSBAR-2060` in the log: see [audit flusher stall](#audit-flusher-stall). |
+| A lane tripped with a `billing` reason and a sticky cooldown | Upstream wallet/quota; the lane recovers on a successful probe once funded. Consider `health.mode: dead`. |
+| A lane tripped with an `auth` reason and a sticky cooldown | Wrong or expired credential behind the provider's `api_key` reference. |
+| A few `401`s from a lane with an OAuth-minted credential right after startup | The lane's first OAuth token is still being fetched in the background (at boot and on every reload). Clears within about a second; static-key lanes never have this window. |
+| Group limit refusal | The message names the group, metric and window for a rate limit. A budget refusal follows the caller protocol: OpenAI returns 429 `insufficient_quota`, Gemini 429 `RESOURCE_EXHAUSTED`, Anthropic 400 `invalid_request_error`, Bedrock 400 `ServiceQuotaExceededException`, and Cohere 402. Check `GET /api/v1/admin/keys/{id}/usage`. |
+| `403` from Busbar | The key's grants do not include the target (`allowed_pools` and the other `allowed_<term>` lists are deny-by-default), or its group is frozen. |
+| Boot refused: "unset environment variable" | A `${VAR}` (possibly in a comment) is not exported. |
+| Boot refused: "... referenced in config.yaml not found in providers.yaml" | A `config.yaml` provider name is not in the catalog. |
+| Cross-protocol responses missing fields | The target protocol may not represent the field; cross-protocol responses are re-encoded. See [translation behavior and limits](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md#what-lossless-means-here), or use a same-protocol backend when you need a provider-specific field. |
+| High `busbar_failovers_total` for one pool | Its members are down or full and its fallback pool serves its requests; look at the state of its lanes on `/stats`. |

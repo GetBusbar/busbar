@@ -1,0 +1,8 @@
+# busbar size table v1 (ci/size/size-table.pl; g2 attribution of a stripped release ELF)
+# kind	name	bytes	copies
+arch	aarch64	0	0
+total	text	1100000	10
+crate	bb:busbar-kernel	600000	0
+crate	git:sonic-rs	300000	0
+family	crates/busbar/src/a.rs::f	100000	3
+family	crates/busbar/src/b.rs::g	300000	4

@@ -1,0 +1,34 @@
+# 1.5.5: people sign in through the company IdP (browser login) beside signed keys, at the public
+# origin 1.5.5 required for it (`public_url:`, the base of the IdP's redirect to /auth/token); the
+# IdP's principals have no role binding, so 1.5.5 admitted each on every pool. The IdP is the
+# OIDC plugin (`oidc`), so the plugin subsystem is on, as 1.5.5 required for a plugin module.
+config_version: 1
+listen: "127.0.0.1:8080"
+public_url: "https://busbar.example.com"
+identity-providers:
+  admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
+  sso:
+    module: oidc
+    settings: {issuer: "https://idp.example", audience: busbar-web, jwks_url: "https://idp.example/keys", authorization_endpoint: "https://idp.example/authorize", token_endpoint: "https://idp.example/token", client_id: busbar-web, client_secret: {env: SSO_SECRET}}
+    browser_login: {}
+auth:
+  chain: [keys, sso]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+  role_bindings:
+    sso:
+      "*":
+        allowed_pools:
+        - "*"
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+models:
+  claude:
+    provider: anthropic
+pools:
+  default:
+    members:
+      - model: claude
+store: { module: memory }
+plugins: { enabled: true }

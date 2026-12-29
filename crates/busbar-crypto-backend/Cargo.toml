@@ -1,0 +1,51 @@
+[package]
+# The public software crypto backend (CRYPTO-SEAM §2.1). Reached only through `busbar-crypto`; a private
+# build swaps a crate of the same name in with `[patch]`. Excluded from the root workspace: a member
+# would collide with a patched-in backend of the same name. Its own lock root (Cargo.lock committed).
+name = "busbar-crypto-backend"
+version = "1.6.0"
+publish = false
+edition = "2021"
+rust-version = "1.97"
+description = "busbar's software crypto backend over AWS-LC (aws-lc-rs), with pure-Rust MD5. Only busbar-crypto may depend on it."
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# The one crypto and TLS provider (decision 229).
+# MD5 only (legacy protocol use: challenge-response password authentication), pure Rust; `zeroize` wipes the hasher state on drop (UNSAFE-MIN Q9a).
+md-5 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
+# Point decompression only, for `ed25519::validate_public_key` (QE-BOOT-KEYCHECK): input validation of
+# pinned keys at config load. No signing or verification; AWS-LC verifies every signature.
+curve25519-dalek = { version = "=4.1.3", default-features = false }
+zeroize = { version = "1.8", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"], optional = true }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std", "aws-lc-rs"], optional = true }
+# The DTLS session certificate's DER (dtls.rs), the RustCrypto encoder x509-cert itself rests on: no builder (its
+# `builder` pulls sha1 and signature), no certificate crate; AWS-LC signs.
+der = { version = "0.8", default-features = false, features = ["alloc", "oid"], optional = true }
+# DTLS protocol crate (the secure datagram path); this backend supplies its crypto provider (no dimpl provider features).
+# The MattJackson/dimpl fork (patched at each workspace root) draws every random byte through that provider.
+dimpl = { version = "=0.9.0", default-features = false, optional = true }
+
+[features]
+# TLS provider, verifiers, ticketer and approval hooks, and the DTLS provider and per-session
+# self-signed certificate (only TLS crates and tests turn it on).
+tls = ["dep:rustls", "dep:webpki", "dep:dimpl", "dep:der"]
+
+[lints.rust]
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+
+# This crate is its own lock root: the same dimpl fork revision as the core roots patch in (#288).
+[patch.crates-io]
+# upstream: https://github.com/algesten/dimpl/pull/217
+# upstream: https://github.com/algesten/dimpl/pull/218
+# upstream: https://github.com/algesten/dimpl/pull/219
+# release: 0.9.1
+dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "472c6c5667ac6dd24ea9ede9f447575a4c329d11" }

@@ -1,5 +1,5 @@
-# cargo-deny policy for busbar. Run locally with `cargo deny check`, and in CI
-# via .github/workflows/security.yml. This file mechanically enforces the
+# cargo-deny policy for busbar. Run locally with `cargo deny check`; in CI ModernCI runs it on every
+# move into predev (the `deny` check of .ci/default.yaml). This file mechanically enforces the
 # supply-chain discipline that Cargo.toml already applies by hand (single TLS/HTTP
 # stack, no unmaintained/unsafe deps, license hygiene) so a future PR cannot
 # silently regress it.
@@ -10,12 +10,13 @@
 # written justification and a tracking link — never blanket-ignore.
 version = 2
 ignore = [
-    # RUSTSEC-2024-0436: `paste` is unmaintained (author archived the repo). It's pulled in
-    # transitively as a BUILD-TIME proc-macro via tikv-jemalloc-ctl (jemalloc) — no runtime
-    # code, no vulnerability, and there is no safe upgrade (jemalloc-ctl has not migrated off
-    # it). Advisory is "unmaintained", not a security hole. Re-evaluate when tikv-jemalloc-ctl
-    # drops paste. Tracking: https://github.com/tikv/jemallocator/issues
-    "RUSTSEC-2024-0436",
+    # RUSTSEC-2024-0449 (`unsafe-libyaml`, via serde_yaml_ng) left the graph with serde-saphyr (forbid(unsafe_code),
+    # no advisory); the ban below keeps it out.
+    # RUSTSEC-2026-0620 (curve25519-dalek AVX-512 scalar multiplication, https://github.com/dalek-cryptography/curve25519-dalek/issues/934):
+    # no 4.x release is patched (the fix is 5.1.0, behind ed25519-dalek 3). 4.1.3's AVX-512 backend is built only on
+    # nightly or with curve25519_dalek_backend="unstable_avx512"; busbar builds on stable 1.98.0 (rust-toolchain.toml)
+    # and sets no backend cfg or target-cpu, so the serial or AVX2 backend is the one compiled.
+    { id = "RUSTSEC-2026-0620", reason = "4.1.3 AVX-512 backend is nightly-only; busbar builds on stable with no backend override (dalek#934)" },
 ]
 
 [licenses]
@@ -43,26 +44,138 @@ allow = [
 ]
 confidence-threshold = 0.9
 
-[[licenses.exceptions]]
-# busbar's own crate: pin the workspace member to its exact license so a future edit to
-# Cargo.toml's `license` field fails the gate loudly instead of sliding through the general
-# allow-list. Must be the EXACT SPDX string in Cargo.toml (`Apache-2.0`), or the exception is
-# silently skipped.
-name = "busbar"
-allow = ["Apache-2.0"]
-
 [bans]
-# Enforce the "single stack" goal documented throughout Cargo.toml: duplicate major
-# versions of the same crate (e.g. two reqwest majors, two rustls backends) are a
-# warning to investigate, since they bloat the binary and double the audit surface.
-multiple-versions = "warn"
+# Enforce the "single stack" goal documented throughout Cargo.toml: a second version of a crate
+# (two reqwest majors, two RustCrypto lines, two base64s) bloats the binary and doubles the audit
+# surface, so a NEW duplicate fails. The ones that cannot collapse today are listed in `skip`,
+# each with the parent that forces it.
+multiple-versions = "deny"
 # A crate pulled in via wildcard (`*`) version is unpinnable and a supply-chain risk.
 wildcards = "deny"
-# ...but the workspace's OWN member crates (busbar-api, busbar-auth-*, busbar-hooks-ranking) are
+# ...but the workspace's OWN member crates (busbar-kernel, busbar-contract, …) are
 # path dependencies with no version — that isn't a supply-chain wildcard, it's the workspace
 # referencing itself. Allow those; external wildcards are still denied.
 allow-wildcard-paths = true
-deny = []
+# ONE protocol = ONE library, ONE crypto provider = AWS-LC (BUSBAR-1.6.0.md, Libraries; 229): the stacks
+# busbar does NOT use, named so a dependency that drags one in fails here instead of landing.
+deny = [
+    # Stacks busbar does not use (kept from before the crypto seam; cargo-deny matches `name@version`
+    # as an exact or PARTIAL version, so older lines are listed one by one).
+    # THE ONE LOAD CHOKEPOINT (LINT-RULES R23, ABI-DECISION §3.1): a dynamic library is loaded only
+    # by busbar-plugin-loader's `stage` (memfd staging, the native load guard), so libloading is the
+    # loader's alone, and no other dlopen crate may enter the graph.
+    { crate = "libloading", wrappers = ["busbar-ffi"], reason = "dynamic libraries load only through busbar-ffi's door to an image (feature loader), the one unsafe crate, driven by busbar-plugin-loader's stage" },
+    { crate = "dlopen", reason = "dynamic libraries load only through busbar-plugin-loader's stage" },
+    { crate = "dlopen2", reason = "dynamic libraries load only through busbar-plugin-loader's stage" },
+    { crate = "sharedlib", reason = "dynamic libraries load only through busbar-plugin-loader's stage" },
+    { crate = "shared_library", reason = "dynamic libraries load only through busbar-plugin-loader's stage" },
+    { crate = "hyper@0", reason = "HTTP is hyper 1" },
+    { crate = "rustls@0.20", reason = "TLS is rustls 0.23" },
+    { crate = "rustls@0.21", reason = "TLS is rustls 0.23" },
+    { crate = "rustls@0.22", reason = "TLS is rustls 0.23" },
+    { crate = "ring@0.16", reason = "the crypto backend is AWS-LC through busbar-crypto" },
+    { crate = "serde_yaml", reason = "unmaintained; YAML is serde-saphyr through busbar_contract::yaml" },
+    { crate = "serde_yaml_ng", reason = "rests on unsafe-libyaml; YAML is serde-saphyr through busbar_contract::yaml" },
+    { crate = "unsafe-libyaml", reason = "unmaintained C translation (RUSTSEC-2024-0449); YAML is serde-saphyr through busbar_contract::yaml" },
+    { crate = "yaml_serde", reason = "rests on libyaml-rs, a c2rust translation; YAML is serde-saphyr through busbar_contract::yaml" },
+    { crate = "libyaml-rs", reason = "c2rust translation of libyaml (renamed unsafe-libyaml); YAML is serde-saphyr through busbar_contract::yaml" },
+    { crate = "tikv-jemalloc-ctl", wrappers = ["busbar", "busbar-kernel"], reason = "test-only per-thread counters (UNSAFE-MIN QJ); dev-dependencies of those two crates alone" },
+    { crate = "paste", reason = "unmaintained (RUSTSEC-2024-0436); tikv-jemalloc-ctl 0.8.0 dropped paste upstream (tikv/jemallocator#189, busbar#474)" },
+    # THE CRYPTO SEAM (CRYPTO-SEAM r15 §2.7, decisions 210, 224, 229): one backend, reached only through
+    # the facade; AWS-LC (aws-lc-rs) is the one provider. Wrappers are the third-party parents allowed
+    # to carry a banned crate. A row whose reason says `tracked: <repo>#<n>` is a recorded exception that
+    # tools/ci-checks crypto-graph reads from here (the one list): it prints it with its issue and does not fail it.
+    # Not yet on: `ring` for busbar-auth-oauth, -oidc and -sigv4 (#173; dist/default has no deny.toml of its own and reads this
+    # one; core's own graph builds no ring, held by crypto-graph), `sha2` (busbar-auth-oauth) and `getrandom`/`rand_core` (busbar-store-memory,
+    # -postgres, -sqlite): core is clean since oauth-as 1.1 (decision 228), these plugins move in §8 5-7.
+    { crate = "aws-lc-rs", wrappers = ["busbar-crypto-backend", "quinn-proto", "rustls", "rustls-webpki"], reason = "AWS-LC only through the crypto backend" },
+    { crate = "aws-lc-sys", wrappers = ["busbar-crypto-backend", "aws-lc-rs"], reason = "AWS-LC only through the crypto backend" },
+    { crate = "aws-lc-fips-sys", wrappers = ["aws-lc-rs"], reason = "the private FIPS build only" },
+    { crate = "ed25519-dalek", wrappers = ["busbar-crypto-backend"], reason = "Ed25519 is AWS-LC's, through the facade" },
+    { crate = "ed25519", wrappers = ["busbar-crypto-backend", "ed25519-dalek"], reason = "Ed25519 is AWS-LC's, through the facade" },
+    { crate = "curve25519-dalek", wrappers = ["busbar-crypto-backend", "ed25519-dalek"], reason = "the backend's pinned-key point check only (QE-BOOT-KEYCHECK); Ed25519 signing and verification are AWS-LC's" },
+    { crate = "rcgen", reason = "RCGEN-OUT: removed everywhere; test certificates use x509-cert + busbar-crypto (testing::cert) and busbar-system-hammer encodes DER on AWS-LC" },
+    { crate = "yasna", reason = "RCGEN-OUT: only rcgen pulled it (bit-vec 0.9.1 CVE-2026-68510)" },
+    { crate = "x509-parser", reason = "RCGEN-OUT: only rcgen carried it (replaced by x509-cert)" },
+    { crate = "der-parser", reason = "RCGEN-OUT: only x509-parser carried it" },
+    { crate = "asn1-rs", reason = "RCGEN-OUT: only x509-parser and der-parser carried it" },
+    { crate = "pem", reason = "RCGEN-OUT: only rcgen carried it" },
+    { crate = "num-bigint", wrappers = ["num", "num-rational"], reason = "no bignum outside protocol parsers (224: BigUint RSA-OAEP deleted)" },
+    { crate = "num", wrappers = ["fraction"], reason = "jsonschema's number type only" },
+    { crate = "num-rational", wrappers = ["num"], reason = "jsonschema's number type only" },
+    { crate = "fraction", wrappers = ["jsonschema", "jsonschema-value"], reason = "jsonschema's number type only" },
+    { crate = "sha1", wrappers = ["tungstenite"], reason = "SHA-1 is the facade's legacy::sha1" },
+    { crate = "md-5", wrappers = ["busbar-crypto-backend"], reason = "backend MD5 is the Q9a legacy exception; nothing else carries MD5 (busbar-store-postgres#11 closed: the store owns its codec)" },
+    { crate = "hmac", reason = "HMAC goes through busbar-crypto (core #289)" },
+    { crate = "sha2", reason = "SHA-2 goes through busbar-crypto (core #289)" },
+    { crate = "aes", reason = "AES goes through busbar-crypto (core #173; busbar-transport-webrtc#13 closed)" },
+    { crate = "cipher", reason = "ciphers go through busbar-crypto (core #173; busbar-transport-webrtc#13 closed)" },
+    { crate = "ring", reason = "the crypto provider is AWS-LC through busbar-crypto (core #173; busbar-transport-webrtc#13 closed)" },
+    { crate = "digest", wrappers = ["curve25519-dalek", "hmac", "md-5", "sha1", "sha2"], reason = "any new RustCrypto hash/MAC depends on it" },
+    { crate = "signature", wrappers = ["ed25519"], reason = "any new RustCrypto signature crate depends on it" },
+    { crate = "rand", wrappers = ["metrics-util", "opentelemetry_sdk", "quinn-proto", "sctp-proto", "tungstenite"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph); dimpl (the MattJackson/dimpl fork) draws every random byte through the crypto provider and links no rand" },
+    { crate = "rand_chacha", wrappers = ["rand"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph)" },
+    { crate = "rand_xoshiro", wrappers = ["metrics-util"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph)" },
+    { crate = "rand_pcg", wrappers = ["quinn-proto"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph)" },
+    { crate = "chacha20", wrappers = ["rand"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph)" },
+    { crate = "hyper-rustls", wrappers = ["reqwest"], reason = "TLS configs come from crypto::tls" },
+    { crate = "quinn", wrappers = ["reqwest"], reason = "no HTTP/3" },
+    { crate = "quinn-proto", wrappers = ["quinn"], reason = "no HTTP/3" },
+    { crate = "dimpl", wrappers = ["busbar-crypto", "busbar-crypto-backend", "busbar-default", "busbar-engine", "str0m", "str0m-proto"], reason = "the DTLS provider is the crypto backend's; the MattJackson/dimpl fork draws its randomness only through that provider (#288, crypto-graph); busbar-engine drives the WebRTC DTLS handshake on the provider the facade hands it (datagram security); busbar-default names it as a dev-dependency alone, for the e2e harness's far-end DTLS on busbar_contract::crypto (no backend feature)" },
+    { crate = "busbar-crypto-backend", wrappers = ["busbar-crypto"], reason = "the backend is reached only through the facade" },
+    { crate = "busbar-crypto-backend", deny-multiple-versions = true, reason = "one backend per graph" },
+    { crate = "busbar-crypto", wrappers = ["busbar", "busbar-admin", "busbar-airgap-proof", "busbar-artifact-verifier", "busbar-crypto", "busbar-default", "busbar-engine", "busbar-host", "busbar-migrate"], reason = "rc3: busbar-host serves the host crypto bodies over the facade directly, busbar-admin hashes the operator token, busbar-migrate seals 1.5.5 rollback copies and lifted credentials, busbar-airgap-proof signs test tokens/certs, busbar-crypto self-tests with test-support enabled, busbar-artifact-verifier verifies signed artifacts, and root crates busbar and busbar-default name it directly" },
+    { crate = "busbar-crypto", deny-multiple-versions = true, reason = "one facade per graph" },
+    # Retired legacy v2 capability-seal crate; no manifest may depend on it.
+    { crate = "busbar-seal", reason = "retired legacy v2 crate; no manifest may depend on it" },
+    # Never in any graph: C-backed crypto, other Ed25519s, other RustCrypto algorithms, other str0m providers.
+    { crate = "openssl", reason = "TLS is rustls; no OpenSSL" },
+    { crate = "openssl-sys", reason = "TLS is rustls; no OpenSSL (C)" },
+    { crate = "native-tls", reason = "TLS is rustls; no platform TLS" },
+    { crate = "boring" }, { crate = "boring-sys" }, { crate = "libsodium-sys" }, { crate = "sodiumoxide" },
+    { crate = "ring@0.16", reason = "the crypto provider is AWS-LC" },
+    { crate = "ed25519-dalek@0" }, { crate = "ed25519-dalek@1" }, { crate = "ed25519-dalek@2" },
+    { crate = "ed25519-compact" }, { crate = "ed25519-zebra" }, { crate = "ed25519-consensus" },
+    { crate = "p256" }, { crate = "p384" }, { crate = "rsa" }, { crate = "aes-gcm" }, { crate = "chacha20poly1305" },
+    { crate = "hkdf" }, { crate = "pbkdf2" }, { crate = "x25519-dalek" }, { crate = "aead" }, { crate = "universal-hash" },
+    { crate = "elliptic-curve" }, { crate = "sha3" }, { crate = "md5" },
+    { crate = "str0m-aws-lc-rs" }, { crate = "str0m-rust-crypto" }, { crate = "str0m-openssl" },
+    { crate = "str0m-apple-crypto" }, { crate = "str0m-wincrypto" },
+    # THE JSON SEAM (DEP-3, single-JSON stack): JSON is serde_json through busbar_plugin_sdk::json
+    # and busbar_contract::json, so no other JSON parser enters any graph.
+    { crate = "sonic-rs", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "faststr", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "sonic-number", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "sonic-simd", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "simd-json", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "json", reason = "JSON is serde_json (DEP-3)" },
+]
+features = [
+    { crate = "reqwest", deny = ["http3", "native-tls", "default-tls"] },
+    # SERDE-JSON-EXIT r2 §3: jsonschema reads numbers in binary64 (json::SchemaCheck through parse_foreign).
+    { crate = "jsonschema", deny = ["arbitrary-precision"] },
+]
+# THE ACCEPTED DUPLICATES: each version here is one a parent forces and busbar cannot collapse.
+skip = [
+    { crate = "getrandom@0.2", reason = "ring 0.17 pins getrandom 0.2" },
+    { crate = "getrandom@0.4", reason = "rand, quinn-proto and tempfile (build) are on getrandom 0.4" },
+    { crate = "r-efi@5", reason = "follows getrandom 0.3; UEFI only, never built on linux/macOS" },
+    { crate = "windows-sys@0.52", reason = "follows ring's getrandom 0.2; windows only" },
+    { crate = "syn@2", reason = "compile time only; the ecosystem is mid-migration to syn 3" },
+    { crate = "hashbrown@0.15", reason = "petgraph (prost-build), build time only" },
+    { crate = "hashbrown@0.16", reason = "metrics-util (the kernel's recency metrics registry)" },
+    { crate = "foldhash@0.1", reason = "follows hashbrown 0.15 (petgraph, build time only)" },
+    # The RustCrypto 0.11 hash line. ed25519-dalek 3 hashes on
+    # sha2 0.11, while oauth-as 1.0.1, the busbar-auth-oauth plugin and the workspace's own sha2
+    # rows are still on 0.10, so neither line can collapse until those move.
+    { crate = "sha2@0.11", reason = "ed25519-dalek 3 on sha2 0.11; oauth-as 1.0.1 and busbar-auth-oauth pin 0.10" },
+    { crate = "digest@0.11", reason = "follows sha2 0.11 (ed25519-dalek 3)" },
+    { crate = "block-buffer@0.12", reason = "follows digest 0.11 (ed25519-dalek 3)" },
+    { crate = "crypto-common@0.2", reason = "follows digest 0.11 (ed25519-dalek 3)" },
+    { crate = "cpufeatures@0.3", reason = "sha2 0.11 and curve25519-dalek 5 (ed25519-dalek 3)" },
+    { crate = "base64@0.23", reason = "hyper-util and serde-saphyr carry base64 0.23 while workspace crates pin 0.22" },
+    { crate = "winnow@0.7", reason = "toml 0.9 depends on winnow 0.7 while toml_parser 1.1 carries winnow 1.0 (build time only, via busbar-hook-guardrails)" },
+]
 
 [sources]
 # Only allow crates from crates.io. A dependency sourced from an arbitrary git repo
@@ -70,4 +183,88 @@ deny = []
 # DB — block it so any such addition is an explicit, reviewed allow-list entry.
 unknown-registry = "deny"
 unknown-git = "deny"
+# All authorized Git dependencies must still name an immutable revision.
+required-git-spec = "rev"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# The default plugins busbar pulls from their own repos at a PINNED rev (owner ruling, 1.6.0: one
+# repo per plugin). Each is a reviewed entry, one URL per plugin repo.
+allow-git = [
+    "https://github.com/GetBusbar/busbar-plane-llm",
+    "https://github.com/GetBusbar/busbar-export-file",
+    "https://github.com/GetBusbar/busbar-export-otlp",
+    "https://github.com/GetBusbar/busbar-export-prometheus",
+    "https://github.com/GetBusbar/busbar-export-webhook",
+    "https://github.com/GetBusbar/busbar-auth-oidc",
+    "https://github.com/GetBusbar/busbar-auth-admin-tokens",
+    "https://github.com/GetBusbar/busbar-transport-ws",
+    "https://github.com/GetBusbar/busbar-secret-env",
+    "https://github.com/GetBusbar/busbar-secret-file",
+    "https://github.com/GetBusbar/busbar-transport-webrtc",
+    "https://github.com/GetBusbar/busbar-transport-http",
+    "https://github.com/GetBusbar/busbar-hook-ranking",
+    "https://github.com/GetBusbar/busbar-hook-complexity",
+    "https://github.com/GetBusbar/busbar-hook-guardrails",
+    "https://github.com/GetBusbar/busbar-store-memory",
+    "https://github.com/GetBusbar/busbar-plane-mcp",
+    "https://github.com/GetBusbar/busbar-plane-decisions",
+    "https://github.com/GetBusbar/busbar-plane-a2a",
+    "https://github.com/GetBusbar/busbar-plane-streaming",
+    "https://github.com/GetBusbar/busbar-auth-header",
+    "https://github.com/GetBusbar/busbar-auth-oauth",
+    "https://github.com/GetBusbar/busbar-auth-sigv4",
+    "https://github.com/GetBusbar/busbar-auth-webhook-signature",
+    "https://github.com/GetBusbar/busbar-transport-grpc",
+    "https://github.com/GetBusbar/busbar-hook-webrequest",
+    "https://github.com/GetBusbar/busbar-store-sqlite",
+    "https://github.com/GetBusbar/busbar-store-postgres",
+    # Authorized release-line fixes; exact revisions remain in root/dist manifests and locks.
+    # h2 and hyper retain native serializer provenance until E2b plugin migration; http is crates.io 1.6.0.
+    "https://github.com/MattJackson/h2",
+    "https://github.com/MattJackson/hyper",
+    # Adopted TLS output/ticket storage r2; immutable revision in consuming locks.
+    "https://github.com/MattJackson/rustls",
+    # tungstenite 893a21f1f98011a2665840231330c473836c9a0a (1014 fix plus streaming diagnostic formatting).
+    "https://github.com/MattJackson/tungstenite-rs",
+    # The webrtc image's media stack: str0m 0.24.1 plus `set_fill` (Host-random ICE credentials), not yet
+    # proposed upstream; exact revision in dist/default's [patch.crates-io] rows and lock.
+    "https://github.com/MattJackson/str0m",
+    # Upstream sctp-proto main past 0.11.0 (empty-DATA abort and bounded reassembly queues; awaiting 0.11.1).
+    "https://github.com/algesten/sctp-proto",
+    # DTLS: dimpl 0.9.0 plus algesten/dimpl#217, #218 and #219 (merged, unreleased); exact revision in
+    # the root, dist and crypto-backend [patch.crates-io] rows and locks.
+    "https://github.com/MattJackson/dimpl",
+    # dist/default resolves these first-party plane plugins from the canonical GitLab host at their pinned revs
+    # (the github.com rows above are the mirror URLs); busbar#429.
+    "https://github.com/GetBusbar/busbar-plane-a2a",
+    "https://github.com/GetBusbar/busbar-plane-decisions",
+    "https://github.com/GetBusbar/busbar-plane-llm",
+    "https://github.com/GetBusbar/busbar-plane-mcp",
+    "https://github.com/GetBusbar/busbar-plane-streaming",
+    # The same for the first-party auth and secret plugins dist/default pins on the GitLab host.
+    "https://github.com/GetBusbar/busbar-auth-admin-tokens",
+    "https://github.com/GetBusbar/busbar-secret-env",
+    "https://github.com/GetBusbar/busbar-secret-file",
+    # Every other first-party plugin dist/default pins, on the canonical GitLab host at its pinned rev
+    # (the fleet repin moves each pin from the github.com mirror to this host; W02: the GitHub export
+    # rewrites these URLs to github.com).
+    "https://github.com/GetBusbar/busbar-auth-header",
+    "https://github.com/GetBusbar/busbar-auth-oauth",
+    "https://github.com/GetBusbar/busbar-auth-oidc",
+    "https://github.com/GetBusbar/busbar-auth-sigv4",
+    "https://github.com/GetBusbar/busbar-auth-webhook-signature",
+    "https://github.com/GetBusbar/busbar-export-file",
+    "https://github.com/GetBusbar/busbar-export-otlp",
+    "https://github.com/GetBusbar/busbar-export-prometheus",
+    "https://github.com/GetBusbar/busbar-export-webhook",
+    "https://github.com/GetBusbar/busbar-hook-complexity",
+    "https://github.com/GetBusbar/busbar-hook-guardrails",
+    "https://github.com/GetBusbar/busbar-hook-ranking",
+    "https://github.com/GetBusbar/busbar-hook-webrequest",
+    "https://github.com/GetBusbar/busbar-store-memory",
+    "https://github.com/GetBusbar/busbar-store-postgres",
+    "https://github.com/GetBusbar/busbar-store-sqlite",
+    "https://github.com/GetBusbar/busbar-transport-grpc",
+    "https://github.com/GetBusbar/busbar-transport-http",
+    "https://github.com/GetBusbar/busbar-transport-webrtc",
+    "https://github.com/GetBusbar/busbar-transport-ws",
+]

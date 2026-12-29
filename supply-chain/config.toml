@@ -1,0 +1,973 @@
+
+# cargo-vet config file
+
+[cargo-vet]
+version = "0.10"
+
+[imports.aranya]
+url = "https://raw.githubusercontent.com/aranya-project/aranya/main/supply-chain/audits.toml"
+
+[imports.bytecode-alliance]
+url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
+
+[imports.google]
+url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
+
+[imports.isrg]
+url = "https://raw.githubusercontent.com/divviup/libprio-rs/main/supply-chain/audits.toml"
+
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
+[imports.zcash]
+url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
+
+[policy.dimpl]
+audit-as-crates-io = true
+notes = "MattJackson/dimpl fork at 472c6c5 (branch pin/0.9.0-backports): dimpl 0.9.0 (tag c17b3b8) plus three upstream changes merged after it (algesten/dimpl#217, #218, #219), the last of them every random byte drawn through the crypto provider's SecureRandom and rand optional behind _seeded-rng (and the rust-crypto provider, whose SecureRandom is rand's SysRng), neither of which Busbar enables (core #288, DATAGRAM-CARRIER D3); all three are unreleased. See the dimpl exemption."
+
+[policy.h2]
+audit-as-crates-io = true
+
+[policy.hyper]
+audit-as-crates-io = true
+notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not an imported or self-authored audit."
+
+[policy.rustls]
+audit-as-crates-io = true
+notes = "Exact-revision adopted funded TLS output/ticket source; its explicit exemption is not an imported or self-authored audit."
+
+[policy.tungstenite]
+audit-as-crates-io = true
+
+[[exemptions.ahash]]
+version = "0.8.12"
+criteria = "safe-to-deploy"
+
+[[exemptions.annotate-snippets]]
+version = "0.12.18"
+criteria = "safe-to-deploy"
+notes = "Diagnostic rendering under serde-saphyr (busbar's YAML reader through busbar_contract::yaml, which replaced serde_yaml/unsafe-libyaml); no imported audit from the trusted registries covers it."
+
+[[exemptions.anstyle]]
+version = "1.0.14"
+criteria = "safe-to-deploy"
+notes = "ANSI style constants under annotate-snippets (serde-saphyr's error rendering); no imported audit from the trusted registries covers it."
+
+[[exemptions.arc-swap]]
+version = "1.9.5"
+criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.9.5; exemption version follows Cargo.lock (was 1.9.2). No self-audit is claimed."
+
+[[exemptions.arrayvec]]
+version = "0.7.8"
+criteria = "safe-to-deploy"
+
+[[exemptions.async-trait]]
+version = "0.1.92"
+criteria = "safe-to-deploy"
+
+[[exemptions.autocfg]]
+version = "1.5.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.aws-lc-sys]]
+version = "0.47.0"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption for the published crates.io aws-lc-sys release used by aws-lc-rs; AWS-LC is the house crypto through busbar-crypto-backend (ARC-6). Imported audits do not cover this release. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.axum]]
+version = "0.8.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.axum-core]]
+version = "0.5.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.backon]]
+version = "1.6.0"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption: retry/backoff used by busbar-kernel and busbar-core-connector; no imported audit covers 1.6.0. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.base64]]
+version = "0.23.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.base64ct]]
+version = "1.8.3"
+criteria = "safe-to-deploy"
+notes = "spki's optional constant-time Base64 (not enabled in busbar's build; cargo-vet resolves all features); no imported audit from the trusted registries covers it."
+
+[[exemptions.block-buffer]]
+version = "0.12.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.borrow-or-share]]
+version = "0.2.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.bytecount]]
+version = "0.6.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.bytes-utils]]
+version = "0.1.4"
+criteria = "safe-to-deploy"
+notes = "Byte-string helpers under sseer, busbar-contract's SSE line parser (DEPENDENCY-LADDER C17); no imported audit from the trusted registries covers it."
+
+[[exemptions.cc]]
+version = "1.2.62"
+criteria = "safe-to-deploy"
+
+[[exemptions.ciborium]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "busbar-contract's CBOR codec; the imported google audit of 0.2.2 is safe-to-run only, and it ships."
+
+[[exemptions.close_fds]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "CLOEXEC ruling (AGREED 2026-11-16T00:19Z, BLD-3/DEP-5 routine exemption, not a self-audit): no imported audit covers it and no maintained safe crate marks arbitrary descriptors close-on-exec. Unmaintained (last release 2021-06). Its DirFdIter (/dev/fd and /proc/self/fd walk) builds an out-of-bounds &dirent and is unsound; busbar calls only CloseFdsBuilder::new().allow_filesystem(false).cloexecfrom(3), which never constructs it (Linux >= 5.11: close_range CLOSE_RANGE_CLOEXEC; else an fcntl loop bounded at 65536). Defence in depth behind closing every plugin instance before the migrate re-exec."
+
+[[exemptions.cmake]]
+version = "0.1.58"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption: build-time only, drives the AWS-LC C build for aws-lc-sys; no imported audit covers 0.1.58. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.const-oid]]
+version = "0.10.3"
+criteria = "safe-to-deploy"
+notes = "OID constants under x509-cert/der (previously exempted at 0.10.2 for the ed25519-dalek 3 line); no imported audit from the trusted registries covers this version."
+
+[[exemptions.core_affinity]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.cpufeatures]]
+version = "0.2.17"
+criteria = "safe-to-deploy"
+
+[[exemptions.crc32fast]]
+version = "1.5.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.crossbeam-epoch]]
+version = "0.9.20"
+criteria = "safe-to-deploy"
+
+[[exemptions.crossbeam-queue]]
+version = "0.3.14"
+criteria = "safe-to-deploy"
+
+[[exemptions.crossbeam-utils]]
+version = "0.8.21"
+criteria = "safe-to-deploy"
+
+[[exemptions.crypto-common]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.curve25519-dalek]]
+version = "4.1.3"
+criteria = "safe-to-deploy"
+notes = "QE-BOOT-KEYCHECK (owner-approved): busbar-crypto-backend only, point decompress for pinned-key validation, no signing; zcash crypto-reviewed deltas 4.1.0->4.1.3 imported, no trusted safe-to-deploy base."
+
+[[exemptions.curve25519-dalek-derive]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "QE-BOOT-KEYCHECK: curve25519-dalek 4.1.3's x86_64 SIMD-backend proc macro (no runtime code); zcash delta 0.1.0->0.1.1 imported, google base is ub-risk-3 only."
+
+[[exemptions.data-encoding]]
+version = "2.11.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.der]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "RustCrypto DER codec under x509-cert (CA certificate decoding); no imported audit from the trusted registries covers it."
+
+[[exemptions.der_derive]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "Proc-macro derives for der (x509-cert's ASN.1 types); no imported audit from the trusted registries covers it."
+
+[[exemptions.digest]]
+version = "0.11.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.dimpl]]
+version = "0.9.0@git:472c6c5667ac6dd24ea9ede9f447575a4c329d11"
+criteria = "safe-to-deploy"
+notes = "Allow-listed MattJackson/dimpl fork revision 472c6c5: dimpl 0.9.0 plus algesten/dimpl#217, #218 and #219 (the provider-random change), merged after 0.9.0, unreleased. No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases them (0.9.1) or an imported audit covers it."
+
+[[exemptions.dyn-clone]]
+version = "1.0.20"
+criteria = "safe-to-deploy"
+
+[[exemptions.either]]
+version = "1.19.0"
+criteria = "safe-to-deploy"
+notes = "Under bytes-utils (sseer); the trusted registries audit either only up to 1.16.0 (google, mozilla)."
+
+[[exemptions.email_address]]
+version = "0.2.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.encoding_rs_io]]
+version = "0.1.8"
+criteria = "safe-to-deploy"
+
+[[exemptions.fancy-regex]]
+version = "0.19.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.fiat-crypto]]
+version = "0.2.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.filetime]]
+version = "0.2.29"
+criteria = "safe-to-deploy"
+
+[[exemptions.find-msvc-tools]]
+version = "0.1.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.flagset]]
+version = "0.4.7"
+criteria = "safe-to-deploy"
+notes = "Bit-flag sets under der (x509-cert's KeyUsage); no imported audit from the trusted registries covers it."
+
+[[exemptions.flate2]]
+version = "1.1.11"
+criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.1.11; exemption version follows Cargo.lock (was 1.1.10). No self-audit is claimed."
+
+[[exemptions.fluent-uri]]
+version = "0.4.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.form_urlencoded]]
+version = "1.2.3"
+criteria = "safe-to-deploy"
+notes = "Exemption for the published crates.io form_urlencoded release that url 2.5.9 requires (form_urlencoded ^1.2.3); url 2.5.9 fixes RUSTSEC-2026-0592, so the lock moved from 1.2.2. The imported mozilla chain ends at 1.2.2 and no import covers 1.2.3 (aranya, bytecode-alliance, google, isrg, mozilla, zcash checked 2026-11-22). No self-audit is claimed."
+
+[[exemptions.fraction]]
+version = "0.15.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.fs_extra]]
+version = "1.3.0"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption, carried from the MattJackson/fs_extra fork revision 70f47864db (exempted under #429) to crates.io fs_extra 1.3.0 when e2fe9461b6 dropped the fork (its changes were unused by aws-lc builds): build-time copy helper for aws-lc-sys. No imported audit covers it (aranya, bytecode-alliance, google, isrg, mozilla, zcash checked 2026-11-18). Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.futures-task]]
+version = "0.3.34"
+criteria = "safe-to-deploy"
+
+[[exemptions.futures-util]]
+version = "0.3.34"
+criteria = "safe-to-deploy"
+
+[[exemptions.generator]]
+version = "0.8.8"
+criteria = "safe-to-deploy"
+
+[[exemptions.getrandom]]
+version = "0.2.17"
+criteria = "safe-to-deploy"
+
+[[exemptions.getrandom]]
+version = "0.3.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.granit-parser]]
+version = "3.1.0"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption for the published crates.io granit-parser 3.1.0 under serde-saphyr (the settled YAML stack, DEP-3), which carries the serde_yaml-compatibility parser option busbar formerly took from the MattJackson fork. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.h2]]
+version = "0.4.21@git:517716ab51dc0113e67d46496de1d622f8042b01"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption for this exact adopted fork revision (PM-cleared rebase, 29 Nov): the 345627cc line (serialization labels on both roles, sealed header values and path places, the client preface labelled, and the peer-byte wipe: src/wipe.rs and the zeroize 1.5 dependency, default-features off; zeroize is exempted in this store) carried commit by commit onto upstream v0.4.21 (MattJackson/h2 busbar/labels-0.4.21). The fork's own copy of upstream #996 is dropped because v0.4.21 ships it. Rebase deltas: the header loaders take upstream #999's capacity hint, the segment-taking frame encoders are crate-private, the label path avoids let-else for the 1.63 MSRV, the in-file encoder tests pass a segment list, and the MSRV job pins zeroize 1.8.2. No unsafe added, no build script. Trusted imported audits do not cover these local deltas. Remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+
+[[exemptions.half]]
+version = "2.7.1"
+criteria = "safe-to-deploy"
+notes = "f16 support under ciborium-ll (busbar-contract's CBOR codec); no imported audit from the trusted registries covers it."
+
+[[exemptions.hashbrown]]
+version = "0.15.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.hermit-abi]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.http]]
+version = "1.6.0"
+criteria = "safe-to-deploy"
+notes = "crates.io http 1.6.0 replaces the MattJackson/http fork revision 7e713221 (HeaderMapPlan and the shared name/method constructors, upstream PRs hyperium/http#901 and #902 closed; no busbar caller). No imported audit covers 1.6.0. No self-audit is claimed."
+
+[[exemptions.http-body]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.http-body-util]]
+version = "0.1.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.httparse]]
+version = "1.10.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.hybrid-array]]
+version = "0.4.15"
+criteria = "safe-to-deploy"
+
+[[exemptions.hyper]]
+version = "1.13.0@git:8ad13d0ffb92f779892aa8544e997c243c9fb7d1"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption for this exact adopted fork revision (PM-cleared rebase, 29 Nov): the 9847bcc2 line (serialization labels on both roles, sealed client marks, Incoming wire stream number and manual receive-window release, and the h1 peer-byte wipe: src/proto/h1/wipe.rs and an optional zeroize 1.5 dependency enabled by http1; zeroize is exempted in this store) carried commit by commit onto upstream v1.13.0 (MattJackson/hyper busbar/labels-1.13.0). Rebase deltas: write_body_and_end keeps the serialization plan and returns upstream #4270's BodyWriteAborted for a short final chunk, the exhaustive Incoming patterns name the manual flag, the carried code meets v1.13.0's clippy set, and the crate-internal recorders are allowed unused in partial feature builds. No unsafe added, no build script. Trusted imported audits do not cover these local deltas. Remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+
+[[exemptions.hyper-util]]
+version = "0.1.21"
+criteria = "safe-to-deploy"
+notes = "crates.io hyper-util 0.1.21 replaces the MattJackson/hyper-util fork revision 6008c6a4 (2 commits forwarding serialization labels through auto::Builder; no busbar caller). No imported audit covers 0.1.21. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.idna]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.idna_adapter]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.idna_mapping]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.indexmap]]
+version = "2.14.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.ipnet]]
+version = "2.12.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.itoa]]
+version = "1.0.18"
+criteria = "safe-to-deploy"
+
+[[exemptions.jobserver]]
+version = "0.1.35"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption for the published crates.io jobserver release; build-time, via cc. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.js-sys]]
+version = "0.3.107"
+criteria = "safe-to-deploy"
+
+[[exemptions.jsonschema]]
+version = "0.49.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.jsonschema-regex]]
+version = "0.49.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.jsonschema-value]]
+version = "0.49.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.lexopt]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption: command-line argument parsing for busbar and busbar-kernel-audit; no imported audit covers 0.3.2. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.libc]]
+version = "0.2.191"
+criteria = "safe-to-deploy"
+
+[[exemptions.libloading]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "Unaudited: imported audits cover 0.9.0 only; no audit or trusted publisher covers 0.9.1. No self-audit is claimed."
+
+[[exemptions.linux-raw-sys]]
+version = "0.12.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.lock_api]]
+version = "0.4.14"
+criteria = "safe-to-deploy"
+
+[[exemptions.matchit]]
+version = "0.8.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.md-5]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.metrics]]
+version = "0.24.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.metrics-util]]
+version = "0.20.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.micromap]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.mime]]
+version = "0.3.17"
+criteria = "safe-to-deploy"
+
+[[exemptions.miniz_oxide]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.mio]]
+version = "1.2.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.munge]]
+version = "0.4.7"
+criteria = "safe-to-deploy"
+
+[[exemptions.munge_macro]]
+version = "0.4.7"
+criteria = "safe-to-deploy"
+
+[[exemptions.nohash-hasher]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.nom]]
+version = "8.0.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.num]]
+version = "0.4.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.num-cmp]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.num-complex]]
+version = "0.4.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.num-iter]]
+version = "0.1.46"
+criteria = "safe-to-deploy"
+
+[[exemptions.num_cpus]]
+version = "1.17.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.oauth-as]]
+version = "1.2.0"
+criteria = "safe-to-deploy"
+notes = "CryptoProvider release line (decision 228), used with default-features = false and busbar's FacadeCrypto. 1.2.0 redirects authorization errors to validated clients (RFC 6749 s4.1.2.1, RFC 9126 s4) and adds PushedAuthorizationRequest::is_spent. Exempted, not audited: a 1.0.1 -> 1.2.0 delta review is outstanding."
+
+[[exemptions.object]]
+version = "0.37.3"
+criteria = "safe-to-deploy"
+notes = "Read-only object-file parser. Used by busbar-ffi (feature loader: the loader's door to an image) for the image bounds check, read feature only, and with default-features = false (read, std) by tools/ci-checks no-host-link to scan a release cdylib for host symbols. Exempted, not audited (DEP-5): no imported audit set covers 0.37.3."
+
+[[exemptions.once_cell]]
+version = "1.21.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.outref]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.parking_lot]]
+version = "0.12.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.parking_lot_core]]
+version = "0.9.12"
+criteria = "safe-to-deploy"
+
+[[exemptions.pin-project-lite]]
+version = "0.2.17"
+criteria = "safe-to-deploy"
+
+[[exemptions.portable-atomic]]
+version = "1.13.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.ppv-lite86]]
+version = "0.2.21"
+criteria = "safe-to-deploy"
+
+[[exemptions.psl]]
+version = "2.1.244"
+criteria = "safe-to-deploy"
+
+[[exemptions.psl-types]]
+version = "2.0.11"
+criteria = "safe-to-deploy"
+
+[[exemptions.ptr_meta]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.ptr_meta_derive]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.quanta]]
+version = "0.12.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.r-efi]]
+version = "5.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.r-efi]]
+version = "6.0.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.rancor]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.rand]]
+version = "0.9.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.rand_xoshiro]]
+version = "0.7.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.rapidhash]]
+version = "4.5.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.raw-cpuid]]
+version = "11.6.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.redox_syscall]]
+version = "0.5.18"
+criteria = "safe-to-deploy"
+
+[[exemptions.ref-cast]]
+version = "1.0.25"
+criteria = "safe-to-deploy"
+
+[[exemptions.ref-cast-impl]]
+version = "1.0.25"
+criteria = "safe-to-deploy"
+
+[[exemptions.referencing]]
+version = "0.49.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.regex]]
+version = "1.12.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.regex-automata]]
+version = "0.4.18"
+criteria = "safe-to-deploy"
+
+[[exemptions.regex-syntax]]
+version = "0.8.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.rend]]
+version = "0.5.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.reqwest]]
+version = "0.12.28"
+criteria = "safe-to-run"
+
+[[exemptions.ring]]
+version = "0.17.14"
+criteria = "safe-to-deploy"
+
+[[exemptions.rkyv]]
+version = "0.8.18"
+criteria = "safe-to-deploy"
+
+[[exemptions.rkyv_derive]]
+version = "0.8.18"
+criteria = "safe-to-deploy"
+
+[[exemptions.rustc_version]]
+version = "0.4.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.rustix]]
+version = "1.1.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.rustls]]
+version = "0.23.46@git:3282eedb64b4c3d8979d556bf620047f2b3f9e25"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption for the fork successor 3282eedb (branch busbar/ech-trailing-ignored), 2 commits past db9237cb (RED 0062bfbb msgs/handshake_test.rs; 3282eedb msgs/handshake.rs: a server ignores an encrypted_client_hello or ech_outer_extensions body that decodes with bytes over, as one that does not decode, RFC 8446 4.2, and counts a decoded one in the duplicate checker; no unsafe, no new feature). Predecessor: fork successor db9237cb (branch busbar/tls-fallback-groups), 6 commits past eaa2996d (RED dc1b1203 tests/api.rs; d2f382ae server/hs.rs: TLS_FALLBACK_SCSV refused first, against the client's highest offered version, RFC 7507 3, and obsolete_RESERVED supported_groups refused only in a TLS 1.3-only hello; a72bf0cd tls12/mod.rs: an undecodable key exchange message is decode_error; 3d41e104 common_state.rs: one KeyUpdate answers every update_requested read before the next application data record; db9237cb reverts d5bfcbbf, an opt-in SECP521R1 group the engine backend provides itself; no unsafe, no new feature). Predecessor: fork successor eaa2996d (branch busbar/tls12-ecdsa-hash), 1 commit past 17067424 (crypto/signer.rs SigningKey::choose_scheme_tls12 defaulting to choose_scheme; crypto/aws_lc_rs/sign.rs EcdsaSigningKey signs a TLS 1.2 ServerKeyExchange with any offered SHA-256/384/512 ECDSA scheme, the hash cut or zero-padded to the key pair digest width and signed with aws-lc-rs sign_digest; server/tls12.rs emit_server_kx calls it; SHA-1/SHA-224 stay refused; no new feature). Predecessor: fork successor 17067424 (branch busbar/tls-new-bugs), 7 commits past 923985ae (RED 15460dd1, ce569bc9 and 662f5654 tests/api.rs; fixes e04e5f2b, 2af3a027 and 17067424 in conn.rs, msgs/deframer/{buffers,handshake}.rs: a handshake message is capped on its payload, not its record framing, with read_tls dropping the framing of records already joined; a ClientHello is capped at its structural maximum of 131396 bytes, other handshake messages at 0xffff; an over-cap message is decode_error instead of a bare close; a plaintext record over 2^14 and a record header length of 2^14+2048 or more are record_overflow, RFC 8446 5.1, RFC 5246 6.2.1/6.2.3; a rejected early-data record skipped by trial decryption is consumed once, not re-decrypted on the next call), which is 2 commits past 6d289cde (RED 5c7469ad tests/api.rs, fix 923985ae: illegal_parameter for a TLS 1.3 ClientHello offering an RFC 8446 4.2.7 obsolete_RESERVED group, server/hs.rs and error.rs only), which is 22 commits past fe0faaf0. Alert choice and RFC MUST checks only, no new features: record_overflow for a TLS 1.3 ciphertext over 2^14+256 before decryption (RFC 8446 5.2); unexpected_message for a ChangeCipherSpec that is not the byte 1, an empty Alert record, an undecodable first handshake message that is not a ClientHello, a plaintext handshake record after TLS 1.3 protection starts, and a dummy CCS over one per ClientHello (D.4); decode_error for a zero-length certificate entry; missing_extension for supported_groups xor key_share (9.2); illegal_parameter for an empty key_exchange (4.2.8) and a TLS 1.3 CertificateVerify scheme that does not fit the key (4.2.3); ec_point_formats echoed in a TLS 1.2 ECDHE ServerHello (RFC 8422 5.2); unparseable ECH extensions ignored by a server without ECH (8446 4.2). Files: conn.rs, common_state.rs, record_layer.rs, error.rs, msgs/base.rs, msgs/handshake.rs, server/{hs,tls12,tls13}.rs, client/{hs,tls13}.rs. No unsafe, no build script, manifest unchanged; output and ticket storage untouched. Remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+
+[[exemptions.rustls-webpki]]
+version = "0.103.17"
+criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 0.103.17; exemption version follows Cargo.lock (was 0.103.16). No self-audit is claimed."
+
+[[exemptions.ryu]]
+version = "1.0.23"
+criteria = "safe-to-deploy"
+
+[[exemptions.schemars]]
+version = "1.2.3"
+criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.2.3; exemption version follows Cargo.lock (was 1.2.2). No self-audit is claimed."
+
+[[exemptions.schemars_derive]]
+version = "1.2.3"
+criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.2.3; exemption version follows Cargo.lock (was 1.2.2). No self-audit is claimed."
+
+[[exemptions.scoped-tls]]
+version = "1.0.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.scopeguard]]
+version = "1.2.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.semver]]
+version = "1.0.28"
+criteria = "safe-to-deploy"
+
+[[exemptions.serde]]
+version = "1.0.229"
+criteria = "safe-to-deploy"
+
+[[exemptions.serde-saphyr]]
+version = "3.1.0"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption for the published crates.io serde-saphyr 3.1.0 used by busbar-contract (the settled YAML stack, DEP-3), which carries the serde_yaml-compatibility options busbar formerly took from the MattJackson fork. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.serde_core]]
+version = "1.0.229"
+criteria = "safe-to-deploy"
+
+[[exemptions.serde_derive]]
+version = "1.0.229"
+criteria = "safe-to-deploy"
+
+[[exemptions.serde_derive_internals]]
+version = "0.30.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.serde_path_to_error]]
+version = "0.1.20"
+criteria = "safe-to-deploy"
+
+[[exemptions.serde_urlencoded]]
+version = "0.7.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.signal-hook-registry]]
+version = "1.4.8"
+criteria = "safe-to-deploy"
+
+[[exemptions.simd-adler32]]
+version = "0.3.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.sketches-ddsketch]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.slab]]
+version = "0.4.12"
+criteria = "safe-to-deploy"
+
+[[exemptions.smallvec]]
+version = "1.16.6"
+criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.16.6; exemption version follows Cargo.lock (was 1.16.1). No self-audit is claimed."
+
+[[exemptions.spki]]
+version = "0.8.1"
+criteria = "safe-to-deploy"
+notes = "SubjectPublicKeyInfo types under x509-cert (decoding only, no fingerprint/digest features); no imported audit from the trusted registries covers it."
+
+[[exemptions.sseer]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption: server-sent-events parsing in busbar-contract; no imported audit covers 0.3.1. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.stats_alloc]]
+version = "0.1.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.strum]]
+version = "0.28.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.strum_macros]]
+version = "0.28.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.tar]]
+version = "0.4.46"
+criteria = "safe-to-deploy"
+
+[[exemptions.thiserror]]
+version = "2.0.21"
+criteria = "safe-to-deploy"
+notes = "Patch bump of the exempted 2.0.18 (dtolnay; derive-only error types under asn1-rs, sonic-rs, tungstenite, x509-parser); no imported audit from the trusted registries covers 2.0.21."
+
+[[exemptions.thiserror-impl]]
+version = "2.0.18"
+criteria = "safe-to-deploy"
+
+[[exemptions.thiserror-impl]]
+version = "2.0.21"
+criteria = "safe-to-deploy"
+notes = "The proc-macro half of thiserror 2.0.21 (exempted beside it); no imported audit from the trusted registries covers this version."
+
+[[exemptions.thread_local]]
+version = "1.1.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.tikv-jemalloc-ctl]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "Published crates.io release (upstream removed paste in tikv/jemallocator#189; fork retired). Test-only dev-dependency (busbar#474). No self-audit is claimed."
+
+[[exemptions.tikv-jemalloc-sys]]
+version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
+criteria = "safe-to-deploy"
+
+[[exemptions.tikv-jemallocator]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.time]]
+version = "0.3.55"
+criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 0.3.55; exemption version follows Cargo.lock (was 0.3.49). No self-audit is claimed."
+
+[[exemptions.time-macros]]
+version = "0.2.32"
+criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 0.2.32; exemption version follows Cargo.lock (was 0.2.29). No self-audit is claimed."
+
+[[exemptions.tokio-macros]]
+version = "2.7.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.toml_datetime]]
+version = "0.6.11"
+criteria = "safe-to-deploy"
+notes = "Build-tooling dependency of tools/ci-checks (toml_edit parser); crates.io, no self-audit claimed."
+
+[[exemptions.toml_edit]]
+version = "0.22.27"
+criteria = "safe-to-deploy"
+notes = "Build-tooling dependency of tools/ci-checks (toml_edit parser); crates.io, no self-audit claimed."
+
+[[exemptions.tower]]
+version = "0.5.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.tower-http]]
+version = "0.6.11"
+criteria = "safe-to-run"
+
+[[exemptions.tower-layer]]
+version = "0.3.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.tower-service]]
+version = "0.3.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.tracing]]
+version = "0.1.44"
+criteria = "safe-to-deploy"
+
+[[exemptions.tracing-attributes]]
+version = "0.1.31"
+criteria = "safe-to-deploy"
+
+[[exemptions.tracing-subscriber]]
+version = "0.3.23"
+criteria = "safe-to-deploy"
+
+[[exemptions.tungstenite]]
+version = "0.29.0"
+criteria = "safe-to-run"
+
+[[exemptions.tungstenite]]
+version = "0.29.0@git:357a1896b7bb87f4c446262d0cb48272de8c0c46"
+criteria = "safe-to-run"
+notes = "DEP-5 coordinator exemption for this exact adopted MattJackson/tungstenite-rs fork revision (engine cohort e08d5467e2; upstream PR #580), three commits past the earlier 893a21f1 (1014 fix plus streaming diagnostic formatting): MaskSource, client frame masks from a caller-supplied source, fallible so a failed draw fails the send, and rand made an optional default feature (with none installed a client send fails closed); 9 files, +194 -15, no unsafe added, no build script, no new dependency. Required safe-to-run via busbar-plugin-loader. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.typenum]]
+version = "1.20.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.unicode-general-category]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.unicode-ident]]
+version = "1.0.24"
+criteria = "safe-to-deploy"
+
+[[exemptions.unicode-joining-type]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.unicode-width]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.url]]
+version = "2.5.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.uuid]]
+version = "1.23.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.uuid-simd]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.valuable]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.version_check]]
+version = "0.9.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.vsimd]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.want]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "DEP-5 exemption, not a local audit (DEP-5 allows only the grandfathered aws-lc-rs and fastrand audit records): want 0.3.2 from crates.io, archive SHA256 ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b as the Cargo.lock pins, one delta past the imported chain (bytecode-alliance 0.3.0, zcash 0.3.0 -> 0.3.1). The delta adds the safe Taker::unwant (a SeqCst compare_exchange from Want to Idle) and its unit test, plus cargo packaging normalisation; no unsafe, no build script, no new dependency. Needed by the adopted hyper fork. No self-audit is claimed."
+
+[[exemptions.wasi]]
+version = "0.11.1+wasi-snapshot-preview1"
+criteria = "safe-to-deploy"
+
+[[exemptions.wasm-bindgen]]
+version = "0.2.130"
+criteria = "safe-to-deploy"
+
+[[exemptions.wasm-bindgen-futures]]
+version = "0.4.80"
+criteria = "safe-to-run"
+
+[[exemptions.wasm-bindgen-macro]]
+version = "0.2.130"
+criteria = "safe-to-deploy"
+
+[[exemptions.wasm-bindgen-macro-support]]
+version = "0.2.130"
+criteria = "safe-to-deploy"
+
+[[exemptions.wasm-bindgen-shared]]
+version = "0.2.130"
+criteria = "safe-to-deploy"
+
+[[exemptions.wasm-streams]]
+version = "0.4.2"
+criteria = "safe-to-run"
+
+[[exemptions.web-sys]]
+version = "0.3.107"
+criteria = "safe-to-deploy"
+
+[[exemptions.winapi]]
+version = "0.3.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-result]]
+version = "0.4.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-sys]]
+version = "0.52.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-sys]]
+version = "0.61.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-targets]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows_aarch64_gnullvm]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows_aarch64_msvc]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows_i686_gnu]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows_i686_gnullvm]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows_i686_msvc]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows_x86_64_gnu]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows_x86_64_gnullvm]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows_x86_64_msvc]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.winnow]]
+version = "0.7.13"
+criteria = "safe-to-deploy"
+notes = "Build-tooling dependency of tools/ci-checks (toml_edit parser); crates.io, no self-audit claimed."
+
+[[exemptions.x509-cert]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto X.509 decoding (no crypto features) for the trust store's CA checks in busbar-core-connector; replaces x509-parser there (deny.toml keeps x509-parser rcgen-only) and drops the nom 7 duplicate. No imported audit from the trusted registries covers it."
+
+[[exemptions.zerocopy]]
+version = "0.8.63"
+criteria = "safe-to-deploy"
+
+[[exemptions.zerocopy-derive]]
+version = "0.8.63"
+criteria = "safe-to-deploy"
+
+[[exemptions.zeroize]]
+version = "1.9.2"
+criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.9.2; exemption version follows Cargo.lock (was 1.9.0). No self-audit is claimed."

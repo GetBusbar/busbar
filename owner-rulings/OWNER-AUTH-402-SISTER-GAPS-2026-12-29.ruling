@@ -1,0 +1,19 @@
+busbar-owner-ruling v1
+id: OWNER-AUTH-402-SISTER-GAPS-2026-12-29
+
+Strictly additive, 100% backwards-compatible plugin ABI extensions for unreleased 1.6.0 are approved with zero revision bumps across all seven plugin kinds (STORE_REVISION=1, SECRET_REVISION=1, AUTH_REVISION=2, HOOK_REVISION=2, EXPORT_REVISION=1, PLANE_REVISION=6, TRANSPORT_REVISION=2) and zero changes to GENERIC_FP, any BASE fingerprint, any base C header, or any struct layout:
+
+1. Auth revision 2 (`auth.added`, `ADDITIONS_FP` 0x78f0f838e6b596b0 -> 0x09db84de4825e023):
+   - Adds `since = 2, absent = not_stated` tags: `L_CHALLENGE_STATUS = 0x012E`, `O_CHALLENGE = 0x0139`, `O_CHALLENGE_STATUS = 0x013A`, `CHALLENGE_STATUS = 0x0145`, `CHALLENGE_FIELD = 0x0146`, `CHALLENGE_BODY = 0x0147`, `SETTLE_CTX = 0x0148`, `S_STATUS = 0x0149`, `S_CONTEXT = 0x014A`, `S_FIELD = 0x014B`, `SETTLE_FIELD = 0x014C`, `D_CHALLENGE_STATUS = 0x018E`.
+   - Adds `since = 2` consts: `STYLE_OUTBOUND_CHALLENGE = 32`, `FB_SETTLE = 128` (loader enforces `M_VERIFY_IO` alongside `FB_SETTLE`).
+   - Raises `CHALLENGE_MAX` and `L_CHALLENGE_MAX` to 8192B; allows `RSP_FIELD` on `verify`/`verify_io` `OK`; widens `D_RESPONDER` `RSP_STATUS_RANGE` to `200..=599` and trims `RSP_FORBIDDEN` to hop-by-hop/framing/host headers.
+
+2. Hook revision 2 (`hook.added`, `ADDITIONS_FP` 0x9daa21c50de7acdd -> 0x62da4a86dee81d9f):
+   - Adds `RSP_HEADER = 0x0118` (`since = 2, absent = not_stated`) for validated response headers on `VERB_REJECT`, and widens `VERB_REJECT` status clamp to `400..=599`.
+
+3. Plane revision 6 (`plane.added`, `ADDITIONS_FP` 0xd55b129de6f6a26b -> 0xd1d3a766333e6033):
+   - Adds `FC_CHALLENGE = 13` (`since = 6`) for unpenalized retryable upstream challenge attempts; raises `MEMBER_REFUSAL_MAX` to 8192B; generalizes `D_PROTOCOL_CALLER_CARRIER` to full `decode_carrier` `(CF_HEADER | CF_QUERY | CF_COOKIE, field, any scheme)`; permits `ROUTE_UPGRADE` methods subset of `METHOD_GET | METHOD_CONNECT` and transport `UPGRADE` on `101` or `CONNECT + 200`.
+
+4. Zero ABI break:
+   - `GENERIC_FP` (0xd42edb2086b04351) and all 7 kind BASE fingerprints (`auth::FP` = 0x871494ba5aa6da6f, `hook::FP` = 0x5c39e14161229a08, `plane::FP` = 0x9901ca484715c01f, etc.) remain byte-identical; `abi.frozen` moves to FNV-1a 0x9c30763a4e0f85dd. All 35 existing 1.6.0 OSS plugins keep loading with zero rebuilds.
+   - The guarded-path changes this needs (`abi.frozen`, `abi.pin`, `src/kind.rs`, `src/versions.rs`, `tests/c_header/asserts.rs`) and this ruling's own registry entry in `owner-rulings/` are ruled by this statement.

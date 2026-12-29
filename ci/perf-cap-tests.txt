@@ -1,0 +1,15 @@
+# D-PERF-TESTS-GATE + owner decision 3a: the wall-clock / heap / resident-size cap tests. They run ONLY in the
+# non-gating CI job `perf-caps` (`cargo nextest run --profile perf`), never in the gating test jobs: every gating
+# nextest profile excludes them (`[profile.default] default-filter`, which `loop` inherits) and the `perf` profile runs
+# exactly them, in .config/nextest.toml (root workspace ids) and dist/default/.config/nextest.toml (busbar-default::
+# ids). In the perf profile the dist/default ones run one at a time in the test group `perf-cap` with `retries = 2`.
+# A test that mixes a correctness check with a cap is split: the correctness half stays a gating test, only the cap
+# half is listed here. The list's ids are never in ci/known-failures.txt (the gating ratchet never sees them).
+#
+# One test per line: <nextest binary id> TAB <test name> TAB <source file, from the repo root>.
+# Each test is either named `cap_perf_*` or carries a `// PERF-CAP: <what it caps>` line among the
+# attributes and comments directly above its `fn`. The filters in both nextest configs are generated from this list
+# (busbar-ci-checks `perf_cap_tests_tests`, which checks both).
+busbar-default::root_1	cap_perf_streams_2000::cap_perf_streams_2000	dist/default/tests/cap_perf_streams_2000.rs
+busbar-default::root_1	e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held	dist/default/tests/e2e_idle_connection_memory.rs
+busbar-default::root_1	e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast	dist/default/tests/e2e_keepalive_latency.rs

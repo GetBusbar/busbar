@@ -1,0 +1,155 @@
+# The pinned document that defines each message of each dialect (DESIGN-REFINE 24.3; card XD-2). OUR OWN
+# TEST, never called conformance. Every document sits in vendor_spec/ and is verified by its SHA-256 before
+# any shape is read from it. Several rows for one (dialect, op, kind) mean any of them.
+#
+# Readers. `schema`: a JSON Schema or OpenAPI document (busbar_plugin_test::spec::schema). `discovery`: a
+# Google API discovery document; the pointer is `#/schemas/<Name>` (a proto message: closed, `$ref` names a
+# schema of the document, `required: true` is required), or `<member>=#/schemas/<Name>` for the one-member
+# envelope AIP-193 wraps an error in (`{"error": Status}`, `status` a google.rpc.Code name). `smithy`: a
+# botocore service model (rest-json); the pointer is `#/shapes/<Name>` (a structure is closed over its body
+# members, a union holds exactly one, an exception also admits `__type` and `code`). The engine's reader
+# set (crates/busbar-plugin-test/src/spec.rs) has `schema` and `members`; `discovery` and `smithy` are owed
+# there (NEEDS row XD-2-READERS); the plane's guard (tests/xdialect_table.rs) reads all three.
+#
+# No row, no shape: Bedrock InvokeModel bodies (Titan embeddings and images, Cohere rerank on Bedrock) are a
+# `blob` in botocore, defined only by each model's prose page, none of them pinned (NEEDS XD-2-BEDROCK-INVOKE);
+# an OpenAI transcription request is multipart and a speech answer is audio bytes, no JSON message.
+protocol	op	kind	document	sha256	reader	pointer
+openai	chat	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateChatCompletionRequest
+openai	chat	answer	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateChatCompletionResponse
+openai	chat	event	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateChatCompletionStreamResponse
+openai	embeddings	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateEmbeddingRequest
+openai	embeddings	answer	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateEmbeddingResponse
+openai	image	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateImageRequest
+openai	image	answer	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ImagesResponse
+openai	transcription	answer	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateTranscriptionResponseJson
+openai	speech	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateSpeechRequest
+openai	moderation	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateModerationRequest
+openai	moderation	answer	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateModerationResponse
+openai	chat	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+openai	embeddings	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+openai	image	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+openai	transcription	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+openai	speech	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+openai	moderation	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+responses	chat	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateResponse
+responses	chat	answer	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/Response
+responses	chat	event	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ResponseStreamEvent
+responses	chat	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+anthropic	chat	request	anthropic-e50cf35b.yml	d1d189d791d1b551b33edebe9a60d63836d167070863ef366969e0df1e9c4f55	schema	#/components/schemas/CreateMessageParams
+anthropic	chat	answer	anthropic-e50cf35b.yml	d1d189d791d1b551b33edebe9a60d63836d167070863ef366969e0df1e9c4f55	schema	#/components/schemas/Message
+anthropic	chat	event	anthropic-e50cf35b.yml	d1d189d791d1b551b33edebe9a60d63836d167070863ef366969e0df1e9c4f55	schema	#/components/schemas/MessageStreamEvent
+anthropic	count_tokens	request	anthropic-e50cf35b.yml	d1d189d791d1b551b33edebe9a60d63836d167070863ef366969e0df1e9c4f55	schema	#/components/schemas/CountMessageTokensParams
+anthropic	count_tokens	answer	anthropic-e50cf35b.yml	d1d189d791d1b551b33edebe9a60d63836d167070863ef366969e0df1e9c4f55	schema	#/components/schemas/CountMessageTokensResponse
+anthropic	chat	error	anthropic-e50cf35b.yml	d1d189d791d1b551b33edebe9a60d63836d167070863ef366969e0df1e9c4f55	schema	#/components/schemas/ErrorResponse
+anthropic	count_tokens	error	anthropic-e50cf35b.yml	d1d189d791d1b551b33edebe9a60d63836d167070863ef366969e0df1e9c4f55	schema	#/components/schemas/ErrorResponse
+gemini	chat	request	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/GenerateContentRequest
+gemini	chat	answer	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/GenerateContentResponse
+gemini	transcription	request	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/GenerateContentRequest
+gemini	transcription	answer	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/GenerateContentResponse
+gemini	speech	request	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/GenerateContentRequest
+gemini	speech	answer	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/GenerateContentResponse
+gemini	chat	event	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/GenerateContentResponse
+gemini	embeddings	request	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/EmbedContentRequest
+gemini	embeddings	answer	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/EmbedContentResponse
+gemini	image	request	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/PredictRequest
+gemini	image	answer	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	#/schemas/PredictResponse
+gemini	chat	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+gemini	embeddings	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+gemini	image	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+gemini	transcription	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+gemini	speech	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+bedrock	chat	request	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ConverseRequest
+bedrock	chat	request	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ConverseStreamRequest
+bedrock	chat	answer	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ConverseResponse
+bedrock	chat	event	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/MessageStartEvent
+bedrock	chat	event	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ContentBlockStartEvent
+bedrock	chat	event	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ContentBlockDeltaEvent
+bedrock	chat	event	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ContentBlockStopEvent
+bedrock	chat	event	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/MessageStopEvent
+bedrock	chat	event	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ConverseStreamMetadataEvent
+bedrock	chat	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ValidationException
+bedrock	chat	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ResourceNotFoundException
+bedrock	chat	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/AccessDeniedException
+bedrock	chat	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ThrottlingException
+bedrock	chat	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ServiceUnavailableException
+bedrock	chat	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/InternalServerException
+bedrock	chat	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ModelTimeoutException
+bedrock	embeddings	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ValidationException
+bedrock	embeddings	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ResourceNotFoundException
+bedrock	embeddings	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/AccessDeniedException
+bedrock	embeddings	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ThrottlingException
+bedrock	embeddings	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ServiceUnavailableException
+bedrock	embeddings	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/InternalServerException
+bedrock	embeddings	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ModelTimeoutException
+bedrock	image	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ValidationException
+bedrock	image	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ResourceNotFoundException
+bedrock	image	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/AccessDeniedException
+bedrock	image	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ThrottlingException
+bedrock	image	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ServiceUnavailableException
+bedrock	image	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/InternalServerException
+bedrock	image	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ModelTimeoutException
+bedrock	rerank	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ValidationException
+bedrock	rerank	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ResourceNotFoundException
+bedrock	rerank	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/AccessDeniedException
+bedrock	rerank	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ThrottlingException
+bedrock	rerank	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ServiceUnavailableException
+bedrock	rerank	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/InternalServerException
+bedrock	rerank	error	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ModelTimeoutException
+cohere	chat	request	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/paths/~1v2~1chat/post/requestBody/content/application~1json/schema
+cohere	chat	answer	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/schemas/ChatResponseV2
+cohere	chat	event	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/schemas/StreamedChatResponseV2
+cohere	embeddings	request	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/paths/~1v2~1embed/post/requestBody/content/application~1json/schema
+cohere	embeddings	answer	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/schemas/EmbedByTypeResponse
+cohere	rerank	request	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/paths/~1v2~1rerank/post/requestBody/content/application~1json/schema
+cohere	rerank	answer	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/paths/~1v2~1rerank/post/responses/200/content/application~1json/schema
+cohere	chat	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/BadRequest/content/application~1json/schema
+cohere	chat	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/NotFound/content/application~1json/schema
+cohere	chat	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/RateLimit/content/application~1json/schema
+cohere	chat	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/ServiceUnavailable/content/application~1json/schema
+cohere	chat	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/InternalServerError/content/application~1json/schema
+cohere	embeddings	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/BadRequest/content/application~1json/schema
+cohere	embeddings	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/NotFound/content/application~1json/schema
+cohere	embeddings	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/RateLimit/content/application~1json/schema
+cohere	embeddings	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/ServiceUnavailable/content/application~1json/schema
+cohere	embeddings	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/InternalServerError/content/application~1json/schema
+cohere	rerank	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/BadRequest/content/application~1json/schema
+cohere	rerank	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/NotFound/content/application~1json/schema
+cohere	rerank	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/RateLimit/content/application~1json/schema
+cohere	rerank	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/ServiceUnavailable/content/application~1json/schema
+cohere	rerank	error	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/components/responses/InternalServerError/content/application~1json/schema
+# A native route returns its own error envelope to every caller.
+anthropic	interactions	request	anthropic-e50cf35b.yml	d1d189d791d1b551b33edebe9a60d63836d167070863ef366969e0df1e9c4f55	schema	#/components/schemas/CreateMessageParams
+anthropic	interactions	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+anthropic	interaction	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+anthropic	webhook	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+anthropic	webhook	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/WebhookResponseCompleted
+openai	interactions	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateChatCompletionRequest
+openai	interactions	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+openai	interaction	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+openai	webhook	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+openai	webhook	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/WebhookResponseCompleted
+responses	interactions	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/CreateResponse
+responses	interactions	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+responses	interaction	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+responses	webhook	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+responses	webhook	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/WebhookResponseCompleted
+gemini	interactions	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+gemini	interaction	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+gemini	webhook	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+gemini	webhook	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/WebhookResponseCompleted
+bedrock	interactions	request	botocore-bedrock-runtime-2023-09-30-service-2.json	618bf3a6f4cb6e4987a01bd8ea2ce1f070e854991c750c67babf03520315dead	smithy	#/shapes/ConverseRequest
+bedrock	interactions	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+bedrock	interaction	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+bedrock	webhook	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+bedrock	webhook	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/WebhookResponseCompleted
+cohere	interactions	request	cohere-openapi.yaml	6f64ec87c66df5857f14283d43c816da5d6a729ca98edd25f23807cd4989a599	schema	#/paths/~1v2~1chat/post/requestBody/content/application~1json/schema
+cohere	interactions	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+cohere	interaction	error	gemini-v1beta-discovery-20260923.json	bf9f0aa0b16a6b45ad6ee8647337425c9301e85f631a774f3edb15750b1e36af	discovery	error=#/schemas/Status
+cohere	webhook	error	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/ErrorResponse
+cohere	webhook	request	openai-openapi-91cc0564.yaml	5f2358ee412d4220e5673068c02fc34c36653cdc60e18f72bddc707caec587ae	schema	#/components/schemas/WebhookResponseCompleted
+gemini	interactions	request	gemini-interactions-openapi.json	a85d974f98e66ba177124a84492b44e557dac22fdf35f545c0b9c8ef8803b351	schema	#/components/schemas/CreateModelInteractionParams
+gemini	interactions	answer	gemini-interactions-openapi.json	a85d974f98e66ba177124a84492b44e557dac22fdf35f545c0b9c8ef8803b351	schema	#/components/schemas/Interaction
+gemini	interactions	event	gemini-interactions-openapi.json	a85d974f98e66ba177124a84492b44e557dac22fdf35f545c0b9c8ef8803b351	schema	#/components/schemas/InteractionSseEvent
+gemini	interaction	answer	gemini-interactions-openapi.json	a85d974f98e66ba177124a84492b44e557dac22fdf35f545c0b9c8ef8803b351	schema	#/components/schemas/Interaction
+gemini	interaction	event	gemini-interactions-openapi.json	a85d974f98e66ba177124a84492b44e557dac22fdf35f545c0b9c8ef8803b351	schema	#/components/schemas/InteractionSseEvent

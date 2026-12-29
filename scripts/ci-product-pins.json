@@ -1,0 +1,426 @@
+{
+  "sdk": "c7d7883cd987e0611ae46d14ce8242a9f06325e0",
+  "products": [
+    {
+      "repo": "busbar-auth-admin-tokens",
+      "url": "https://github.com/GetBusbar/busbar-auth-admin-tokens",
+      "commit": "437761bba9cc4dce43219d4fb7ba858512b021a4",
+      "package": "busbar-auth-admin-tokens-plugin",
+      "kind": "auth",
+      "alias": "admin-tokens",
+      "image": "libbusbar_auth_admin_tokens_plugin.so",
+      "lock_sha256": "ce8c5fed2673c9e4dfd739142a7e293969892962d585d29a5cb061c4c18946d8",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-auth-cors",
+      "url": "https://github.com/GetBusbar/busbar-auth-cors",
+      "commit": "c3ab09ce28e337f7f50c5a21c5b2f9216be9f557",
+      "package": "busbar-auth-cors-plugin",
+      "kind": "auth",
+      "alias": "cors",
+      "image": "libbusbar_auth_cors_plugin.so",
+      "lock_sha256": "9b18d62ad9b44a3dc534f3c19ce37cb091b2df734021b55dff248a14e87275eb",
+      "sdk": "8994c84129ac7adad2ec8a94bbe7016a8ff08b31"
+    },
+    {
+      "repo": "busbar-auth-header",
+      "url": "https://github.com/GetBusbar/busbar-auth-header",
+      "commit": "4b6161ae1a6a81feae14108494d3c9a86acebd9c",
+      "package": "busbar-auth-header-plugin",
+      "kind": "auth",
+      "alias": "header",
+      "image": "libbusbar_auth_header_plugin.so",
+      "lock_sha256": "6b8626ee78294f424607f0fcc2422a1ea6ca261a664aaa45c274048dac2afda4",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-auth-ldap",
+      "url": "https://github.com/GetBusbar/busbar-auth-ldap",
+      "commit": "0e39f56683001373f11763d62a17f0a21aef717d",
+      "package": "busbar-auth-ldap-plugin",
+      "kind": "auth",
+      "alias": "ldap",
+      "image": "libbusbar_auth_ldap_plugin.so",
+      "lock_sha256": "b625c0e816d7ec4c7e96abbf146baac195f29e64f8c617357c795593c70d71e0",
+      "former_names": [
+        "busbar-auth-ldap-plugin"
+      ],
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-auth-sigv4",
+      "url": "https://github.com/GetBusbar/busbar-auth-sigv4",
+      "commit": "6cc8187783d5e32ebbc57592e8239abd0030846c",
+      "package": "busbar-auth-sigv4-plugin",
+      "kind": "auth",
+      "alias": "sigv4",
+      "image": "libbusbar_auth_sigv4_plugin.so",
+      "lock_sha256": "6ecee009cfa991159547256eeecc48e3dde6a8f182a4758e2d073a43657a3ee3",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-auth-webhook-signature",
+      "url": "https://github.com/GetBusbar/busbar-auth-webhook-signature",
+      "commit": "9836de3635a60be730f710115606a918c7b62013",
+      "package": "busbar-auth-webhook-signature-plugin",
+      "kind": "auth",
+      "alias": "webhook-signature",
+      "image": "libbusbar_auth_webhook_signature_plugin.so",
+      "lock_sha256": "799408ea872b52773633e735f2f6ab601dccb7818a5e76d1e9858b5f88f4df8b",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-export-file",
+      "url": "https://github.com/GetBusbar/busbar-export-file",
+      "commit": "b77c3e516746165db0cffa7c726a2f1abc17eea3",
+      "package": "busbar-export-file-plugin",
+      "kind": "export",
+      "alias": "request-log-file",
+      "image": "libbusbar_export_file_plugin.so",
+      "lock_sha256": "259439f79a4d1750712787f1bb787f45b6ad16751fa83b26ee0458366b40ef20",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-export-prometheus",
+      "url": "https://github.com/GetBusbar/busbar-export-prometheus",
+      "commit": "8c3953c572f859daf1efb936714ba939a9ed10d6",
+      "package": "busbar-export-prometheus-plugin",
+      "kind": "export",
+      "alias": "prometheus",
+      "image": "libbusbar_export_prometheus_plugin.so",
+      "lock_sha256": "cac9e8e9cd2e0951219f24bdb3c50fc4a31ac65bcc769dadd090508d0816f7a7",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-hook-ranking",
+      "url": "https://github.com/GetBusbar/busbar-hook-ranking",
+      "commit": "801fd006cf44dc87ed277a6640e3c5533cf18603",
+      "package": "busbar-hook-ranking-plugin",
+      "kind": "hook",
+      "alias": "ranking",
+      "image": "libbusbar_hook_ranking_plugin.so",
+      "lock_sha256": "6045a6eccb54a7066cd10d3148a989fa0de0c0b39eeb19921c381da8615de88c",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-plane-llm",
+      "url": "https://github.com/GetBusbar/busbar-plane-llm",
+      "commit": "0dc50ebceb0b79dd976c1d4bef1a534b9db398a2",
+      "package": "busbar-plane-models-plugin",
+      "kind": "plane",
+      "alias": "llm",
+      "image": "libbusbar_plane_models_plugin.so",
+      "lock_sha256": "9f36f16af353a56a499463c699195b152b577acd3f3b0e09dad64460f142a0c4",
+      "sdk": "4f84456fcaac7a6583edad70b5ac2a84757f90b5"
+    },
+    {
+      "repo": "busbar-secret-env",
+      "url": "https://github.com/GetBusbar/busbar-secret-env",
+      "commit": "17a8b6f9293630796006be6f74e8d8097507c8a3",
+      "package": "busbar-secret-env-plugin",
+      "kind": "secret",
+      "alias": "env",
+      "image": "libbusbar_secret_env_plugin.so",
+      "lock_sha256": "393851a6fd1deb346ddf524dac53536d328f10a3af0305ba7ca09c8bdb828a9d",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-secret-file",
+      "url": "https://github.com/GetBusbar/busbar-secret-file",
+      "commit": "c931fbe8cceeba55d5692ce756c3c05f147cb91f",
+      "package": "busbar-secret-file-plugin",
+      "kind": "secret",
+      "alias": "file",
+      "image": "libbusbar_secret_file_plugin.so",
+      "lock_sha256": "d53cfd89d428e5e77fbd58d7fbe7faf9db45d9545cdf5ada9d39d0998b66fd13",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-store-memory",
+      "url": "https://github.com/GetBusbar/busbar-store-memory",
+      "commit": "e5eaaf5aa48a5e1b8d70b433ea4d6ea1a4fde289",
+      "package": "busbar-store-memory-plugin",
+      "kind": "store",
+      "alias": "memory",
+      "image": "libbusbar_store_memory_plugin.so",
+      "lock_sha256": "6831a88fa5c6a7626b62f2a389f77710dc70f10f42b08ba5f3999457a72e5ffe",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-store-sqlite",
+      "url": "https://github.com/GetBusbar/busbar-store-sqlite",
+      "commit": "97fce3f7e14bb2a25e8257535cdfec8567594af1",
+      "package": "busbar-store-sqlite-plugin",
+      "kind": "store",
+      "alias": "sqlite",
+      "image": "libbusbar_store_sqlite_plugin.so",
+      "lock_sha256": "77a74d59e6876e813f52cfc83397a2bf108a7a3a97cb318dea30d28488910bae",
+      "former_names": [
+        "busbar-store-sqlite-plugin"
+      ],
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-transport-grpc",
+      "url": "https://github.com/GetBusbar/busbar-transport-grpc",
+      "commit": "db55a922d378bf2e5ac6e60d1f6ac624c30bc944",
+      "package": "busbar-transport-grpc-plugin",
+      "kind": "transport",
+      "alias": "grpc",
+      "image": "libbusbar_transport_grpc_plugin.so",
+      "lock_sha256": "fa65c51e2b1660d5243e4202ac937f369cb64899d86a5217336d81b91444b60d",
+      "sdk": "407f4613352ef2960984e4876fde31ce5a633e15"
+    },
+    {
+      "repo": "busbar-transport-http",
+      "url": "https://github.com/GetBusbar/busbar-transport-http",
+      "commit": "7edd0c0d0bba307c47ae4ca8f6279edbac320afe",
+      "package": "busbar-transport-http-plugin",
+      "kind": "transport",
+      "alias": "http",
+      "image": "libbusbar_transport_http_plugin.so",
+      "lock_sha256": "c489da8d528c02a4943e6404d6f22ff43f6ca3102f239c7d2eb19b2467c095af",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-transport-webrtc",
+      "url": "https://github.com/GetBusbar/busbar-transport-webrtc",
+      "commit": "e5ff66bfc0d49e2fa80bc4f1afb462dd13226634",
+      "package": "busbar-transport-webrtc-plugin",
+      "kind": "transport",
+      "alias": "webrtc",
+      "image": "libbusbar_transport_webrtc_plugin.so",
+      "lock_sha256": "a152e69d897ee7be81be7131a62262838fc3740c52b319d0f168369825e53641",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-transport-ws",
+      "url": "https://github.com/GetBusbar/busbar-transport-ws",
+      "commit": "38a9fecb96238645129ff323446e9c3648382a70",
+      "package": "busbar-transport-ws-plugin",
+      "kind": "transport",
+      "alias": "ws",
+      "image": "libbusbar_transport_ws_plugin.so",
+      "lock_sha256": "9a24bc9428f5354b981b2a92708f027e8b3c42196fdd677a889e7b6d5ceb25fb",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-auth-github",
+      "url": "https://github.com/GetBusbar/busbar-auth-github",
+      "commit": "2ae0285c6fd9cfc067cd86ecaa641d45c12d2418",
+      "package": "busbar-auth-github-plugin",
+      "kind": "auth",
+      "alias": "github",
+      "image": "libbusbar_auth_github_plugin.so",
+      "lock_sha256": "f2a5319a5221ae189e1ad5fda413494ff78615c3af8959dc3ae5fd03397e236c",
+      "former_names": [
+        "busbar-auth-github-plugin"
+      ],
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-auth-oauth",
+      "url": "https://github.com/GetBusbar/busbar-auth-oauth",
+      "commit": "b808e180c14a13e21fcc72d48e1f6ffe5ff2d25c",
+      "package": "busbar-auth-oauth-plugin",
+      "kind": "auth",
+      "alias": "oauth",
+      "image": "libbusbar_auth_oauth_plugin.so",
+      "lock_sha256": "62a53b08d15087ca8b5d05f9d428688e34812ebf911bfb81f84f0799921c39c8",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-auth-oidc",
+      "url": "https://github.com/GetBusbar/busbar-auth-oidc",
+      "commit": "af9a3d25a56446dda49a8dc8d1438aee06802052",
+      "package": "busbar-auth-oidc-plugin",
+      "kind": "auth",
+      "alias": "oidc",
+      "image": "libbusbar_auth_oidc_plugin.so",
+      "lock_sha256": "243a5e3b8ac0b3176e6354177cf543567c317d04c98a9555c4a1488d75c8f059",
+      "former_names": [
+        "busbar-auth-oidc-plugin"
+      ],
+      "sdk": "45a6613c2874fcf2510793436b05e35e997c4840"
+    },
+    {
+      "repo": "busbar-export-otlp",
+      "url": "https://github.com/GetBusbar/busbar-export-otlp",
+      "commit": "fdd636dbd117aa8d29508ce6184aac345338156a",
+      "package": "busbar-export-otlp-plugin",
+      "kind": "export",
+      "alias": "otlp",
+      "image": "libbusbar_export_otlp_plugin.so",
+      "lock_sha256": "6f6158a318b5c138f75f9be669085e9c17ddc677b0d1aa1984456b313ec3f4c5",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-export-webhook",
+      "url": "https://github.com/GetBusbar/busbar-export-webhook",
+      "commit": "eb7e43051dc65551365e02642eb77b81b9d45353",
+      "package": "busbar-export-webhook-plugin",
+      "kind": "export",
+      "alias": "request-log-webhook",
+      "image": "libbusbar_export_webhook_plugin.so",
+      "lock_sha256": "7b30901d5c4aa49f88e24fbe32ca7446448dc14d19ea56db54f805615f4ff9ac",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-hook-webrequest",
+      "url": "https://github.com/GetBusbar/busbar-hook-webrequest",
+      "commit": "482220ae24baede142ea00e61bfd6a4d80d5ab01",
+      "package": "busbar-hook-webrequest-plugin",
+      "kind": "hook",
+      "alias": "webrequest",
+      "image": "libbusbar_hook_webrequest_plugin.so",
+      "lock_sha256": "c23eb7e2d6b7907bd40e90b13dc1810ecbb0154858895f4de3905103d9c254a3",
+      "former_names": [
+        "busbar-webrequest"
+      ],
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-plane-a2a",
+      "url": "https://github.com/GetBusbar/busbar-plane-a2a",
+      "commit": "63647d365c329d478992d61e2c82421125786c41",
+      "package": "busbar-plane-agents-plugin",
+      "kind": "plane",
+      "alias": "a2a",
+      "image": "libbusbar_plane_agents_plugin.so",
+      "lock_sha256": "08ba9f33475661bbc4a93d25ef8829cebdbdf5da69429680a42f42476a1f704d",
+      "sdk": "4f84456fcaac7a6583edad70b5ac2a84757f90b5"
+    },
+    {
+      "repo": "busbar-plane-decisions",
+      "url": "https://github.com/GetBusbar/busbar-plane-decisions",
+      "commit": "9646d69f19e8d73cfdc3c1dee93610531247c6b2",
+      "package": "busbar-plane-decisions-plugin",
+      "kind": "plane",
+      "alias": "decisions",
+      "image": "libbusbar_plane_decisions_plugin.so",
+      "lock_sha256": "e565953b4a0b3b21eca13cb7563ac776bd75d56f54c4b61d36d65392790340ac",
+      "sdk": "407f4613352ef2960984e4876fde31ce5a633e15"
+    },
+    {
+      "repo": "busbar-plane-mcp",
+      "url": "https://github.com/GetBusbar/busbar-plane-mcp",
+      "commit": "e6e15ff8a48550a5db9eea61883171fe0c7730b5",
+      "package": "busbar-plane-tools-plugin",
+      "kind": "plane",
+      "alias": "mcp",
+      "image": "libbusbar_plane_tools_plugin.so",
+      "lock_sha256": "eedee61794b6464504aa0a2d73535862f527b345999190e1fd05cc656829cc03",
+      "sdk": "4f84456fcaac7a6583edad70b5ac2a84757f90b5"
+    },
+    {
+      "repo": "busbar-plane-passthrough",
+      "url": "https://github.com/GetBusbar/busbar-plane-passthrough",
+      "commit": "deac0f74cfc2bda6f131af0a581865f8e2ff3de0",
+      "package": "busbar-plane-passthrough-plugin",
+      "kind": "plane",
+      "alias": "passthrough",
+      "image": "libbusbar_plane_passthrough_plugin.so",
+      "lock_sha256": "541f14f8a7aa1d87782a1ebdd00ec658eabff80f84937bff0121a9e327d211eb",
+      "sdk": "7565b716eec675b6a49391626c83b9d43dfe8273"
+    },
+    {
+      "repo": "busbar-plane-streaming",
+      "url": "https://github.com/GetBusbar/busbar-plane-streaming",
+      "commit": "e95c02c4c5e8222ee2358b5d6f5b1df914a4de05",
+      "package": "busbar-plane-streams-plugin",
+      "kind": "plane",
+      "alias": "streaming",
+      "image": "libbusbar_plane_streams_plugin.so",
+      "lock_sha256": "dca8ef80f435a59c8a8b8e4ec907abb200c62fe8a3e2f56431d1d3f3937b31a2",
+      "sdk": "e94a9cf2e6e09ac2c9c295547648ac9016c7d908"
+    },
+    {
+      "repo": "busbar-secret-vault",
+      "url": "https://github.com/GetBusbar/busbar-secret-vault",
+      "commit": "d859c58059c1795003fc92d1de21f13f8c4db84d",
+      "package": "busbar-secret-vault-plugin",
+      "kind": "secret",
+      "alias": "vault",
+      "image": "libbusbar_secret_vault_plugin.so",
+      "lock_sha256": "d2af41264f458e31a98110a4ba87bbe5d2f6739b39fbd39035d457dd4b001f5b",
+      "former_names": [
+        "busbar-hashicorp-vault"
+      ],
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-store-mysql",
+      "url": "https://github.com/GetBusbar/busbar-store-mysql",
+      "commit": "3902f628ef3df261c491742b63cf308426b5e852",
+      "package": "busbar-store-mysql-plugin",
+      "kind": "store",
+      "alias": "mysql",
+      "image": "libbusbar_store_mysql_plugin.so",
+      "lock_sha256": "3a24ef98af87b705d5a9a951338bc552f33c96195a64973c9de1cad01b1e5ae9",
+      "former_names": [
+        "busbar-store-mysql-plugin"
+      ],
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-store-postgres",
+      "url": "https://github.com/GetBusbar/busbar-store-postgres",
+      "commit": "3be03d729c33b0344f32886558d4bf68e932e5a2",
+      "package": "busbar-store-postgres-plugin",
+      "kind": "store",
+      "alias": "postgres",
+      "image": "libbusbar_store_postgres_plugin.so",
+      "lock_sha256": "c7a9320223a657dd8817553c2f5d185705debf7f3a4e5c7e8573db4f4ddca0a0",
+      "former_names": [
+        "busbar-store-postgres-plugin"
+      ],
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-store-valkey",
+      "url": "https://github.com/GetBusbar/busbar-store-valkey",
+      "commit": "7039af925de248002e8d58081bc3020b15cfc379",
+      "package": "busbar-store-valkey-plugin",
+      "kind": "store",
+      "alias": "valkey",
+      "image": "libbusbar_store_valkey_plugin.so",
+      "lock_sha256": "1e4138148bbf4e14a1b8bf81bbf386e4314241637f00ca56c6be7b79a69e7b0e",
+      "former_names": [
+        "busbar-store-valkey-plugin"
+      ],
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-hook-complexity",
+      "url": "https://github.com/GetBusbar/busbar-hook-complexity",
+      "commit": "8afc5e86090afefa9c5138264bc91069cb39f4c7",
+      "package": "busbar-hook-complexity-plugin",
+      "kind": "hook",
+      "alias": "complexity",
+      "image": "libbusbar_hook_complexity_plugin.so",
+      "lock_sha256": "30aeb6cbc964deaea84ec32a0439ab168cd318ca04ec459fab2a1aac7caed105",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-hook-guardrails",
+      "url": "https://github.com/GetBusbar/busbar-hook-guardrails",
+      "commit": "419d56f5227526e27da835df461fa0712cc56927",
+      "package": "busbar-hook-guardrails-plugin",
+      "kind": "hook",
+      "alias": "guardrails",
+      "image": "libbusbar_hook_guardrails_plugin.so",
+      "lock_sha256": "d38fe5f3720bbf4f532548afa9e958e0f649d8b6a515b321ac7c19c7b9ff6b52",
+      "sdk": "64b59aaf6017e67b356160da7e41d9b3e730be80"
+    }
+  ],
+  "c_witness": {
+    "repo": "busbar-secret-c",
+    "url": "https://github.com/GetBusbar/busbar-secret-c",
+    "commit": "8d608f49adc9c378f64c97865239b2c487619d6c",
+    "sdk": "45a6613c2874fcf2510793436b05e35e997c4840",
+    "kind": "secret",
+    "language": "c",
+    "header": "crates/busbar-plugin-sdk/include/busbar_plugin.h"
+  }
+}

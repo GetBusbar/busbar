@@ -1,0 +1,151 @@
+{
+  "id": "interaction_create_stream",
+  "op": "interactions",
+  "caller": {
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "stream": {
+        "path": "/v1beta/interactions",
+        "method": "POST",
+        "body": {
+          "model": "gemini-2.5-pro",
+          "input": "Name a colour.",
+          "stream": true
+        },
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "end": {
+          "name": "interaction.completed"
+        },
+        "failed": {
+          "name": "error"
+        },
+        "content": "/delta/text",
+        "run": {
+          "input": 18,
+          "cache_read": 2,
+          "output": 8
+        }
+      }
+    }
+  },
+  "upstream": {
+    "gemini": {
+      "stream": {
+        "route": "POST /v1beta/interactions",
+        "answer": {
+          "framing": "sse",
+          "content_type": "text/event-stream",
+          "events": [
+            {
+              "name": "interaction.created",
+              "data": {
+                "event_type": "interaction.created",
+                "event_id": "e1",
+                "interaction": {
+                  "id": "run-1",
+                  "model": "gemini-2.5-pro",
+                  "status": "in_progress"
+                }
+              }
+            },
+            {
+              "name": "step.start",
+              "data": {
+                "event_type": "step.start",
+                "event_id": "e2",
+                "index": 0,
+                "step": {
+                  "type": "model_output"
+                }
+              }
+            },
+            {
+              "name": "step.delta",
+              "data": {
+                "event_type": "step.delta",
+                "event_id": "e3",
+                "index": 0,
+                "delta": {
+                  "type": "text",
+                  "text": "blue"
+                }
+              }
+            },
+            {
+              "name": "step.stop",
+              "data": {
+                "event_type": "step.stop",
+                "event_id": "e4",
+                "index": 0
+              }
+            },
+            {
+              "name": "interaction.completed",
+              "data": {
+                "event_type": "interaction.completed",
+                "event_id": "e5",
+                "interaction": {
+                  "id": "run-1",
+                  "model": "gemini-2.5-pro",
+                  "status": "completed",
+                  "created": "2026-11-20T00:00:00Z",
+                  "updated": "2026-11-20T00:00:01Z",
+                  "steps": [
+                    {
+                      "type": "model_output",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "blue"
+                        }
+                      ]
+                    }
+                  ],
+                  "usage": {
+                    "total_input_tokens": 20,
+                    "total_cached_tokens": 2,
+                    "total_output_tokens": 5,
+                    "total_thought_tokens": 3,
+                    "total_tool_use_tokens": 0,
+                    "total_tokens": 28
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "content": "/delta/text"
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "gemini": "/body/model"
+      }
+    },
+    {
+      "id": "input",
+      "on": "request",
+      "at": {
+        "gemini": "/body/input"
+      }
+    },
+    {
+      "id": "stream",
+      "on": "request",
+      "at": {
+        "gemini": "/body/stream"
+      }
+    }
+  ],
+  "units": {
+    "per_request": 1
+  }
+}

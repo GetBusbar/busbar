@@ -1,0 +1,5 @@
+# an older copy, not read
+anthropic:
+  protocol: anthropic
+  base_url: https://api.anthropic.com
+  notes: billed monthly

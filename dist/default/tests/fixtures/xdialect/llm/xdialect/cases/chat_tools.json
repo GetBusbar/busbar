@@ -1,0 +1,1125 @@
+{
+  "id": "chat_tools",
+  "op": "chat",
+  "caller": {
+    "anthropic": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/messages",
+        "headers": {
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "tools": [
+            {
+              "name": "get_weather",
+              "description": "The weather in a city.",
+              "input_schema": {
+                "type": "object",
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ]
+              }
+            }
+          ],
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Weather in Paris?"
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_xd",
+                  "name": "get_weather",
+                  "input": {
+                    "city": "Paris"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_xd",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Sunny."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "application/json"
+      }
+    },
+    "openai": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/chat/completions",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "The weather in a city.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            }
+          ],
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Weather in Paris?"
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "id": "toolu_xd",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\":\"Paris\"}"
+                  }
+                }
+              ],
+              "content": null
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "toolu_xd",
+              "content": "Sunny."
+            }
+          ]
+        },
+        "content_type": "application/json"
+      }
+    },
+    "responses": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/responses",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_output_tokens": 64,
+          "tools": [
+            {
+              "type": "function",
+              "name": "get_weather",
+              "description": "The weather in a city.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ]
+              },
+              "strict": null
+            }
+          ],
+          "input": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "input_text",
+                  "text": "Weather in Paris?"
+                }
+              ]
+            },
+            {
+              "type": "function_call",
+              "call_id": "toolu_xd",
+              "name": "get_weather",
+              "arguments": "{\"city\":\"Paris\"}"
+            },
+            {
+              "type": "function_call_output",
+              "call_id": "toolu_xd",
+              "output": "Sunny."
+            }
+          ]
+        },
+        "content_type": "application/json"
+      }
+    },
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/models/xd-{upstream}:generateContent",
+        "route": "/v1beta/models/{model}:generateContent",
+        "body": {
+          "generationConfig": {
+            "maxOutputTokens": 64
+          },
+          "tools": [
+            {
+              "functionDeclarations": [
+                {
+                  "name": "get_weather",
+                  "description": "The weather in a city.",
+                  "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "city": {
+                        "type": "STRING"
+                      }
+                    },
+                    "required": [
+                      "city"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "Weather in Paris?"
+                }
+              ]
+            },
+            {
+              "role": "model",
+              "parts": [
+                {
+                  "functionCall": {
+                    "id": "toolu_xd",
+                    "name": "get_weather",
+                    "args": {
+                      "city": "Paris"
+                    }
+                  },
+                  "thoughtSignature": "skip_thought_signature_validator"
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "functionResponse": {
+                    "id": "toolu_xd",
+                    "name": "get_weather",
+                    "response": {
+                      "output": "Sunny."
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "application/json"
+      }
+    },
+    "bedrock": {
+      "transport": "sigv4",
+      "sigv4": {
+        "region": "us-east-1",
+        "service": "bedrock"
+      },
+      "error": {
+        "kind": "/__type",
+        "words": "/message"
+      },
+      "whole": {
+        "path": "/model/xd-{upstream}/converse",
+        "route": "/model/{model}/converse",
+        "body": {
+          "inferenceConfig": {
+            "maxTokens": 64
+          },
+          "toolConfig": {
+            "tools": [
+              {
+                "toolSpec": {
+                  "name": "get_weather",
+                  "description": "The weather in a city.",
+                  "inputSchema": {
+                    "json": {
+                      "type": "object",
+                      "properties": {
+                        "city": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "city"
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "text": "Weather in Paris?"
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "toolUse": {
+                    "toolUseId": "toolu_xd",
+                    "name": "get_weather",
+                    "input": {
+                      "city": "Paris"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "toolResult": {
+                    "toolUseId": "toolu_xd",
+                    "content": [
+                      {
+                        "text": "Sunny."
+                      }
+                    ],
+                    "status": "success"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "application/json"
+      }
+    },
+    "cohere": {
+      "error": {
+        "words": "/message"
+      },
+      "whole": {
+        "path": "/v2/chat",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "The weather in a city.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            }
+          ],
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather in Paris?"
+            },
+            {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "id": "toolu_xd",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\":\"Paris\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "toolu_xd",
+              "content": "Sunny."
+            }
+          ]
+        },
+        "content_type": "application/json"
+      }
+    }
+  },
+  "upstream": {
+    "anthropic": {
+      "whole": {
+        "route": "POST /v1/messages",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "container": null,
+            "stop_details": null,
+            "id": "msg_xd",
+            "type": "message",
+            "role": "assistant",
+            "model": "xd-anthropic",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_ans",
+                "name": "get_weather",
+                "input": {
+                  "city": "Lyon"
+                },
+                "caller": {
+                  "type": "direct"
+                }
+              }
+            ],
+            "stop_reason": "tool_use",
+            "stop_sequence": null,
+            "usage": {
+              "cache_creation": {
+                "ephemeral_1h_input_tokens": 0,
+                "ephemeral_5m_input_tokens": 0
+              },
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "inference_geo": null,
+              "output_tokens_details": null,
+              "server_tool_use": null,
+              "service_tier": null,
+              "input_tokens": 11,
+              "output_tokens": 7
+            }
+          }
+        }
+      }
+    },
+    "openai": {
+      "whole": {
+        "route": "POST /v1/chat/completions",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "id": "chatcmpl-xd",
+            "object": "chat.completion",
+            "created": 1700000000,
+            "model": "xd-openai",
+            "choices": [
+              {
+                "index": 0,
+                "message": {
+                  "role": "assistant",
+                  "content": null,
+                  "refusal": null,
+                  "tool_calls": [
+                    {
+                      "id": "call_ans",
+                      "type": "function",
+                      "function": {
+                        "name": "get_weather",
+                        "arguments": "{\"city\":\"Lyon\"}"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": "tool_calls",
+                "logprobs": null
+              }
+            ],
+            "usage": {
+              "prompt_tokens": 11,
+              "completion_tokens": 7,
+              "total_tokens": 18
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "whole": {
+        "route": "POST /v1/responses",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "id": "resp_xd",
+            "object": "response",
+            "created_at": 1700000000,
+            "status": "completed",
+            "error": null,
+            "incomplete_details": null,
+            "instructions": null,
+            "model": "xd-responses",
+            "tools": [],
+            "tool_choice": "auto",
+            "parallel_tool_calls": true,
+            "metadata": {},
+            "temperature": 1,
+            "top_p": 1,
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_ans",
+                "call_id": "call_ans",
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Lyon\"}",
+                "status": "completed"
+              }
+            ],
+            "usage": {
+              "input_tokens": 11,
+              "input_tokens_details": {
+                "cache_write_tokens": 0,
+                "cached_tokens": 0
+              },
+              "output_tokens": 7,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "total_tokens": 18
+            }
+          }
+        }
+      }
+    },
+    "gemini": {
+      "whole": {
+        "route": "POST /v1beta/models/{model}%3AgenerateContent",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "functionCall": {
+                        "name": "get_weather",
+                        "args": {
+                          "city": "Lyon"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "finishReason": "STOP",
+                "index": 0
+              }
+            ],
+            "usageMetadata": {
+              "promptTokenCount": 11,
+              "candidatesTokenCount": 7,
+              "totalTokenCount": 18
+            },
+            "modelVersion": "xd-gemini"
+          }
+        }
+      }
+    },
+    "bedrock": {
+      "whole": {
+        "route": "POST /model/{model}/converse",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "output": {
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "toolUse": {
+                      "toolUseId": "tooluse_ans",
+                      "name": "get_weather",
+                      "input": {
+                        "city": "Lyon"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "stopReason": "tool_use",
+            "usage": {
+              "inputTokens": 11,
+              "outputTokens": 7,
+              "totalTokens": 18
+            },
+            "metrics": {
+              "latencyMs": 5
+            }
+          }
+        }
+      }
+    },
+    "cohere": {
+      "whole": {
+        "route": "POST /v2/chat",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "id": "xd",
+            "finish_reason": "TOOL_CALL",
+            "message": {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "id": "call_ans",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\":\"Lyon\"}"
+                  }
+                }
+              ]
+            },
+            "usage": {
+              "billed_units": {
+                "input_tokens": 11,
+                "output_tokens": 7
+              },
+              "tokens": {
+                "input_tokens": 11,
+                "output_tokens": 7
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/model",
+        "openai": "/body/model",
+        "responses": "/body/model",
+        "gemini": "/route/model",
+        "bedrock": "/route/model",
+        "cohere": "/body/model"
+      }
+    },
+    {
+      "id": "output_cap",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/max_tokens",
+        "openai": "/body/max_tokens",
+        "responses": "/body/max_output_tokens",
+        "gemini": "/body/generationConfig/maxOutputTokens",
+        "bedrock": "/body/inferenceConfig/maxTokens",
+        "cohere": "/body/max_tokens"
+      }
+    },
+    {
+      "id": "tool",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/tools/0",
+        "openai": "/body/tools/0",
+        "responses": "/body/tools/0",
+        "gemini": "/body/tools/0",
+        "bedrock": "/body/toolConfig/tools/0",
+        "cohere": "/body/tools/0"
+      },
+      "value": {
+        "anthropic": {
+          "name": "get_weather",
+          "description": "The weather in a city.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        },
+        "openai": {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "The weather in a city.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          }
+        },
+        "responses": {
+          "type": "function",
+          "name": "get_weather",
+          "description": "The weather in a city.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          },
+          "strict": null
+        },
+        "gemini": {
+          "functionDeclarations": [
+            {
+              "name": "get_weather",
+              "description": "The weather in a city.",
+              "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                  "city": {
+                    "type": "STRING"
+                  }
+                },
+                "required": [
+                  "city"
+                ]
+              }
+            }
+          ]
+        },
+        "bedrock": {
+          "toolSpec": {
+            "name": "get_weather",
+            "description": "The weather in a city.",
+            "inputSchema": {
+              "json": {
+                "type": "object",
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ]
+              }
+            }
+          }
+        },
+        "cohere": {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "The weather in a city.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "question",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages/0",
+        "openai": "/body/messages/0",
+        "responses": "/body/input/0",
+        "gemini": "/body/contents/0",
+        "bedrock": "/body/messages/0",
+        "cohere": "/body/messages/0"
+      },
+      "value": {
+        "anthropic": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        "openai": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        "responses": {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        "gemini": {
+          "role": "user",
+          "parts": [
+            {
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        "bedrock": {
+          "role": "user",
+          "content": [
+            {
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        "cohere": {
+          "role": "user",
+          "content": "Weather in Paris?"
+        }
+      }
+    },
+    {
+      "id": "tool_call",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages/1",
+        "openai": "/body/messages/1",
+        "responses": "/body/input/1",
+        "gemini": "/body/contents/1",
+        "bedrock": "/body/messages/1",
+        "cohere": "/body/messages/1"
+      },
+      "value": {
+        "anthropic": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_xd",
+              "name": "get_weather",
+              "input": {
+                "city": "Paris"
+              }
+            }
+          ]
+        },
+        "openai": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "toolu_xd",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ],
+          "content": null
+        },
+        "responses": {
+          "type": "function_call",
+          "call_id": "toolu_xd",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        },
+        "gemini": {
+          "role": "model",
+          "parts": [
+            {
+              "functionCall": {
+                "id": "toolu_xd",
+                "name": "get_weather",
+                "args": {
+                  "city": "Paris"
+                }
+              },
+              "thoughtSignature": "skip_thought_signature_validator"
+            }
+          ]
+        },
+        "bedrock": {
+          "role": "assistant",
+          "content": [
+            {
+              "toolUse": {
+                "toolUseId": "toolu_xd",
+                "name": "get_weather",
+                "input": {
+                  "city": "Paris"
+                }
+              }
+            }
+          ]
+        },
+        "cohere": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "toolu_xd",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tool_result",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages/2",
+        "openai": "/body/messages/2",
+        "responses": "/body/input/2",
+        "gemini": "/body/contents/2",
+        "bedrock": "/body/messages/2",
+        "cohere": "/body/messages/2"
+      },
+      "value": {
+        "anthropic": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "toolu_xd",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Sunny."
+                }
+              ]
+            }
+          ]
+        },
+        "openai": {
+          "role": "tool",
+          "tool_call_id": "toolu_xd",
+          "content": "Sunny."
+        },
+        "responses": {
+          "type": "function_call_output",
+          "call_id": "toolu_xd",
+          "output": "Sunny."
+        },
+        "gemini": {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "id": "toolu_xd",
+                "name": "get_weather",
+                "response": {
+                  "output": "Sunny."
+                }
+              }
+            }
+          ]
+        },
+        "bedrock": {
+          "role": "user",
+          "content": [
+            {
+              "toolResult": {
+                "toolUseId": "toolu_xd",
+                "content": [
+                  {
+                    "text": "Sunny."
+                  }
+                ],
+                "status": "success"
+              }
+            }
+          ]
+        },
+        "cohere": {
+          "role": "tool",
+          "tool_call_id": "toolu_xd",
+          "content": "Sunny."
+        }
+      }
+    },
+    {
+      "id": "call_name",
+      "on": "answer",
+      "at": {
+        "anthropic": "/body/content/0/name",
+        "openai": "/body/choices/0/message/tool_calls/0/function/name",
+        "responses": "/body/output/0/name",
+        "gemini": "/body/candidates/0/content/parts/0/functionCall/name",
+        "bedrock": "/body/output/message/content/0/toolUse/name",
+        "cohere": "/body/message/tool_calls/0/function/name"
+      }
+    },
+    {
+      "id": "call_arguments",
+      "on": "answer",
+      "at": {
+        "anthropic": "/body/content/0/input",
+        "openai": "/body/choices/0/message/tool_calls/0/function/arguments",
+        "responses": "/body/output/0/arguments",
+        "gemini": "/body/candidates/0/content/parts/0/functionCall/args",
+        "bedrock": "/body/output/message/content/0/toolUse/input",
+        "cohere": "/body/message/tool_calls/0/function/arguments"
+      },
+      "value": {
+        "anthropic": {
+          "city": "Lyon"
+        },
+        "openai": "{\"city\":\"Lyon\"}",
+        "responses": "{\"city\":\"Lyon\"}",
+        "gemini": {
+          "city": "Lyon"
+        },
+        "bedrock": {
+          "city": "Lyon"
+        },
+        "cohere": "{\"city\":\"Lyon\"}"
+      }
+    },
+    {
+      "id": "stop",
+      "on": "answer",
+      "at": {
+        "anthropic": "/body/stop_reason",
+        "openai": "/body/choices/0/finish_reason",
+        "responses": "/body/status",
+        "gemini": "/body/candidates/0/finishReason",
+        "bedrock": "/body/stopReason",
+        "cohere": "/body/finish_reason"
+      },
+      "value": {
+        "anthropic": "tool_use",
+        "openai": "tool_calls",
+        "responses": "completed",
+        "gemini": "STOP",
+        "bedrock": "tool_use",
+        "cohere": "TOOL_CALL"
+      }
+    }
+  ],
+  "set": {
+    "anthropic": [
+      {
+        "at": "/body/stream",
+        "why": "the plane states the caller's stream choice to the far end"
+      }
+    ],
+    "openai": [
+      {
+        "at": "/body/stream",
+        "why": "the plane states the caller's stream choice to the far end"
+      }
+    ],
+    "responses": [
+      {
+        "at": "/body/stream",
+        "why": "the plane states the caller's stream choice to the far end"
+      }
+    ],
+    "cohere": [
+      {
+        "at": "/body/stream",
+        "why": "the plane states the caller's stream choice to the far end"
+      }
+    ],
+    "gemini": [
+      {
+        "at": "/body/model",
+        "why": "the Gemini writer names the routed model in the body as well as the path"
+      }
+    ]
+  },
+  "units": {
+    "per_request": 1,
+    "input": 11,
+    "output": 7
+  }
+}

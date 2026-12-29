@@ -1,0 +1,15 @@
+# The lint units' clippy seconds (unit<TAB>seconds), read by busbar-ci templates/engine.yml .lint-cross to deal the units over
+# the lint and lint-x86 shards: longest first, each to the least-loaded shard, each unit linted in exactly one shard (clippy
+# --no-deps). A unit is a root workspace member (package name) or one of the two other manifests (dist/default,
+# tools/system-hammer); busbar-ci-checks test lint_weights_name_exactly_the_lint_units keeps this list equal to them.
+dist/default	220
+busbar-crypto	205
+busbar-engine	85
+busbar-admin	18
+busbar-host	17
+busbar-plugin-sdk	15
+busbar-config	14
+busbar	10
+busbar-artifact-verifier	5
+busbar-ffi	4
+busbar-migrate	3

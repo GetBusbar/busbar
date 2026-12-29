@@ -1,96 +1,105 @@
 # Contributing to Busbar
 
-Thanks for your interest in improving Busbar. This document covers how to build,
-test, and submit changes.
-
-
-## Cutting a release: refresh the migration corpus
-
-After tagging, run `tests/migration-corpus/refresh.sh` so the new release's `config.yaml` joins the
-corpus. `crates/busbar/tests/migration_corpus.rs` then asserts, on every CI run, that a config from
-that version still migrates to whatever the current shape is.
-
-The point is that the guarantee grows automatically: an operator on any released version can run
-`busbar --migrate-config` and get something that boots. See
-`tests/migration-corpus/README.md` for why it holds real shipped files rather than fixtures.
+By contributing, you agree your contributions are licensed under the project's
+[Apache-2.0](LICENSE) license. How the project is run, and who decides, is in
+[GOVERNANCE.md](GOVERNANCE.md).
 
 ## Ground rules
 
 - Be respectful and constructive in all project spaces.
-- By contributing, you agree your contributions are licensed under the project's
-  [Apache-2.0](LICENSE) license.
-- Security issues go through [SECURITY.md](SECURITY.md), **not** public issues.
+- Security issues go through [SECURITY.md](SECURITY.md), **not** public discussions or issues.
 
-## Development setup
+## Reporting a bug or asking for a feature
 
-Busbar is a single Rust binary. You need a recent stable toolchain
-(`rustup` recommended).
+The public [GitHub repository](https://github.com/GetBusbar/busbar) is a mirror and has no issue
+tracker. Report bugs and propose enhancements in its
+[Discussions](https://github.com/GetBusbar/busbar/discussions). Include the Busbar version, the
+platform, a minimal configuration with every secret removed, the steps to reproduce, and what you
+expected against what happened. Search the existing discussions first.
+
+Discussions are public and stay archived. Each actionable report becomes an issue in the project's
+GitLab, in the repository that owns the code, and that issue links back to the discussion. Replies
+are best effort; there is no response-time commitment.
+
+## Developer Certificate of Origin
+
+A contribution from outside the project carries a `Signed-off-by: Name <email>` trailer on every
+commit, certifying the [Developer Certificate of Origin 1.1](https://developercertificate.org/).
+`git commit -s` adds it. Sign off only for work you can certify, and never for someone else.
+Commits made inside the project by its maintainer are covered by the Apache-2.0 licence on
+contribution and carry no sign-off.
+
+## Build and test on a fresh checkout
+
+The toolchain is pinned by `rust-toolchain.toml`; `rustup` installs it on the first `cargo` call in the
+checkout. A C compiler (`cc`) is needed to build the crypto backend (AWS-LC). Then:
 
 ```bash
-cargo build              # debug build
-cargo test               # run tests
-cargo clippy --all-targets -- -D warnings   # lints must be clean
-cargo fmt --all          # format before committing
+cargo build --locked -p busbar --bin busbar          # the core binary, target/debug/busbar
+cargo test --locked -p <crate>                        # one crate's tests
+cargo install cargo-nextest --locked                  # the runner CI uses
+cargo nextest run --locked --workspace
+cargo test --locked --workspace --doc
 ```
 
-Run locally against the shipped example config (two YAML files; keys are supplied
-via the env vars named in `config.yaml`):
+The last two are what CI's `test` job runs. [Testing](docs/testing.md) says where each kind of test
+lives, and [What CI checks](docs/ci.md) lists every check a change is held to, on every change and on
+a release.
 
-```bash
-export BUSBAR_CLIENT_TOKEN=dev-token
-export ANTHROPIC_KEY=sk-ant-...      # any provider key referenced by config.yaml
-BUSBAR_PROVIDERS=./providers.yaml BUSBAR_CONFIG=./config.yaml cargo run
-curl -s localhost:8080/healthz
-curl -s -H "Authorization: Bearer $BUSBAR_CLIENT_TOKEN" localhost:8080/stats | jq
-```
+## How a change lands
 
-See [docs/configuration.md](docs/configuration.md) for the full config reference.
+### External contributions (GitHub mirror)
 
-## Before you open a pull request
+The public [GitHub repository](https://github.com/GetBusbar/busbar) is a read-only mirror and does
+not accept pull requests. To submit a code or documentation change from outside the project:
 
-1. **`cargo fmt --all`** — code must be rustfmt-clean.
-2. **`cargo clippy --all-targets -- -D warnings`** — no warnings.
-3. **`cargo build && cargo test`** — green.
-4. Add or update tests for any behavior change. The circuit-breaker disposition
-   logic in particular should be covered by tests, not just inspection.
-5. **No `_ =>` catch-all arms** in disposition/breaker `match` statements — the
-   exhaustive match is how the compiler enforces that every failure mode is
-   handled. This is a project invariant.
-6. **`scripts/structure-lint.sh`** — green. Beyond code layout it enforces the
-   remediation contract's choke-point registry.
-7. Update documentation when you change behavior or config.
+1. Develop against `dev` and sign off every commit with `git commit -s` (`Signed-off-by: Name <email>`,
+   certifying the DCO above).
+2. Generate patch files with `git format-patch origin/dev` (or link a public git branch/patch set)
+   and post them in [GitHub Discussions](https://github.com/GetBusbar/busbar/discussions), stating
+   what changed, why, and how it was tested. No AI attribution.
+3. Maintainers review accepted patches and import them into the canonical repository so they run
+   through the full CI and supply-chain gates before landing on `dev`.
 
-## Fixing a defect: the remediation contract
+### Maintainer workflow (canonical repository)
 
-Read [docs/testing.md § The remediation contract](docs/testing.md#the-remediation-contract)
-before fixing a bug. In short:
+1. Branch `lane-<name>` from `origin/dev`. `predev` is retired.
+2. Before you ship, format, lint and run the few tests directly covering the change. Full
+   behavior suites and supply-chain checks run in CI. Follow the current
+   owner-authorized runner path for the branch; a local quick check is not final certification.
 
-- **A finding with a sibling is not a bug — it is a missing choke point.** If the
-  same mistake is possible at a second call site, fix the class, not the instance.
-- **The fix is the choke point + ONE class-level test**, not N patched instances
-  with N tests.
-- **A repeat sibling means the class was never fixed**: the previous
-  remediation patched an instance instead of the class.
-- A defect test must be **contract-derived**, **RED-demonstrated**, or
-  **cross-checked by an independent oracle** — a `assert_eq!(actual, <inline
-  constant>)` that restates the implementation guards nothing.
+   ```bash
+   cargo fmt --all
+   cargo metadata --format-version 1 >/dev/null   # refreshes a stale Cargo.lock
+   ```
 
-Your changeset should name the choke point it attaches to, its one class-level
-test, and the RED-before note (`RED at <sha>: <failure line>`).
+   Final CI evidence binds fmt, clippy/workspace lints, behavior tests,
+   and supply-chain checks (both `cargo deny` and `cargo vet`) to the actual final product revision.
+3. When authorized to commit/push, push the lane and open a merge request into `dev`. Inspect the CI
+   result and fix actual failures. QA/main promotion and signed publication require the owner's
+   authority.
+4. The merge request body says what changed, why, and the ruling or issue it implements. No AI
+   attribution.
 
-## Commit & PR conventions
+## Fixing a defect: the remediation contract and what every PR is held to
 
-- Keep commits focused; squash noisy WIP commits before opening the PR.
-- Write a clear PR description: what changed, why, and how it was verified.
-- Reference any related issue.
-- Stage files by name; avoid sweeping `git add -A` that pulls in unrelated changes.
+- Red-before-green: every behaviour change ships a test that fails without it. Tests live in their
+  own files, not inline in production code.
+- Preserve current dev behavior except for the change being implemented. Historical
+  1.5.5 fixtures are compatibility evidence, not architecture to restore. Do not rewrite
+  historical fixtures to conceal a regression.
+- A `$` (money) change is its own PR.
+- No `_ =>` catch-all arms in the disposition/breaker `match` statements: the exhaustive match is
+  how the compiler proves every failure mode is handled. A backend is ejected for upstream faults,
+  never for a client-supplied 4xx.
+- `git -C` only, no `git stash`, no force-push except `--force-with-lease` on your own branch.
+- Fixing a defect: a finding with a sibling is a missing choke point, not one bug. Fix the class at its
+  choke point (the one place every sibling passes through), route every sibling through it, attach ONE
+  class-level test there, and name the RED-before in the PR. A later sibling of an already fixed family
+  means the class was never fixed: build the choke point that should have been built.
+- Bring unresolved design questions to the owner with the current code and a concrete proposal.
 
-## Architecture
+## Cutting a release
 
-The circuit breaker — the upstream-vs-client failure taxonomy — is the core of the
-project; changes there deserve extra care and review. A backend is ejected for
-*upstream* faults but never for *client-supplied* 4xx.
-
-## Questions
-
-Open a discussion or issue. We're happy to help you get oriented.
+After tagging, run `tests/migration-corpus/refresh.sh` so the new release's `config.yaml` joins the
+corpus (see `tests/migration-corpus/README.md`).

@@ -1,0 +1,14 @@
+  ws:
+    url: "https://127.0.0.1:9/rpc"
+    tls: { pin_spki: ["sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="] }
+    pin: { mechanism: cert_spki }
+    prompts_allow:
+      greet:
+        description: "a greeting"
+        template: "Hello from the operator."
+        ask_caller:
+          - confirm:
+              method: elicitation/create
+              params:
+                message: "Render the greeting?"
+                requestedSchema: { type: object, properties: { ok: { type: boolean } } }

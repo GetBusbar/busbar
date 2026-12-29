@@ -1,0 +1,12 @@
+metering	billable_requests	11
+metering	cache_read	5007000000
+metering	cache_write	250000000
+metering	input	4000002000000000
+metering	output	461000000
+metering	requests	14
+usage	billable_requests	13
+usage	cache_read	5007000000
+usage	cache_write	262000000
+usage	input	4000002000000000
+usage	output	551000000
+usage	requests	12

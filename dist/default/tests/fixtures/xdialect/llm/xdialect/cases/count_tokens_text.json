@@ -1,0 +1,71 @@
+{
+  "id": "count_tokens_text",
+  "op": "count_tokens",
+  "caller": {
+    "anthropic": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/messages/count_tokens",
+        "headers": {
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "xd-{upstream}",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "application/json"
+      }
+    }
+  },
+  "upstream": {
+    "anthropic": {
+      "whole": {
+        "route": "POST /v1/messages/count_tokens",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "input_tokens": 11
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/model"
+      }
+    },
+    {
+      "id": "messages",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages"
+      }
+    },
+    {
+      "id": "count",
+      "on": "answer",
+      "at": {
+        "anthropic": "/body/input_tokens"
+      }
+    }
+  ],
+  "units": {}
+}

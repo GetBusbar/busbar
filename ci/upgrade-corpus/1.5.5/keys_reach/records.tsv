@@ -1,0 +1,10 @@
+# A 1.5.5 key table with every reach a key could hold: scoped to two pools, scoped to none (an
+# empty list), unscoped (every pool), a tombstone, and two self-serve keys (one whose id is its
+# subject's under the signing key, one that cannot be verified).
+head	keys	1	id	id,name,key_group,allowed_pools,labels,enabled,generation_hash,created_at,updated_at,expires_at,deleted_at,revision
+row	keys	t:vk_scoped	t:scoped	n	t:["fast","batch"]	t:{}	i:1	t:binding:vk_scoped:0	i:1700000000	i:1700000000	n	n	i:1
+row	keys	t:vk_none	t:none	n	t:[]	t:{}	i:1	t:binding:vk_none:0	i:1700000000	i:1700000000	n	n	i:2
+row	keys	t:vk_all	t:all	t:growth	n	t:{"tier":"gold"}	i:1	t:binding:vk_all:4	i:1700000000	i:1700000500	n	n	i:3
+row	keys	t:vk_gone	t:gone	n	n	t:{}	i:0	t:binding:vk_gone:1	i:1700000000	i:1700000900	n	i:1700000900	i:4
+row	keys	t:vk_alice	t:self-serve key (alice)	t:user:alice	t:["fast"]	t:{}	i:1	t:binding:vk_alice:3	i:1700001000	i:1700001000	i:1800001000	n	i:5
+row	keys	t:vk_bob	t:self-serve key (bob)	t:user:bob	n	t:{}	i:1	t:binding:vk_bob:0	i:1700002000	i:1700002000	n	n	i:6

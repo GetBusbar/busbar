@@ -1,0 +1,6 @@
+busbar-owner-ruling v1
+id: OWNER-ABI-HARDEN-2026-12-02
+
+admits: 311d027b75422238af9384c59a6fcea0b56bf1be
+
+Commit 311d027b75 (the RED tests of the signed-rulings guard, abi_frozen_tests.rs, merged without an Owner-Ruling trailer) is approved as hardening: it tightens the abi-frozen guard and loosens nothing. The guard admits a commit that carries no trailer only when a ruling in owner-rulings/, signed by me and verified as for a trailer, names its full id on an "admits:" line. This statement rules that commit and this change to the guard itself.

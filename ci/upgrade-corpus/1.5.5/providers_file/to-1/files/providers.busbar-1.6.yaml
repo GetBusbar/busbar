@@ -1,0 +1,4 @@
+# upstreams
+anthropic:
+  protocol: anthropic
+  base_url: https://api.anthropic.com

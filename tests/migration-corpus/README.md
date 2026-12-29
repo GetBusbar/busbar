@@ -2,7 +2,7 @@
 
 Every `config.yaml` busbar has ever shipped, and the `providers.yaml` that shipped beside it, from
 every non-rc git tag. `crates/busbar/tests/migration_corpus.rs` migrates each one with
-`busbar --migrate-config` and asserts the result is a config the CURRENT binary accepts.
+the first-boot migration and asserts the result is a config the CURRENT binary accepts.
 
 ## Why real files, not fixtures
 
@@ -17,15 +17,35 @@ nothing noticed until a daily poll went red. It had two independent breaks, and 
 the second — config validation stops at the first error, so fixing the reported problem only moved
 the failure. A corpus finds every era's break at once, before a release, not after.
 
+## Hand-written cases no tag shipped
+
+`private-destinations/` is a 1.5.5-shaped `config.yaml` and the `providers.yaml` beside it whose
+providers reach private upstreams. It covers an address literal, `localhost`, a private name, a
+private entry only the catalog states, and a private `token_url`. No release shipped one, and every
+config in `from-tags/` names only public `https://` upstreams. 1.5.5 dialled such upstreams with no
+allowlist; 1.6.0 refuses them unless the provider sets `providers.<name>.allow_private: true` (a
+`base_url` written in config.yaml is no consent; a plugin instance names its private origins in its own
+`private_reach`). The first boot from 1.5.5 writes `allow_private: true` for each provider here whose
+configured or catalog `base_url` or `token_url` host is a private or loopback literal, `localhost`, or a
+name that resolves to one, and never for a public host or cloud metadata. No test reads this directory
+yet; a test that migrates it must answer names through the migration's resolver seam
+(`busbar_migrate::Resolver`), never real DNS. `refresh.sh` leaves this directory alone.
+
 ## Adding a release
 
 ```
 tests/migration-corpus/refresh.sh
 ```
 
-Regenerates both directories from tags. Run it after cutting a release so the new version joins the
-corpus; the test discovers the directory, so no code changes. It is idempotent and rewrites from
-scratch, so a file removed upstream disappears here too.
+Regenerates `from-tags/` from the release (`vX.Y.Z`) tags and rewrites the tag-derived catalogs in
+`providers/` (hand-added companion catalogs there are kept). Run it after cutting a release so the new
+version joins the corpus; the test discovers the directory, so no code changes. It is idempotent and
+rewrites `from-tags/` from scratch, so a config removed upstream disappears here too.
+
+`tests/migration-corpus/refresh.sh --check` proves the corpus is whole against the tags: every file a
+release shipped is present byte-identical and `from-tags/` holds nothing no tag shipped. It is what
+caught v1.5.3, v1.5.4 and v1.5.5 never having joined (TODO item 48); `scripts/verify-1.6.0-done.sh
+--selftest` runs it, and refuses a corpus with the newest release's config removed.
 
 ## What the test actually asserts
 

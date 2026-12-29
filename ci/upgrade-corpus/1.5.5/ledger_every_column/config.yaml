@@ -1,0 +1,37 @@
+# 1.5.5: a durable node on the SQLite store plugin; its ledger is records.tsv.
+listen: "127.0.0.1:8080"
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+auth:
+  chain: [keys]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+  openai:
+    api_key: { env: OPENAI_KEY }
+models:
+  claude:
+    provider: anthropic
+  gpt-4o:
+    provider: openai
+groups:
+  growth:
+    limits:
+      - { budget: 1000000, per: month }
+pools:
+  fast:
+    members:
+      - model: claude
+      - model: gpt-4o
+  batch:
+    members:
+      - model: claude
+rate_card:
+  claude: { input_utok: 3, output_utok: 15, cache_read_utok: 0.3, cache_write_utok: 3.75 }
+  gpt-4o: { input_utok: 2.5, output_utok: 10 }
+store:
+  module: busbar-store-sqlite-plugin
+  settings:
+    db_path: /var/lib/busbar/busbar.db

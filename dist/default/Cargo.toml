@@ -1,0 +1,1160 @@
+[package]
+# THE DEFAULT DISTRIBUTION (rc3): the lean rc3 core (crates/busbar and the five crates under it)
+# plus the 19 untouched standard plugins compiled in.
+name = "busbar-default"
+version = "1.6.0"
+repository = "https://github.com/GetBusbar/busbar"
+publish = false
+build = "build.rs"
+autotests = false # the root tests are consolidated in root_1 plus standalone [[test]] binaries below
+edition = "2021"
+rust-version = "1.97"
+description = "Native-protocol LLM gateway: lossless cross-protocol translation, weighted pools, per-(pool,lane) circuit breaking, and governance — in one self-contained Rust binary."
+license = "Apache-2.0"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "busbar"
+path = "src/main.rs"
+
+[dependencies]
+# The rc3 core crates + ABI/crypto.
+busbar = { path = "../../crates/busbar", default-features = false }
+busbar-host = { path = "../../crates/busbar-host" }
+busbar-engine = { path = "../../crates/busbar-engine" }
+busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
+busbar-crypto = { path = "../../crates/busbar-crypto" }
+# No tracing subscriber or log logger is installed in the shipped rc3 binary; strip dead callsites in release builds.
+tracing = { workspace = true, features = ["release_max_level_off"] }
+log = { workspace = true, features = ["release_max_level_off"] }
+# The 19 linked plugins declared in [package.metadata.busbar.rc3] linked.
+busbar-store-memory = { workspace = true }
+busbar-secret-env = { workspace = true }
+busbar-secret-file = { workspace = true }
+busbar-transport-http = { workspace = true }
+busbar-transport-webrtc = { workspace = true }
+busbar-transport-ws = { workspace = true }
+busbar-transport-grpc = { workspace = true }
+busbar-plane-models = { workspace = true }
+busbar-plane-tools = { workspace = true }
+busbar-plane-agents = { workspace = true }
+busbar-plane-streams = { workspace = true }
+busbar-plane-decisions = { workspace = true }
+busbar-hook-ranking = { workspace = true }
+busbar-hook-complexity = { workspace = true }
+busbar-hook-guardrails-plugin = { workspace = true }
+busbar-auth-admin-tokens = { workspace = true }
+busbar-auth-header = { workspace = true }
+busbar-auth-sigv4 = { workspace = true }
+busbar-auth-oauth = { workspace = true }
+
+# Global allocator: jemalloc on EVERY target EXCEPT windows-msvc (System there).
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator = { workspace = true, features = ["disable_cache_oblivious"] }
+
+[target.'cfg(target_env = "musl")'.dependencies]
+tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] }
+
+[features]
+# DTLS (busbar-crypto `dtls`): the root crates turn it on, never a library crate. A private backend
+# without DTLS items builds with `--no-default-features`.
+default = ["dtls"]
+dtls = ["busbar/dtls", "busbar-crypto/dtls"]
+# The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
+test-harness = ["busbar/test-harness"]
+# An engine built for release (opt-in; RELEASE-ENGINE): admits only released contract lines from pins/.
+release-engine = ["busbar/release-engine"]
+# Compatibility flag passed by busbar-ci root test archive invocations.
+openapi-schema = []
+
+# THE RC3 LINKED TABLE (crates/busbar-core/build.rs): `<alias>=<crate>` rows, each crate's `PLUGIN` header.
+[package.metadata.busbar.rc3]
+linked = ["store-memory=busbar-store-memory", "secret-env=busbar-secret-env", "secret-file=busbar-secret-file", "transport-http=busbar-transport-http", "transport-webrtc=busbar-transport-webrtc", "plane-models-door=busbar-plane-models", "plane-decisions=busbar-plane-decisions", "plane-tools-door=busbar-plane-tools", "plane-streams=busbar-plane-streams", "plane-agents-door=busbar-plane-agents", "hooks-ranking=busbar-hook-ranking", "hooks-complexity=busbar-hook-complexity", "hooks-guardrails=busbar-hook-guardrails-plugin", "auth-admin-tokens=busbar-auth-admin-tokens", "auth-header=busbar-auth-header", "auth-sigv4=busbar-auth-sigv4", "auth-oauth=busbar-auth-oauth", "transport-ws=busbar-transport-ws", "transport-grpc=busbar-transport-grpc"]
+
+# THE ADMIN API DOCUMENT this distribution publishes: the OpenAPI document its admin listener serves at
+# `GET /api/v1/admin/openapi.json`, describing the planes linked here. The admin crate compresses
+# this document at build time for both binaries. Path relative to this manifest.
+[package.metadata.busbar.admin-openapi]
+document = "openapi.json"
+
+[package.metadata.busbar.always-on]
+transport-webrtc = "busbar-transport-webrtc"
+transport-ws = "busbar-transport-ws"
+transport-grpc = "busbar-transport-grpc"
+plane-models-door = "busbar-plane-models"
+store-memory = "busbar-store-memory"
+secret-env = "busbar-secret-env"
+secret-file = "busbar-secret-file"
+plane-tools-door = "busbar-plane-tools"
+plane-agents-door = "busbar-plane-agents"
+plane-streams = "busbar-plane-streams"
+plane-decisions = "busbar-plane-decisions"
+auth-admin-tokens = "busbar-auth-admin-tokens"
+auth-header = "busbar-auth-header"
+auth-sigv4 = "busbar-auth-sigv4"
+auth-oauth = "busbar-auth-oauth"
+hooks-ranking = "busbar-hook-ranking"
+
+# Core's source, which this distribution compiles: build.rs, src/main.rs and the root modules.
+[package.metadata.busbar.core]
+dir = "../../crates/busbar"
+
+# ── THE LINKED PLUGINS (K1, #2 rule (1)) ─────────────────────────────────────────────────────────────
+# The composition root's source names no plugin: WHICH plugins a build links is this data. build.rs
+# (src/linked_gen.rs) reads the three tables below and writes `$OUT_DIR/linked.rs`, which main.rs
+# includes: `extern crate <crate> as _;` for every row that is enabled (a cargo feature, or an `always-on` row), `LINKED` — one
+# table per registration axis over each linked crate's `linked` entry module (the contract
+# PLANE_DECLARATION joined kernel-side to its kernel-typed PLANE_HOOKS, protocol declarations,
+# arrivals, diagnostics, installers …) — a `linked_*` cfg per root-bound seam an enabled entry drives,
+# and the `ROOT_UNITS` table of each enabled root module's `ROOT_UNIT`. `src/root/linked.rs` folds
+# them into the kernel's registration seams, axis by axis, in table order — the same path an entry
+# adapted from a plugin dropped into `plugins/` feeds.
+#
+# THE ORDER IS THE REGISTRATION ORDER on every axis (protocols, planes, diagnostics, WS arrivals, the
+# root-bound seams): appending a row keeps every existing protocol's index; inserting one renumbers
+# them. `crates/busbar/tests/composition_root_names_no_linked_plugin.rs` refuses a `main.rs` that
+# names any crate or root module listed here.
+[package.metadata.busbar.linked]
+# THE AUTH ROWS: the operator credential's module (a MIN-3 image), under its `always-on` row.
+auth-admin-tokens = "busbar-auth-admin-tokens"
+auth-header = "busbar-auth-header"
+auth-sigv4 = "busbar-auth-sigv4"
+auth-oauth = "busbar-auth-oauth"
+# THE SECRET SOURCES (`{ env: VAR }`, `{ file: PATH }`): MIN-3 images (each logic crate's `PLUGIN` header), linked in
+# every build on the `min3-images` axis (THE DESIGN, "Plugins": env and file secrets are ordinary plugins, linked in the
+# default build; ARCHITECT 2026-10-02 WIRE-SECRET). 044034749a dropped their door-era rows when the `secret-doors` axis
+# went; without these rows the default binary admits no secret source and refuses every `{ env: .. }` reference
+# (BUSBAR-3121). Stores and hooks are native images (WP3), not linked rows.
+# THE DEFAULT STORE (`governance.store: memory`): a MIN-3 image (its logic crate's `PLUGIN` header) linked in every build on
+# `min3-images`, the same image a dropped-in store-memory admits. 0f85eef946 dropped its door-era linked rows with the `stores` axis
+# and nothing replaced them, so the default binary linked no store.
+store-memory = "busbar-store-memory"
+secret-env = "busbar-secret-env"
+secret-file = "busbar-secret-file"
+# THE TRANSPORTS: MIN-3 images (the http image carries the `http` dial carrier and the listener slots).
+transport-http = "busbar-transport-http"
+transport-webrtc = "busbar-transport-webrtc"
+transport-ws = "busbar-transport-ws"
+transport-grpc = "busbar-transport-grpc"
+# THE PLANES: MIN-3 images.
+plane-decisions = "busbar-plane-decisions"
+plane-models-door = "busbar-plane-models"
+plane-tools-door = "busbar-plane-tools"
+plane-streams = "busbar-plane-streams"
+plane-agents-door = "busbar-plane-agents"
+# THE RANKING STRATEGIES (`cheapest`, `fastest`, `least_busy`, `usage`): the ranking hook, a MIN-3 image (its logic
+# crate's `PLUGIN` header) linked in every build on `min3-images`, the same image a dropped-in hook-ranking admits.
+# 044034749a dropped its door-era row with the `hooks` axis and nothing replaced it, so the default binary admitted
+# no ranking hook and refused every 1.5.5 pool naming a built-in strategy (BUSBAR-3111) that 1.5.5 routed by.
+hooks-ranking = "busbar-hook-ranking"
+
+# What each linked feature's crate registers (keyed by the feature, as the linked row is), axis by axis: `plane` (PLANE_DECLARATION + PLANE_HOOKS, joined
+# kernel-side), `protocols`, `protocol-seams`, `diagnostics`,
+# `on-host`, `compose`, `exports` — each an item of the crate's entry
+# module — and the root-bound seam it drives: `egress`.
+# `claims`: the pure plane the boot seal registers (`PLANE`) and the claims it declares (`CLAIMS`).
+# `min3-images`: a MIN-3 image's `PLUGIN` header (its logic crate's), admitted through the loader's one
+# checked path. The old interface's door axes (`stores`, `transport`, `transport-door`, `plane-door`,
+# `export-doors`, `auths`) are retired and refused by the generator.
+[package.metadata.busbar.linked-axes]
+# MIN-3 auth images register their PLUGIN header (the operator credential, oauth, and the header and sigv4 outbound styles).
+auth-admin-tokens = "min3-images"
+auth-header = "min3-images"
+auth-sigv4 = "min3-images"
+auth-oauth = "min3-images"
+# The http transport is a MIN-3 image: its PLUGIN header, admitted as one transport instance.
+transport-http = "min3-images"
+# The webrtc transport is a MIN-3 image in the datagram role, admitted as one transport instance.
+transport-webrtc = "min3-images"
+# The ws transport is a MIN-3 image in the framed-duplex role, admitted as one transport instance.
+transport-ws = "min3-images"
+# The grpc transport is a MIN-3 image in the framed-messages role, admitted as one transport instance.
+transport-grpc = "min3-images"
+plane-decisions = "min3-images"
+# MIN-3 planes register their PLUGIN header; open describes their dialects and routes.
+plane-models-door = "min3-images"
+plane-tools-door = "min3-images"
+plane-streams = "min3-images"
+plane-agents-door = "min3-images"
+# MIN-3 secret sources register their PLUGIN header; describe declares their source shorthand.
+secret-env = "min3-images"
+secret-file = "min3-images"
+store-memory = "min3-images"
+hooks-ranking = "min3-images"
+
+# A linked crate whose entry module is not `<crate>::linked`.
+[package.metadata.busbar.linked-entry]
+# A MIN-3 image's entry is the crate whose root holds its `PLUGIN` header (the logic crate).
+busbar-auth-admin-tokens = "busbar_auth_admin_tokens"
+busbar-auth-header = "busbar_auth_header"
+busbar-auth-sigv4 = "busbar_auth_sigv4"
+busbar-auth-oauth = "busbar_auth_oauth"
+plane-decisions = "busbar_plane_decisions"
+plane-models-door = "busbar_plane_models"
+plane-tools-door = "busbar_plane_tools"
+plane-agents-door = "busbar_plane_agents"
+plane-streams = "busbar_plane_streams"
+
+# Each linked plane's DECLARING section (the one its Statement flags `SECTION_DECLARING`): the
+# build sets `linked_section_<section>` when the row's feature is on, so a test that needs "the plane
+# that declares this section is linked" gates on the section rather than on a feature that spells one
+# plugin. Held to each door's own Statement by `root::linked`'s tests.
+[package.metadata.busbar.linked-section]
+plane-models-door = "pools"
+plane-tools-door = "tools"
+plane-agents-door = "agents"
+plane-decisions = "decisions"
+plane-streams = "streams"
+
+# The key an `auths` row answers on the auth axis — the name its signed tarball's manifest states.
+# A `hooks` row's is the name the admin surface prints for it (`build.hook_plugins`, the hooks
+# catalogue): plugins.yaml's alias, the name 1.5.5 printed. The admin crate names no hook.
+[package.metadata.busbar.linked-name]
+plane-models-door = "llm"
+plane-tools-door = "mcp"
+plane-agents-door = "a2a"
+plane-decisions = "decisions"
+plane-streams = "streaming"
+store-memory = "memory"
+auth-admin-tokens = "admin-tokens"
+auth-header = "busbar-auth-header"
+auth-sigv4 = "busbar-auth-sigv4"
+auth-oauth = "oauth"
+
+# The CANONICAL name of an `auths` row whose key is not its manifest name: the name its signed
+# tarball's manifest states (plugins.yaml `manifest_name`, the repo). Config may name the row by
+# either; the key stays what every surface prints (ARCHITECT C'). A row keyed by its plugins.yaml
+# alias answers every word its dropped tarball answers (manifest name and alias), so a linked owner
+# is found by the word configuration or a plugin's migration request names it by, never re-fetched.
+[package.metadata.busbar.linked-canonical]
+
+# THE OPERATOR CREDENTIAL'S ROW: the linked auth row (a MIN-3 image) whose registry key (its `linked-name`) is the
+# operator credential's provider word — the `auth.admin_auth:` default, the one `module:` whose
+# definition may carry `token:`, a reserved hook name, and the word in 1.5.5's refusals when the row
+# is not linked. Frozen 1.5.5 configuration text, stated here in packaging so the root's source names
+# no auth module (`root::auth_bindings::operator_words`; BUSBAR-1.6.0.md l.108-113).
+[package.metadata.busbar.operator-auth]
+row = "auth-admin-tokens"
+# The header 1.5.5 read the operator credential from, retired by 1.6.0 (UD-17, owner: "Bearer only + clear
+# refusal"): never a carrier of it; a request presenting only it is refused 401 naming `Authorization: Bearer`
+# (`root::units_admin::admin_mount::retired_header`). An old client may still send its secret there, so the
+# root states it a client credential field beside the `client-credentials` fields below. Frozen 1.5.5 wire text.
+# Required: a build whose packaging states none does not start.
+retired_header = "x-admin-token"
+
+# THE CLIENT CREDENTIAL FIELDS (G04; designer 2A-sec-A B1): the request head fields, beyond core's own
+# `authorization`, `proxy-authorization` and `cookie`, a client of this distribution presents a credential in.
+# Packaging data, read by src/linked_gen.rs into `STATED_CLIENT_CREDENTIALS` and stated once by the root before
+# any configuration is read, in EVERY build made from this manifest whatever planes it links: no plane is lent
+# one, no keep list keeps one, no `records.labels` names one (`--validate`, boot and apply alike). Planes and
+# auth instances only add to it (their declared carriers). Lowercase field names, space-separated. Required:
+# a build whose packaging states none does not start (never an empty set).
+[package.metadata.busbar.client-credentials]
+fields = "x-api-key api-key x-goog-api-key x-amz-security-token"
+
+# THE OUTBOUND CARRIERS (dial decision v2, sections 2.2 to 2.5): `[package.metadata.busbar.carriers]`, one
+# key per carrier (core's own words `http`, `framed-messages`, `framed-duplex`, `rtc`), each naming the linked row whose MIN-3 image
+# carries that dial, stated here in packaging so the root's source names no transport:
+#   [package.metadata.busbar.carriers]
+#   http = "<the row's package, or its row key>"
+# Each value here is the row's PACKAGE name (`busbar-...`), so a build that excludes the plugin drops this line with
+# the plugin's other rows: the FIPS repository's `ci/exclude-plugins.sh` deletes a non-comment line naming
+# `busbar-<package>`, and its post-check refuses any remaining mention. The generator (src/linked_gen.rs `carrier_rows`) refuses an unknown key, a key stated twice, a value
+# that is not a linked row on `min3-images`, and one row under two keys (one image frames one carrier);
+# boot and every config read refuse an assigned image that is not an admitted transport with the
+# carrier's role and declared framing (D_MESSAGES). Standard links all four carriers (`http`, `rtc`,
+# `framed-messages`, `framed-duplex`) on `min3-images`; unbundled builds (`crates/busbar`) leave them in
+# `[package.metadata.busbar.installed-carriers]` for drop-in loading.
+[package.metadata.busbar.carriers]
+http = "busbar-transport-http"
+rtc = "busbar-transport-webrtc"
+framed-messages = "busbar-transport-grpc"
+framed-duplex = "busbar-transport-ws"
+
+# A carrier supplied by a SEPARATELY INSTALLED transport image: `[package.metadata.busbar.installed-carriers]`,
+# one key per carrier, each naming the image's identity (its package name), never a linked row. Standard links
+# all four carriers above (`http`, `rtc`, `framed-messages`, `framed-duplex`); unbundled builds (`crates/busbar`)
+# keep them here.
+[package.metadata.busbar.installed-carriers]
+
+# The root's own unit modules (the kernel-loop halves of planes that still live in the root), each
+# compiled when its row's cargo feature is on (the node, keyed `node`, in every build) and exporting
+# a `ROOT_UNIT` (`root::linked::RootUnit`). Order is
+# the order their boot steps run in: seals, then the configuration step, then the book step.
+
+[package.metadata.busbar.root-units]
+# The node's own row, keyed to the node (not a feature): it compiles in every build, so its card
+# repricer and book binding run in every build (ARCHITECT Q1).
+node = "plane_node"
+
+# THE TEST-LINKED PLANES of this crate's cross-plane integration tests (`tests/linked/mod.rs`): the
+# `planes` list of `[package.metadata.busbar.test-linked]` named each plane's memory-ABI `door`. Every
+# plane is a MIN-3 image since b545082061 and its crate exports no `door`, so the list is gone and
+# `$OUT_DIR/test_linked.rs` folds no plane (as `LINKED.plane_doors` is empty in the product). The
+# tests that read a test-linked plane wait for their port to the linked MIN-3 plane images.
+# Source-owned root fixtures from any plugin kind, compiled only in root test builds. Each owner
+# declares the file under its own `[package.metadata.busbar.test-sources] root`. busbar-hook-ranking
+# declares none since its MIN-3 port (its root fixture moved to the SDK test host suites), so it has no row.
+[package.metadata.busbar.root-test-sources]
+source_file = "busbar-secret-file"
+
+[package.metadata.busbar.test-linked]
+# The secret sources the cross-plane tests read references through: the native secret images the
+# root links, so a test reads the source shorthand those sources declare.
+secrets = ["busbar-secret-env", "busbar-secret-file"]
+# The operator credential's auth plugin the admin tests (`tests/admin_cross_plane/`) authenticate
+# through: the one the root links for it (`auth-admin-tokens`).
+operator-auth = ["busbar-auth-admin-tokens"]
+
+# THE PLUGINS THIS DISTRIBUTION RETIRED (CC-51): packaging data, read by src/linked_gen.rs `retired_rows`
+# into `RETIRED_PLUGINS` (root/retired_carriers.rs names no plugin). Each key is the retired identity, its
+# value the other spellings it was configured or installed under (a library file's `lib` prefix and
+# extension, `_` for `-` and ASCII case are folded when matched). A name here is accepted and ignored with
+# its notice, never refused; a linked row can never be retired. No `#` or `=` in a value.
+[package.metadata.busbar.retired-plugins]
+busbar-transport-tcp = "tcp transport-tcp busbar-transport-tcp-plugin"
+busbar-transport-stdio = "stdio transport-stdio busbar-transport-stdio-plugin"
+
+# What serves instead of each retired plugin: the notice's second half.
+[package.metadata.busbar.retired-plugins-notice]
+busbar-transport-tcp = "since 1.6.0 the engine itself listens on and dials every TCP socket; nothing changes for a listener or an upstream"
+busbar-transport-stdio = "since 1.6.0 the engine itself runs and frames `transport: stdio` child-process servers; a line may be at most 4 MiB (the plugin's line limit setting is no longer read)"
+
+# THE EXPORTERS 1.5.5 LINKED IN that this distribution ships as SEPARATELY INSTALLED plugins (owner ruling:
+# former built-ins are separate plugins; UD-36, UD-64): packaging data, read by src/linked_gen.rs
+# `installed_exporter_rows` into `INSTALLED_EXPORTERS` (root/migrate.rs names no plugin). Each key is the export
+# image's identity (plugins.yaml `repo`, its manifest name), its value the `module:` words a 1.5.5 config named it
+# by. The 1.6.0 upgrade carries a 1.5.5 instance naming one as `uninstalled: { accept: skip, reason }` and names
+# the identity to install; the boot skips it with a warning until that plugin is installed. A linked row can
+# never be listed here. No `#` or `=` in a value.
+[package.metadata.busbar.installed-exporters]
+busbar-export-prometheus = "prometheus"
+busbar-export-otlp = "otlp"
+busbar-export-webhook = "request-log-webhook"
+busbar-export-file = "request-log-file"
+
+# THE 1.5.5 TELEMETRY ROLES OF THOSE EXPORTERS: packaging data, read by src/linked_gen.rs
+# `installed_exporter_role_rows` into `INSTALLED_EXPORTER_ROLES` (root/migrate.rs and busbar-migrate name no
+# plugin). Each key is a role the 1.x markers (the configs 1.5.5's own boot refused) name an exporter by, its
+# value that exporter's 1.5.5 `module:` word, a word of `installed-exporters` above: `metrics` took the retired
+# top-level `metrics:` block (plugins.yaml `migration.metrics_type_key`), `traces` the retired `observability:`
+# trace URL (`migration.export_trace_module`). Verbatim v1.5.5:crates/busbar/src/config/migrate.rs
+# detect_legacy_markers and config/mod.rs RETIRED_CONFIG_KEYS_1_5_3. No `#` or `=` in a value.
+[package.metadata.busbar.installed-exporter-roles]
+metrics = "prometheus"
+traces = "otlp"
+
+# THE SCHEME PORTS EACH PLUGIN'S DISTRIBUTION ENTRY STATES (DEFAULT-PORTS, 2A-move 22:38, 2A-sec approved):
+# migration data, read by src/linked_gen.rs `scheme_port_rows` into `SCHEME_PORTS`, which root/migrate.rs hands
+# the upgrade (busbar-migrate and the root name no scheme and keep no table). This table is the one form of the
+# data (2A-sec+2A-move 23:01): each key is the plugin's identity (plugins.yaml `repo`), its value the
+# `<scheme>:<port>` pairs of that plugin: the port its 1.5.5 module dialled when a URL of that scheme stated none.
+# The 1.6.0 upgrade writes that port into such a URL at a `fetch` endpoint position; a URL of a scheme no row
+# states is left as written and named in the report. Upgrade data for any 1.5.5 config: the generator reads every
+# row whatever this build links or enables, and no table or an empty one is zero rows, never refused.
+# A scheme is stated once; no web scheme (core states those ports). No `#` or `=` in a value.
+[package.metadata.busbar.scheme-ports]
+busbar-store-postgres = "postgres:5432 postgresql:5432"
+busbar-store-mysql = "mysql:3306 mariadb:3306"
+busbar-store-valkey = "redis:6379 rediss:6379 valkey:6379 valkeys:6379"
+busbar-auth-ldap = "ldap:389 ldaps:636"
+
+# Known non-FIPS plugins: plugins whose native client drivers or authentication rely on non-FIPS
+# cryptography. Under default FIPS posture (plugins.trust.fips_strict: false), they load with
+# compliance callouts classified as `known_non_fips`; under fips_strict: true they are refused.
+[package.metadata.busbar.known-non-fips]
+busbar-store-oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+busbar-store-oracle-plugin = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+store-oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+busbar-store-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+busbar-store-mysql-plugin = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+store-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+
+[dev-dependencies]
+busbar-artifact-verifier = { path = "../../crates/busbar-artifact-verifier", features = ["test-support"] }
+busbar-config = { path = "../../crates/busbar-config" }
+busbar-crypto = { path = "../../crates/busbar-crypto", features = ["tls", "test-support"] }
+busbar-hook-ranking = { workspace = true }
+busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host", "loader", "json", "config", "codec", "net", "test-support"] }
+jsonschema = { workspace = true }
+socket2 = { workspace = true }
+metrics = { workspace = true }
+tokio-tungstenite = { workspace = true }
+h2 = { workspace = true }
+url = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+tokio-rustls = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+busbar-plane-models = { workspace = true }
+busbar-plane-tools = { workspace = true }
+busbar-plane-agents = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util", "test-util"] }
+reqwest = { workspace = true, features = ["json"] }
+http-body-util = { workspace = true }
+futures = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+opentelemetry-proto = { workspace = true }
+prost = { workspace = true }
+hex = { workspace = true }
+proc-macro2 = { workspace = true }
+syn = { workspace = true }
+str0m = { version = "=0.24.1", default-features = false }
+str0m-proto = { version = "=0.7.0", default-features = false }
+sctp-proto = { version = "=0.11.0", default-features = false }
+dimpl = { version = "=0.9.0", default-features = false }
+
+# THE ROOT TESTS (CI-SLO, autotests = false above): every tests/*.rs (and tests/product/decisions_hooks.rs) is
+# a module of the combined root_1 test binary (tests/root_1/main.rs), so the suite links once instead of once
+# per file (~190 links of the whole test dependency graph were most of each macos-root shard's
+# `cargo test --no-run`) and keeps root-tests.tar.zst well under the artifact upload limit. A test's id is
+# busbar-default::root_1 <file>::<test>. Separate binaries stay only where the process itself is the test's
+# subject or CI runs it by `--test` name:
+# - freed_memory_holds_no_credential(_h2): each installs its own #[global_allocator];
+# - default_config_no_outbound: busbar-ci engine-linux-only.yml runs it by --test name;
+# - e2e_no_phone_home: it sets TMPDIR for its own process and reads its own executable.
+[[test]]
+name = "root_1"
+path = "tests/root_1/main.rs"
+
+[[test]]
+name = "freed_memory_holds_no_credential"
+path = "tests/freed_memory_holds_no_credential.rs"
+
+[[test]]
+name = "freed_memory_holds_no_credential_h2"
+path = "tests/freed_memory_holds_no_credential_h2.rs"
+
+# Boots the image's shipped default, which names the operator credential (`admin-tokens`).
+[[test]]
+name = "default_config_no_outbound"
+path = "tests/default_config_no_outbound.rs"
+
+# The site's no-phone-home promise on the real binary: an air-gapped boot serving every plane, no
+# unasked dial over boot, 60 requests and an idle minute, and a binary linking only the C library.
+[[test]]
+name = "e2e_no_phone_home"
+path = "tests/e2e_no_phone_home.rs"
+
+# In-tree MIN-3 fixture plugin cdylibs built by `busbar-ci-checks test-libs` for `dist/default` e2e tests.
+# Never linked into the shipped `busbar` binary.
+[[example]]
+name = "recording_plane"
+path = "tests/fixtures/recording_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "open_body_plane"
+path = "tests/fixtures/open_body_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ref_auth_image"
+path = "tests/fixtures/ref_auth_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "fixture_verifier_image"
+path = "tests/fixtures/fixture_verifier_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ref_export_image"
+path = "tests/fixtures/ref_export_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ref_export_pull_image"
+path = "tests/fixtures/ref_export_pull_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ref_export_dest_image"
+path = "tests/fixtures/ref_export_dest_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ref_auth_io_image"
+path = "tests/fixtures/ref_auth_io_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ref_login_redirect_image"
+path = "tests/fixtures/ref_login_redirect_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ref_login_credential_image"
+path = "tests/fixtures/ref_login_credential_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "fixture_store_image"
+path = "tests/fixtures/fixture_store_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "fixture_store_second_image"
+path = "tests/fixtures/fixture_store_second_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "witness_plane"
+path = "tests/fixtures/witness_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "issuer_squat_plane"
+path = "tests/fixtures/issuer_squat_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "delegate_squat_plane"
+path = "tests/fixtures/delegate_squat_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "credential_plane"
+path = "tests/fixtures/credential_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "widgets_plane"
+path = "tests/fixtures/widgets_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "replacement_hook"
+path = "tests/fixtures/replacement_hook.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "native_schema_bomb"
+path = "tests/fixtures/native_schema_bomb.rs"
+crate-type = ["cdylib"]
+
+[workspace]
+# THE DISTRIBUTION WORKSPACE. The shipped binary is core (path crates beside this one) plus the
+# plugins pinned below. This is the only workspace that names a plugin; the upgrade tests run the
+# 1.5.5 baselines against its release build.
+resolver = "2"
+members = [".", "airgap-proof"]
+default-members = ["."]
+
+# The unsafe rule (owner, 2 Dec 2026): every package forbids unsafe code; busbar-ffi, a dependency here, is the one
+# crate that may hold it. Members inherit with `[lints] workspace = true`.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+# Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
+# `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
+# d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
+# 409b1da (card/R167) merges dev's XD-2 xdialect table and codec fixes into it (e2e_xdialect_llm reads the table).
+# 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
+# the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
+# reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
+# 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
+# `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
+# 37540d2b (llm perf-3b): hot-path optimizations on top of 087298de (zero dep delta).
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "33281b0e8b42188e9c3a158129d1daa2f728cefc" }
+# ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
+busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "309746caea639a20a96f07fde8fd7774e58fd027" }
+busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "309746caea639a20a96f07fde8fd7774e58fd027" }
+# THE SECRET SOURCES (THE DESIGN, "Plugins"; ARCHITECT 2026-10-02 WIRE-SECRET): `busbar` links each logic
+# crate's door on the secret axis; kernel tests answer the axis with the external testkit's
+# double (`busbar_kernel_testkit::test_support::secrets`), naming neither. One rev each.
+# The env source's logic crate is also the door the loader's secret conformance suite links; its cdylib
+# crate (`busbar-secret-env-plugin`, same repo) is NOT a dependency: it is built from this pinned
+# checkout by the build:dlopen-cdylibs step and dlopened.
+busbar-secret-env = { git = "https://github.com/GetBusbar/busbar-secret-env", rev = "7401b43b6d8f671b898b72d826223e2a2cc5839e" }
+busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", rev = "b996d6653b1de27cf2876fa5e9380350476f10d2" }
+# THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
+# the root admits. The pin is the transport 1.0 image (its line/all head 7f70c4a933, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
+# either role writes a WIRE_PART naming its stream; an image before transport 1.0 is refused at load by its version.
+# It states D_IDLE: an HTTP/1.1 server session between messages lets go of hyper's connection at the idle notice
+# (`MemIo::retire_tasks`, which this tree's busbar-plugin-abi carries through the [patch] below).
+# 7f70c4a933 (SPEED-INGRESS): a request makes no channel, no head buffer, no block per answer line and no
+# queue for a one-piece body; the stream table is searched by number, no hash per lookup.
+# 55661d5b94 (SPEED-CONNMEM-S1, on the forge; the GitHub mirror lacks it): an accepted conn that did not
+# negotiate h2 makes hyper's connection at its first byte, so an accepted idle conn holds none.
+# 9f38add153 (integration head): hyper's own HTTP/1.1 and HTTP/2 servers (hyper-util dropped), a cut HTTP/2 body
+# sends RST_STREAM CANCEL also after a finished answer, and a sized HTTP/2 body's one DATA carries END_STREAM.
+# 029438ab2d (rc1 hotfix on 85c2ce29, busbar-transport-http!128): an HTTP/2 dial refuses a sealed query value
+# (R_UNSUPPORTED) before hyper sees it; hyper's HTTP/2 client loses the target's sealed places (W-FORK-LABELS).
+# 76e7cb5614 (dev): carries 4cdbcc7 (dial scratch removal + END waker reuse) and bd39242 (O(N) HTTP/1.1 header grouping).
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "a62b254fbaaeae81e7f3b5fa0f79dbcbf886d679" }
+# THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
+# (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
+# 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
+busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "ff17ac0099338ea9e05a9464498d44f831f1f312" }
+# THE OAUTH MINTING STYLES (kind: auth): the logic crate the root links on its `auths` axis (feature
+# `auth-oauth`; P2 D1: the kernel's own minting copies are deleted). One pin: the lane pin over predev's
+# rev that names the connection table's credential-unavailable cause in its exhaustive maps, plus the
+# sealed-Secret port (#1021, Part 2 #54): the plugin holds its own credentials in a private `Held`.
+# The pin is oauth dev 722a2fcecd: its secret-named fields are the crate's own `Secret<String, Own>`
+# (secret-hygiene check1, #1192), compiled against busbar dev's contract (oauth f62e2adc58).
+# Its grants state their token endpoint and rank (arch-audit u29 F1, busbar-auth-oauth #43):
+# `jwt-bearer` STYLE_ENDPOINT_FROM_CREDENTIAL rank 3, `oauth-client-credentials`
+# STYLE_ENDPOINT_TOKEN_URL rank 4. Its mint needs are in the provider class (security item 3,
+# busbar-auth-oauth #43, dev ce2dbffe28): a private token endpoint is refused unless
+# advanced.allow_destinations names it, as BUSBAR-3025 says. Its `open` judges the credential as the
+# mint reads it (P077, LEDGER S-R38, line/all 89aabbb5c8): a malformed `client_id:client_secret` pair or
+# service account is refused at boot and at `--validate`, as 1.5.5 refused it.
+busbar-auth-oauth = { git = "https://github.com/GetBusbar/busbar-auth-oauth", rev = "efcec1a29b47264f4c79046b27a895bc064936ec" }
+# THE SIGV4 STYLE (kind: auth): outbound signing and the inbound SigV4 verify, linked on the root's
+# `auths` axis (row `auth-sigv4`; P2 D1: the kernel's own SigV4 copies are deleted). One pin. The
+# pin carries the sealed-Secret port (#1021, Part 2 #54): its signing secret and session token are a
+# private `Held<Zeroizing<String>>` (busbar-auth-sigv4 #20; secret-hygiene check1, #1192).
+# On that pin, the signer logs the region warning 1.5.5 logged on every signature scoped to a
+# region defaulted at seal (`region_unread`), with the host (busbar-auth-sigv4 pin-1809-region-warn, merged onto the dev pin).
+busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", rev = "10c5c62ac889877acb7a1aee4f229a8245c8f520" }
+# THE RANKING HOOK (kind: hook), pulled at a pinned rev: the logic crate the root links on its hooks
+# axis (row `hooks-ranking`). The root alone takes it: kernel tests link the external testkit's
+# R-FIX3 double (`busbar_kernel_testkit::test_support::ranking_double`) instead, and the root's
+# `linked_hook_ranking` tests prove the double states what this door states.
+busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "913a6276fb5b6267ab8c4efdb99b7fb06c0efa02" }
+busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "257e6b3a7c2bbc5d69d5b7e3a925862e5fd83495" }
+busbar-hook-guardrails-plugin = { git = "https://github.com/GetBusbar/busbar-hook-guardrails", rev = "6c8d5098e2c293dcb0ea06c88a10d5c94fa24a7f" }
+# THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
+# pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its dev head e186b43c68 (sctp-proto
+# 0.11.0, busbar-transport-webrtc!119: the crates.io sctp-proto this root names, one copy; line/all;
+# the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
+# that repo's plugin CI. Its media stack (str0m, aes) is pinned in that repo's own manifest.
+busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "6f64a26194b671feb3dcf60e50476b2f52aa71a3" }
+# THE WEBSOCKET TRANSPORT (kind: transport), a MIN-3 image in the framed-duplex role (RFC 6455 over upgraded
+# HTTP/1.1), pulled at a pinned rev; the logic crate whose `PLUGIN` header the root admits. Uses the workspace's
+# patched tungstenite and draws its handshake SHA-1 and client frame masks through the host.
+busbar-transport-ws = { git = "https://github.com/GetBusbar/busbar-transport-ws", rev = "3c3e3539dd77cb05d8bbb4f2f70d97fa1741ecb6" }
+# THE GRPC TRANSPORT (kind: transport), a MIN-3 image in the framed-messages role (gRPC over HTTP/2), pulled at
+# a pinned rev; the logic crate whose `PLUGIN` header the root admits. Rides hyper/h2 over the SDK's MemIo.
+busbar-transport-grpc = { git = "https://github.com/GetBusbar/busbar-transport-grpc", rev = "b86de1ab90735d8bb6c921217d592852c81b7641" }
+# THE MEMORY STORE (kind: store), pulled at a pinned rev: the logic crate the root links on its store
+# axis in every build (`[package.metadata.busbar.linked] store-memory`) and the plugin loader's `store`
+# both-ways fixture. The kernel names it under no name: its tests link the external testkit's R-FIX3
+# double (`busbar_kernel_testkit::test_support::store_double`), and the root's `linked_store_double` tests
+# prove the double states what this door states.
+# 5927d5e (pin-1667-secret-fields) is fe9c618's 31-slot store table (#1667) on dist-v1.6.0 (076065f)
+# with `secret_refs: ["token"]` (busbar-store-memory #44): the undeclared-reference refusal reads only
+# the Statement (G14: each plugin declares its secret fields), a declared path refuses a literal,
+# wildcard or exact (item 7b), and `token` is the key a 1.5.5 memory-store config held a reference at
+# (upgrade cell BOOT-W15). d7a62c4 is 5927d5e plus the upsert-by-id fix (492c728, busbar-store-memory fj#44):
+# a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
+# Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
+busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "058f265b14426aff70785cddd8d289ef1295307c" }
+# Published MIN-3 MCP implementation, linked through its PLUGIN header. 6e52b0f is on the plane's integration branch,
+# containing 4aa7094 (with 787d702), D_ROUTE_EMPTY_WALK and drift re-verify-on-call: its logic crate is busbar-plane-tools (PLANE-RENAME-NOUNS; the old alias mcp and
+# identity busbar-plane-mcp stay former_names). It names busbar-contract and busbar-plugin-abi at core ea50447
+# by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
+# Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
+# declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
+# dd6fc225 (mcp perf-3b): replaces production jsonschema with busbar-plugin-sdk SchemaCheck (json-schema feature).
+busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "3629814e0958df65584828cda7b16cbacdaefaf8" }
+# Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
+# at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
+# 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
+# route's dialect (D311).
+# 37eb0d3 (decisions !142, on 005aba50, fixtures only): the jev cases declare plane-usage-unread (D330).
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "52bd5217c77bd1c5f5c9a54b0d755d9aaf236de7" }
+# Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
+# 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
+# alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
+# the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
+busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "deccdb37127b5f9b7c2d8971156c719e59491525" }
+# Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
+# xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
+# A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
+busbar-plane-streams = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "109522cb90cd1bb128aa5d9f72d35cb5db967822" }
+# Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
+# (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
+# busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
+# lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
+# leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
+busbar-plane-streams-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "109522cb90cd1bb128aa5d9f72d35cb5db967822" }
+arc-swap = "1"
+foldhash = "0.2"
+async-trait = "0.1"
+axum = "0.8"
+# 0.22, the line axum, pbjson and oauth-as already ship: one base64 in the binary.
+# STANDARD / URL_SAFE_NO_PAD encode and decode identically on 0.22 and 0.23 (same PAD/NO_PAD configs).
+base64 = "0.22"
+bytes = "1"
+# Step 5's re-exec marks every descriptor >= 3 close-on-exec (root/migrate.rs). Builder path only
+# (allow_filesystem(false)): 0.3.2's /dev/fd walk is unsound; see its cargo-vet exemption.
+close_fds = "=0.3.2"
+# CPU-core enumeration + per-thread pinning for the thread-per-core data plane (the one unix
+# topology). Used ONLY by the `busbar` binary's boot seam; nothing on the request path names it.
+core_affinity = "0.8"
+# str0m and aes (the webrtc framer's media stack and its SRTP key derivation) left with the framer
+# (#964): busbar-transport-webrtc pins them in its own repo, and no member here inherits them.
+# 3.x dropped its `std` feature (core::error::Error); no default features keeps pkcs8/pem, rand_core and zeroize out.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+futures = "0.3"
+hex = "0.4.3"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+httpdate = "1.0"
+hyper = { version = "1", default-features = false, features = ["server", "client", "http1", "http2"] }
+hyper-util = { version = "0.1", default-features = false, features = [
+    "http1",
+    "http2",
+    "server-auto",
+    "server-graceful",
+    "service",
+    "tokio",
+] }
+indexmap = { version = "2", features = ["serde"] }
+# No default features: validation is offline (`validator_for`), never a remote `$ref`. The defaults
+# pulled reqwest 0.13 and rustls on aws-lc-rs, a second crypto backend and a C build (ring only).
+jsonschema = { version = "0.49", default-features = false }
+# The command-line lexer for `busbar` and `busbar-audit-verify` (C19): zero dependencies.
+lexopt = "0.3"
+libc = "0.2"
+libloading = "0.9"
+loom = "0.7"
+# THE BYTE SEARCH the stream transports scan their framing terminators with. Already in the lock
+# through hyper's own tree, so this adds no crate name to the graph — it names the edge the
+# transports rely on directly instead of reaching it by accident. Pure computation: no allocator,
+# no I/O, no platform surface beyond the SIMD it selects at runtime.
+memchr = "2"
+metrics = "0.24.6"
+metrics-util = { version = "0.20.4", default-features = false }
+# THE OAUTH 2.1 AUTHORIZATION SERVER (scope item A of 1.5.5).
+#
+# `default-features = false` is not written because the crate's default set is ALREADY EMPTY and
+# stays that way by its own policy; the features below are the whole of what busbar turns on, and
+# each one is a decision:
+#
+#   http               the RFC-shaped wire surface as `http::Request` in / `http::Response` out.
+#                      NOT `axum`: that feature exists to hand back an `axum::Router`, and busbar
+#                      mounts core routes exclusively through `core_routes::CoreRouter` so that
+#                      every route declares its admission bar in the same act that wires it. A
+#                      pre-built router would enter the tree with no entry in `CoreRouteTable`,
+#                      which is the one thing that table exists to make impossible.
+#   jwt                RFC 9068 `at+jwt` access tokens and the RFC 7517 JWKS document — and, since
+#                      0.9.0 split the seam, the signer/verifier TRAITS with NO curve implementation
+#                      behind them (`JwsSigner`/`JwsVerifier` since 0.10.0, which generalised the
+#                      ES256-only `Es256Signer`/`Es256Verifier`). `jwt-p256` is deliberately ABSENT: busbar
+#                      already links AWS-LC through busbar-crypto and implements both traits over it
+#                      (`oauth_as::signer`), so the RustCrypto P-256 stack — twenty packages, a
+#                      complete second elliptic-curve implementation — never enters the tree.
+#   consent            the consent seam and RFC 9470 step-up. An authorization endpoint that does
+#                      not ask the user anything is not an authorization endpoint.
+#   resource-metadata  RFC 9728 §4 `protected_resources` on the AS metadata document, which is the
+#                      AS half of the discovery loop busbar's resource half already publishes.
+#
+# RE-DERIVED at 1.0.0 against that release's own feature table (`cargo info oauth-as@1.0.0`), not
+# carried across. 0.9.3 → 1.0.0 renamed and split NONE of these four; it ADDED `jwt-rsa`,
+# `jwt-ed25519` and `jwt-ed25519-pkcs8` (off-by-default RS256/PS256 and EdDSA backends). They stay
+# off in 1.0.1: busbar signs and verifies ES256 only, over AWS-LC through busbar-crypto, and `jwt-rsa` would
+# pull the `rsa` crate with its RUSTSEC-2023-0071 signing advisory into a tree that has no use for it. `test-util` (the
+# signer/storage conformance harnesses, dev-dependencies only) is likewise unrenamed. The 1.0.1
+# patch retains these features and adds RFC 8252 loopback-port handling and dependency updates.
+#
+# THE FAPI 2.0 SECURITY PROFILE BUILDING BLOCKS (1.6.0, owner ruling 2026-09-19: the code is built
+# to pass the OIDF suite). Each is used only under `issuer.fapi2: true`; none adds a crate to the
+# graph (`par = []`, `dpop` and `client-assertion` = `["jwt"]`, already on):
+#
+#   par                RFC 9126 pushed authorization requests: the `/par` endpoint and the
+#                      `require_pushed_authorization_requests` flag FAPI 2.0 s5.3.2.2-3 mandates.
+#   dpop               RFC 9449 sender-constrained tokens (`cnf.jkt`), FAPI 2.0 s5.3.4-2. Verified
+#                      by the ES256 verifier busbar already installs over AWS-LC (busbar-crypto).
+#   client-assertion   RFC 7523 `private_key_jwt`, the profile's client authentication.
+#
+# The plain posture's RFC 8414 document stays the bytes it was: the server serves it with the
+# members these three add removed (`busbar_core_oauth2::plane`), so a deployment that did not ask
+# for the profile advertises none of it.
+oauth-as = { version = "1.2", default-features = false, features = [
+    "http",
+    "jwt",
+    "consent",
+    "resource-metadata",
+    "par",
+    "dpop",
+    "client-assertion",
+] }
+# The OpenTelemetry project's own generated OTLP types, DEV-ONLY: the root's OTLP proofs decode what
+# the `otlp` sink (GetBusbar/busbar-export-otlp) posts with the proto's publisher's types, never with the
+# sink's own encoder. Not in any shipped build.
+opentelemetry-proto = { version = "0.32", default-features = false, features = ["gen-tonic-messages", "trace"] }
+# `rmcp` (MCP's protocol-vocabulary crate) is STRUCK: its one member, `busbar-mcp`, is deleted (P3
+# DEL-MCP, ARCHITECT 2026-10-05), and `workspace-deps:no-orphans` refuses a pin nothing inherits.
+# The source rules (busbar-contract tests) parse with spans. `span-locations` is harmless.
+proc-macro2 = { version = "1", features = ["span-locations"] }
+# The source rules (busbar-contract tests) print parsed items back to tokens.
+quote = "1"
+# The floor shared by the dependency and dev-dependency uses; busbar adds `http2` to one and `json`
+# to the other. No TLS feature: reqwest's rustls-tls brings ring, a second crypto backend (ARC-6). Test
+# clients that speak TLS use busbar_core_connector::test_support::https with a config from the seam.
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+webpki-roots = "1"
+# The ring signature verifier the dtls engine checks a peer's DTLS signature with (rustls's own).
+rustls-pki-types = { version = "1", default-features = false, features = ["std"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value", "unbounded_depth"] }
+# Form-encoding for the engine-built RFC 8693 token exchange — the exact crate reqwest's `.form()`
+# delegated to, so the encoded bytes are identical by construction. Already in the lock via reqwest.
+serde_urlencoded = "0.7"
+# YAML is serde-saphyr behind `busbar_contract::yaml`, as in core's workspace (ciborium's `Value` is
+# the untyped tree).
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize", "serialize"] }
+ciborium = "0.2.2"
+serde_path_to_error = "0.1.20"
+# 0.10, the line every dependency that carries RustCrypto ships (oauth-as, sha1 via axum/tungstenite).
+# busbar's own digests and MACs are on ring (the one crypto backend); sha2 stays only where ring
+# would be a new backend in a plugin's closure (busbar-contract) and as the independent witness the
+# tests compare ring's bytes against.
+smallvec = "1"
+# Raw socket options: the backlog and address reuse of the listeners, and the SO_REUSEPORT of the tests that hold
+# a port for a child process. Binary-only boot seam;
+# already present transitively in the lock. `all` exposes the `set_reuse_port` accessor on all targets.
+socket2 = { version = "0.6", features = ["all"] }
+# The source rules (busbar-contract tests) parse source files.
+syn = { version = "2", features = ["full", "visit", "parsing", "printing"] }
+# No `xattr`: the loader unpacks in memory and restores nothing to disk.
+tar = { version = "0.4", default-features = false }
+# Test-only (the root tests' counting allocator, UNSAFE-MIN §4.4): `StatsAlloc<Jemalloc>`; `nightly` only makes
+# `StatsAlloc::new` a `const fn`.
+tikv-jemallocator = "0.8"
+stats_alloc = { version = "0.1.10", features = ["nightly"] }
+# No feature floor: each consumer needs a different slice of the runtime and tokio's default set is
+# empty, so the whole feature choice belongs to the member.
+tokio = "1"
+# The bridge between the two duplex-stream vocabularies. `busbar-contract` names a detached byte
+# stream in the `futures` traits it already depends on, because the seam between two transport
+# layers must not name a runtime; every concrete socket in the tree is a tokio one. `compat` is what
+# carries a stream across that boundary and back, and it is the only feature any member wants.
+tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
+tokio-rustls = { version = "0.26", default-features = false }
+# The neutral full-duplex WEBSOCKET transport (busbar-substrate `ingress`/`egress` duplex-ws): the
+# egress dialer runs the client WS handshake OVER a stream the connector's TLS wrap has already
+# secured to a net-guard-pinned address, so only `handshake` is enabled — the crate's own `connect` (which would
+# resolve DNS itself, bypassing the guard) is deliberately left OFF. Version 0.29 is exactly what
+# axum 0.8's `ws` feature rides, so the ingress acceptor (axum) and the egress dialer share ONE
+# tungstenite in the graph (no duplicate version); the handshake is generic over the already-wrapped
+# stream, so this tracks axum's tungstenite rather than the connector's tokio-rustls.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# The protobuf runtime: the A2A plane's gRPC line decodes and encodes the a2aproject's messages,
+# generated in the plane from the vendored `a2a.proto` (below), with it. Already in the lock and the
+# shipped artifact through opentelemetry-otlp.
+prost = { version = "0.14", default-features = false, features = ["std"] }
+# The Public Suffix List, compiled in: the authorization server's metadata-document fetch bounds
+# fetches per REGISTRABLE domain (busbar-core-oauth2 `cimd::site_of`), so the tenants of a shared
+# suffix (`github.io`, `co.uk`) are separate sites and one owner's many hosts are one. `no_std`, no
+# dependency but its own types crate.
+psl = "2.1"
+tower = "0.5"
+tracing = "0.1.44"
+tracing-core = "0.1"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "registry", "tracing-log", "smallvec"] }
+tracing-log = { version = "0.2", default-features = false, features = ["log-tracer", "std"] }
+# The plugin-logging witness's libraries (plugin-loader's `log_witness_plugin` fixture): a plugin logs
+# through these from inside a call, and the door's capture must carry it. All three are already in
+# the lock.
+h2 = "0.4"
+log = "0.4"
+tungstenite = { version = "0.29", default-features = false }
+# The WHATWG URL parser, named under its OWN name: every `reqwest::Url` in the tree was this crate
+# under reqwest's re-export alias, and the egress-symmetry sweep spells the dependency honestly.
+# Already in the lock (reqwest and friends all resolve it).
+url = "2"
+# THE IDNA BACKEND SELECTOR `idna` itself documents: 1.1.x maps Unicode hostnames through the small
+# unicode-rs crates (unicode-normalization, unicode-bidi) instead of ICU4X's ~20-crate stack, which
+# `url` -> `idna` otherwise links into the binary only for this. UTS #46 processing is unchanged.
+# Pinned exactly: the selection is the version number. Declared by the binary crate (`busbar`).
+idna_adapter = "=1.1.0"
+# UTS #46 domain-to-ASCII, named by `busbar-contract`'s one URL reader (`net::parse_url`) so a
+# non-ASCII host reads as the punycode name 1.5.5 dialled through `url`. The version and features
+# are `url` 2.5.8's own `idna` requirement, so both resolve the one `idna` node already in the lock.
+idna = { version = "1.1.0", default-features = false, features = ["alloc", "compiled_data"] }
+zeroize = "1"
+
+# ── BUSBAR'S OWN CRATES, AS A PLUGIN REPO NAMES THEM ─────────────────────────────────────────────
+#
+# A default plugin lives in its own repo (owner ruling, 1.6.0: one repo per plugin) and names busbar
+# by git: `busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = <.busbar-ref> }` —
+# a plugin's whole busbar closure is the contract (#40; the plugin SDK is `busbar_contract::abi::sdk`
+# since the #84 merge). When THIS workspace links that plugin (the root pulls it at a pinned rev),
+# every busbar crate the plugin names resolves to THIS tree instead, so exactly ONE copy of
+# busbar-contract links into the binary, and a plugin's rev of busbar never decides what the
+# binary's contract is. Add a row here for each busbar crate a pulled plugin names directly.
+[patch.'https://github.com/GetBusbar/busbar']
+busbar-crypto-backend = { path = "../../crates/busbar-crypto-backend" }
+busbar-crypto = { path = "../../crates/busbar-crypto" }
+busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk" }
+
+# Published MIN-3 planes name the GitLab source identity. Resolve their SDK and JSON facade
+# to this same core tree; URL aliases otherwise produce a second SDK/FFI type universe.
+
+# Exact release-line fixes submitted upstream: h2 sensitive indexed fields and WebSocket 1014.
+[patch.crates-io]
+# Adopted funded TLS output/ticket storage and actual wire provenance.
+# upstream: pending write tracking, bounded output and ticket storage (issue proposals, VecInput release PR) plus the TLS conformance carriers 5c5fe531 (record-layer alerts, Finished decode_error, RFC 7507 SCSV; PR text in W-FORK-ENGINE) fe0faaf0 (TLS 1.3 hello refusals, branch upstream/tls13-hello-refusals 18ff3fe2) 6d289cde and 923985ae (TLSfuzzer wrong-alert fixes, branch busbar/pin-tlsfuzzer-rc1, upstream branch upstream/tlsfuzzer-alerts) 17067424 (handshake cap on payload not framing, ClientHello structural cap, record_overflow for plaintext over 2^14, rejected early data skipped once; branch busbar/tls-new-bugs, upstream text RUSTLS-UPSTREAM-NEW), eaa2996d (TLS 1.2 ServerKeyExchange: an ECDSA key signs with any offered SHA-256/384/512 ECDSA scheme, RFC 5246 7.4.1.4.1; branch busbar/tls12-ecdsa-hash) db9237cb (RFC 7507 SCSV first, obsolete groups only in TLS 1.3-only hellos, decode_error for an undecodable key exchange, one KeyUpdate answer per application-data window; branch busbar/tls-fallback-groups) and 3282eedb (an ECH extension whose body decodes with bytes over is ignored like one that does not decode, RFC 8446 4.2; branch busbar/ech-trailing-ignored), all prepared on MattJackson/rustls upstream/* branches (owner files them; FORKS-RETIRE.md); drop each carrier once a rustls 0.23.x release contains it
+rustls = { git = "https://github.com/MattJackson/rustls", rev = "3282eedb64b4c3d8979d556bf620047f2b3f9e25" }
+# http comes from crates.io (http 1.6.0): upstream closed hyperium/http#901 #902 (no busbar caller).
+# h2 and hyper forks remain patched until busbar-transport-http/grpc migrate off hyper::serialization (E2b).
+# upstream: pending peer-byte wipe and serialization labels, PRs prepared on MattJackson/h2 upstream/* branches (owner files them)
+h2 = { git = "https://github.com/MattJackson/h2", rev = "517716ab51dc0113e67d46496de1d622f8042b01" }
+# upstream: pending h1 peer-byte wipe, serialization labels and Incoming wire stream, PRs prepared on MattJackson/hyper upstream/* branches (owner files them)
+hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f779892aa8544e997c243c9fb7d1" }
+# upstream: https://github.com/snapview/tungstenite-rs/pull/580
+# upstream: https://github.com/snapview/tungstenite-rs/pull/579
+# upstream: https://github.com/snapview/tungstenite-rs/pull/574
+# release: 0.30.1
+tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
+# The webrtc image's media stack random source (IF §8.7 round 18, §15.4 rule 4): str0m-proto gains `set_fill`, which
+# the plugin points at the host in `open`, so every ICE credential is Host-random. One fork of the str0m workspace at
+# its 0.24.1 tag plus that commit and the busbar/sctp-proto-0.11 branch (crates.io sctp-proto 0.11.0; set_fill not yet upstream) and
+# three upstream commits (5a083231, e8a47a55, dc317173), branch pin/0.24.1-backports. The webrtc repository's own manifest
+# carries the same three rows for its own builds; a patch applies only at the consuming workspace root, so here these decide.
+# upstream: https://github.com/algesten/str0m/pull/1170
+# upstream: https://github.com/algesten/str0m/pull/1180
+# upstream: pending str0m-proto set_fill (Host-random ICE credentials), DTLS provider values and key erasure (prepared on MattJackson/str0m upstream/* branches)
+str0m = { git = "https://github.com/MattJackson/str0m", rev = "57d76b3bd35d16f5e1cdfa6ad3968a17242048e8" }
+# upstream: pending see the str0m row
+str0m-proto = { git = "https://github.com/MattJackson/str0m", rev = "57d76b3bd35d16f5e1cdfa6ad3968a17242048e8" }
+# upstream: pending see the str0m row
+is = { git = "https://github.com/MattJackson/str0m", rev = "57d76b3bd35d16f5e1cdfa6ad3968a17242048e8" }
+# upstream: pending crates.io 0.11.1 release (algesten/sctp-proto commit 6f2df1bbf5629fa6b46592dfaa1ba79388a61b4c)
+# Upstream sctp-proto main past 0.11.0: aborts empty DATA chunks, bounds per-chunk CPU and
+# deferred stream-reset reassembly queues (P0-5); awaiting crates.io 0.11.1.
+sctp-proto = { git = "https://github.com/algesten/sctp-proto", rev = "6f2df1bbf5629fa6b46592dfaa1ba79388a61b4c" }
+# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus three upstream changes merged after it
+# (algesten/dimpl#217, #218, #219), the last of them every random byte (handshake
+# Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
+# SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. From the MattJackson/dimpl fork
+# (branch pin/0.9.0-backports: tag 0.9.0 plus those changes); it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+# upstream: https://github.com/algesten/dimpl/pull/217
+# upstream: https://github.com/algesten/dimpl/pull/218
+# upstream: https://github.com/algesten/dimpl/pull/219
+# release: 0.9.1
+dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "472c6c5667ac6dd24ea9ede9f447575a4c329d11" }
+
+[profile.dev]
+# The assembled distribution links every first-party plugin into one `busbar` test executable
+# and 19 integration test binaries archived by `macos-root-build` (`root-tests.tar.zst`).
+# With full debuginfo the link exhausted the 6 GiB native candidate boundary (qa-nightly 3689
+# job 8075). Dropping debuginfo and stripping symbols keeps dev links and `deps/*.dylib`
+# proc-macros within the memory and artifact budgets while leaving debug assertions, overflow
+# checks, and every test unchanged. Release and perf use their own profiles.
+debug = 0
+strip = "symbols"
+
+# Size-optimize proc-macro dylibs and build scripts in dev/test builds so `deps/*.dylib`
+# artifacts stay small under the 100 MiB `macos-root-build` GitLab artifact upload limit.
+[profile.dev.build-override]
+opt-level = "z"
+debug = 0
+codegen-units = 16
+
+# `macos-root-build` archives the Mach-O test binaries (`root-tests.tar.zst`) plus `deps/*.dylib`
+# files into one GitLab artifact zip under the 100 MiB upload limit. Stripping symbols on `test`
+# removes `__LINKEDIT` symtabs across all archived binaries, and `opt-level = "z"` on `test`,
+# dependency crates, `build-override` proc-macros, and `busbar-default` eliminates unoptimized
+# monomorphized codegen bloat while keeping debug assertions, overflow checks, and
+# `codegen-units = 32` intact. `[profile.perf]` inherits from `dev` and stays at `opt-level = 3`
+# for the non-gating perf-cap checks.
+[profile.test]
+opt-level = "z"
+strip = "symbols"
+
+[profile.test.build-override]
+opt-level = "z"
+debug = 0
+codegen-units = 16
+
+# Test builds optimise the linked dependencies for minimum size (`opt-level = "z"`). Every package
+# outside this workspace (core crates and linked plugins) uses this setting in `test`; wall-clock
+# and resident-size caps build with `[profile.perf]` (`opt-level = 3`). Debug assertions and
+# overflow checks stay on. `test` only: `cargo build` keeps `dev` as it is.
+[profile.test.package."*"]
+opt-level = "z"
+
+# Composition root and integration test harness (`busbar-default`): compile at `opt-level = "z"`
+# with `codegen-units = 32` so every integration test binary and the `busbar` test binary avoid
+# unoptimized generic bloat in `root-tests.tar.zst` while keeping peak rustc memory well under
+# the 12 GiB `macos-root-build` budget. Wall-clock and resident-size caps (`ci/perf-cap-tests.txt`)
+# are non-gating and build with `[profile.perf]` (`opt-level = 3`). Debug assertions and overflow
+# checks stay on.
+[profile.test.package.busbar-default]
+opt-level = "z"
+debug-assertions = true
+overflow-checks = true
+codegen-units = 32
+
+# The non-gating perf-caps build (nextest `--cargo-profile perf --profile perf`, the tests listed in
+# ci/perf-cap-tests.txt): `test` as it was before ENGINE-TEST-SPLIT 1.1, the root optimised too, so
+# the resident-size and wall-clock caps measure an optimised composition root.
+[profile.perf]
+inherits = "dev"
+
+[profile.perf.package."*"]
+opt-level = 3
+
+[profile.perf.package.busbar-default]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true
+codegen-units = 32
+
+[profile.release]
+# Tuned for the shipped "deploy-and-done" binary: max optimization and smallest size,
+# at the cost of slower release compiles (fine — releases are built in CI, not in the loop).
+opt-level = 3        # opt-3 for the CPU-bound in-process work (parse/translate/serialize on the hot
+                     # path). Larger than opt-level "s", but the stripped binary is still small (~11 MB)
+                     # and the extra size is negligible in production, where provider round-trips dwarf it.
+lto = "fat"          # full LTO over the lean 52k-LOC rc3 core + 15 linked plugins (46.67 MiB ARM64 stripped ELF)
+codegen-units = 1    # let LTO optimize across the whole crate graph (best codegen, smaller output)
+strip = true         # strip symbols from the shipped binary (much smaller; set RUST_BACKTRACE aside)
+# panic is left at the default `unwind` ON PURPOSE: a panic in one request task must unwind that
+# task, not abort the whole gateway. `panic = "abort"` would trade per-request isolation for a
+# little size — the wrong trade for a service in the request path.
+
+# Two-tier release opt-level policy (enforced fail-closed by `busbar-ci-checks release-opt-level`):
+# EVERY live runtime plane, transport, hook, auth, store, and core data-plane crate compiles at
+# opt-level = 3 + PGO + BOLT (zero second-class planes or transports). opt-level = "z" is restricted
+# strictly to cold boot/config/verification/control-plane crates verified off the hot request path.
+
+# Cold config loading, YAML parsing/serialization, and YAML error rendering (boot/reload/apply only).
+[profile.release.package.busbar-config]
+opt-level = "z" # cold: config parse, validation, and overlay composition at boot/reload/apply
+
+[profile.release.package.serde-saphyr]
+opt-level = "z" # cold: YAML 1.2 config parser/serializer at boot/reload/apply
+
+[profile.release.package.granit-parser]
+opt-level = "z" # cold: serde-saphyr YAML parser backend at boot/reload/apply
+
+[profile.release.package.annotate-snippets]
+opt-level = "z" # cold: serde-saphyr YAML diagnostic renderer on config errors
+
+[profile.release.package.anstyle]
+opt-level = "z" # cold: ANSI style dependency of annotate-snippets on config errors
+
+[profile.release.package.unicode-width]
+opt-level = "z" # cold: column-width tables for annotate-snippets on config errors
+
+[profile.release.package.encoding_rs]
+opt-level = "z" # cold: character encoding tables pulled by serde-saphyr at boot/reload
+
+[profile.release.package.encoding_rs_io]
+opt-level = "z" # cold: streaming decoder wrapper for serde-saphyr at boot/reload
+
+[profile.release.package.ciborium]
+opt-level = "z" # cold: untyped YAML Value tree used only under busbar-plugin-sdk::yaml
+
+[profile.release.package.ciborium-io]
+opt-level = "z" # cold: ciborium I/O trait dependency
+
+[profile.release.package.ciborium-ll]
+opt-level = "z" # cold: ciborium low-level encoder/decoder dependency
+
+[profile.release.package.half]
+opt-level = "z" # cold: f16 support dependency of ciborium-ll
+
+# Cold control-plane admin API and OAuth 2.1 issuer (off the data-plane request path).
+[profile.release.package.busbar-admin]
+opt-level = "z" # cold: operator admin API, OpenAPI doc, and control-plane mutations
+
+[profile.release.package.oauth-as]
+opt-level = "z" # cold: OAuth 2.1 issuer endpoints mounted only under busbar-admin
+
+# Cold boot-time plugin verification, archive unpack, and dlopen segment bounds checking.
+[profile.release.package.busbar-artifact-verifier]
+opt-level = "z" # cold: plugin tarball, manifest, and signature verification at boot/install
+
+[profile.release.package.tar]
+opt-level = "z" # cold: plugin archive unpacking under busbar-artifact-verifier
+
+[profile.release.package.flate2]
+opt-level = "z" # cold: gzip decode for embedded OpenAPI doc and plugin tarballs only
+
+[profile.release.package.miniz_oxide]
+opt-level = "z" # cold: flate2 pure-Rust deflate backend
+
+[profile.release.package.adler2]
+opt-level = "z" # cold: miniz_oxide Adler-32 checksum
+
+[profile.release.package.simd-adler32]
+opt-level = "z" # cold: miniz_oxide SIMD Adler-32 helper
+
+[profile.release.package.object]
+opt-level = "z" # cold: ELF/Mach-O/PE segment bounds check during plugin dlopen
+
+[profile.release.package.libloading]
+opt-level = "z" # cold: dynamic library loading during plugin boot
+
+# Cold boot-time X.509 trust anchor validation and DER/OID tables.
+[profile.release.package.x509-cert]
+opt-level = "z" # cold: CA trust-anchor decoding at boot/reload
+
+[profile.release.package.spki]
+opt-level = "z" # cold: x509-cert SubjectPublicKeyInfo ASN.1 decoding
+
+[profile.release.package.der]
+opt-level = "z" # cold: ASN.1 DER codec for trust anchors and session cert setup
+
+[profile.release.package.const-oid]
+opt-level = "z" # cold: OID table dependency of x509-cert/der
+
+[profile.release.package.flagset]
+opt-level = "z" # cold: ASN.1 bitflag dependency of der
+
+# Cold boot-time secret source plugins (`{ env: VAR }`, `{ file: PATH }`).
+[profile.release.package.busbar-secret-env]
+opt-level = "z" # cold: env secret resolution at boot/reload/cache-refresh only
+
+[profile.release.package.busbar-secret-file]
+opt-level = "z" # cold: file secret resolution at boot/reload/cache-refresh only
+
+# Cold schema-compile regex AST parser (matching engine regex/regex-automata stays at opt-level 3).
+[profile.release.package.regex-syntax]
+opt-level = "z" # cold: regex AST/HIR compilation at schema load time only
+
+# Cold non-ASCII IDNA / Unicode confusable tables (ASCII hosts bypass these on a fast path).
+[profile.release.package.idna]
+opt-level = "z" # cold: UTS #46 punycode for non-ASCII URL hosts
+
+[profile.release.package.idna_adapter]
+opt-level = "z" # cold: unicode-rs IDNA backend adapter
+
+[profile.release.package.idna_mapping]
+opt-level = "z" # cold: UTS #46 non-ASCII mapping tables
+
+[profile.release.package.unicode-bidi]
+opt-level = "z" # cold: non-ASCII IDNA BiDi validation tables
+
+[profile.release.package.unicode-normalization]
+opt-level = "z" # cold: non-ASCII IDNA NFC and admin OAuth TR39 NFKD skeleton
+
+[profile.release.package.unicode-joining-type]
+opt-level = "z" # cold: non-ASCII IDNA Arabic joining-type tables
+
+# Cold boot-time Ed25519 pinned-key point decompression (AWS-LC performs all live signing/verify).
+[profile.release.package.curve25519-dalek]
+opt-level = "z" # cold: boot-time Ed25519 pinned-key validation only (QE-BOOT-KEYCHECK)
+
+# Cold YAML config path tracking (split off json feature; zero live request path use).
+[profile.release.package.serde_path_to_error]
+opt-level = "z" # cold: YAML config unknown-field path tracking at boot/reload only
+
+# Cold WebRTC SDP parser combinators (session negotiation only, zero RTP/SCTP media hot path).
+[profile.release.package.combine]
+opt-level = "z" # cold: str0m SDP parser combinators used only during session setup
+
+# Cold CLI entry, boot wiring, and shutdown orchestration (hot data-plane lives in busbar-engine/busbar-host).
+[profile.release.package.busbar]
+opt-level = "z" # cold: CLI/boot/reload wiring only (zero hot data-plane loops)

@@ -1,0 +1,22 @@
+# 1.5.5: the launcher chose the catalog with BUSBAR_PROVIDERS; the providers.yaml beside this file
+# is an older copy 1.5.5 never read.
+config_version: 1
+listen: "127.0.0.1:8080"
+providers_file: <dir>/fleet-providers.yaml
+identity-providers:
+  admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
+auth:
+  chain: [keys]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+models:
+  claude:
+    provider: anthropic
+pools:
+  default:
+    members:
+      - model: claude
+store: { module: memory }

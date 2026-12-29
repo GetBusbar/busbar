@@ -1,0 +1,104 @@
+# The plugin ABI of busbar 1.5.5 (tag v1.5.5), extracted once from its source and never edited.
+# Sources: crates/plugin-abi/src/lib.rs (TRANSPORT_VERSION, ABI_VERSION, SECRET_ABI_VERSION, AUTH_ABI_VERSION,
+# kind, symbol, log_level, STATUS_*), crates/plugin-abi/src/hook.rs (HOOK_ABI_VERSION),
+# crates/plugin-abi/src/export.rs (EXPORT_ABI_VERSION, ExportStream::ALL, ExportField::ALL and as_token),
+# crates/api/src/signal.rs (Signal::ALL and name). A number is a position in ALL where 1.5.5 derived it so.
+# Columns: table, name, number. Read by busbar-plugin-abi tests/abi_1_5_5_freeze.rs and busbar-contract
+# tests/abi_1_5_5_vocabulary_freeze.rs.
+#
+# version: each contract's version in 1.5.5. `core` is 1.5.5's TRANSPORT_VERSION (busbar_abi()).
+version	core	1
+version	store	2
+version	secret	1
+version	auth	2
+version	hook	1
+version	export	2
+# kind: the five kind words (busbar_plugin_kind() and the manifest `kind`); 1.5.5 numbered no kind.
+kind	store	-
+kind	secret	-
+kind	auth	-
+kind	hook	-
+kind	export	-
+# level: the log levels of busbar_set_log_sink.
+level	off	0
+level	error	1
+level	warn	2
+level	info	3
+level	debug	4
+level	trace	5
+# symbol: the exported entry names. status: what busbar_call returned. Both belong to the 1.5.5 entry, which
+# 1.6.0 does not export: an image is one `busbar_plugin` symbol, so no 1.5.5 status is ever read by 1.6.0.
+symbol	busbar_abi	-
+symbol	busbar_plugin_kind	-
+symbol	busbar_open	-
+symbol	busbar_call	-
+symbol	busbar_free	-
+symbol	busbar_close	-
+symbol	busbar_set_log_sink	-
+status	ok	0
+status	err	1
+status	protocol	-1
+status	unsupported	2
+status	panic	3
+# stream: ExportStream tokens, numbered by position in ExportStream::ALL.
+stream	metrics	0
+stream	logs	1
+stream	traces	2
+stream	costs	3
+stream	decisions	4
+stream	events	5
+stream	identity	6
+stream	prompts	7
+stream	completions	8
+# field: ExportField tokens, numbered by position in ExportField::ALL (the projection bit).
+field	correlation_id	0
+field	ts	1
+field	ingress_protocol	2
+field	pool	3
+field	model_requested	4
+field	model_served	5
+field	provider	6
+field	outcome	7
+field	status	8
+field	latency_ms	9
+field	trace_id	10
+field	span_id	11
+field	parent_span_id	12
+field	name	13
+field	start	14
+field	duration_us	15
+field	ingress	16
+field	op	17
+field	lane	18
+field	model	19
+field	tokens_in	20
+field	tokens_out	21
+field	cost_cents	22
+field	subject	23
+field	identity_provider	24
+field	key_id	25
+field	groups	26
+field	candidates	27
+field	excluded	28
+field	selected	29
+field	failovers	30
+field	hooks	31
+field	seq	32
+field	prev_hash	33
+field	kind	34
+field	actor	35
+field	resource	36
+field	messages	37
+field	content	38
+field	finish_reason	39
+# signal: hook Signal names, numbered by position in Signal::ALL (the RequestedSignals bit).
+signal	requested_model	0
+signal	request_total_chars	1
+signal	request_message_count	2
+signal	request_tool_count	3
+signal	request_system_chars	4
+signal	candidate_breaker_state	5
+signal	candidate_error_rate	6
+signal	candidate_latency_p95_ms	7
+signal	routing_policy	8
+signal	response_tokens_out	9

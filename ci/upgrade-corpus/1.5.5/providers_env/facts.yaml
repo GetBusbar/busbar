@@ -1,0 +1,11 @@
+# BUSBAR_PROVIDERS names the catalog, relative to the working directory (config.yaml's).
+operator_modules: [admin-tokens]
+env:
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+  BUSBAR_PROVIDERS: fleet-providers.yaml
+# The signing key is the host's secret at /var/lib/busbar/signing.key, which this case names and no test host holds.
+# 1.5.5's --validate resolved every built-in secret reference strictly (v1.5.5 crates/busbar/src/
+# main.rs validate_builtin_secrets_resolve) and its boot refused a missing key (no auto-generation since
+# 1.5.1); the shipped binary refuses it as the last check of the judged document, in one line.
+real_binary_refuses: [BUSBAR-3015]
