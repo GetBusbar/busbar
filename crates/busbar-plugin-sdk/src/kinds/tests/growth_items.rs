@@ -516,7 +516,8 @@ fn challenge_placeholders() {
     ] {
         assert!(!auth::challenge_ok(bad), "{bad}");
     }
-    assert!(!auth::challenge_ok(&"a".repeat(257)));
+    assert!(auth::challenge_ok(&"a".repeat(8192)));
+    assert!(!auth::challenge_ok(&"a".repeat(8193)));
 }
 
 /// A challenge goes out in a header value: a control or non-ASCII byte refuses the template.
@@ -978,8 +979,10 @@ fn the_member_challenge_seam_takes_free_added_numbers() {
     assert_eq!(auth::STYLE_CHALLENGE_SINCE, 2);
     assert_eq!(plane::F_MEMBER_REFUSAL, 0x20E);
     assert_eq!(plane::F_MEMBER_REFUSAL_SINCE, 4);
-    assert_eq!(plane::MEMBER_REFUSAL_MAX, 1024);
+    assert_eq!(plane::MEMBER_REFUSAL_MAX, 8192);
     assert_eq!(auth::L_CHALLENGE_MAX, plane::MEMBER_REFUSAL_MAX);
+    assert_eq!(plane::FC_CHALLENGE, 13);
+    assert_eq!(plane::FC_CHALLENGE_SINCE, 6);
     for live in [
         plane::F_NAMED_UNIT,
         plane::F_PROBE_OK,

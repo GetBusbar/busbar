@@ -570,3 +570,70 @@ fn the_prior_tail_is_copied_in_custody() {
     assert_eq!(copied, tail.len());
     assert_eq!(recs(w.as_bytes())[0].1, tail);
 }
+
+#[test]
+fn reject_carries_validated_rsp_headers_and_refuses_forbidden_or_non_reject() {
+    let mut r = Reply::new();
+    r.put_pod(
+        tag::VERDICT,
+        &abi::Verdict {
+            verb: abi::VERB_REJECT,
+            reject_status: 503,
+        },
+    )
+    .unwrap();
+    r.put_pair(tag::RSP_HEADER, "retry-after", b"12").unwrap();
+    r.put_pair(tag::RSP_HEADER, "payment-required", b"eyJ2IjoyfQ==")
+        .unwrap();
+    let (verdict, _) = decode_verdict(Records::new(r.as_bytes())).expect("decodes");
+    assert_eq!(verdict.reject_status, Some(503));
+    assert_eq!(
+        verdict.headers,
+        vec![
+            ("retry-after", &b"12"[..]),
+            ("payment-required", &b"eyJ2IjoyfQ=="[..]),
+        ]
+    );
+
+    // Hop-by-hop headers are rejected fail-closed.
+    for bad in [
+        "connection",
+        "transfer-encoding",
+        "content-length",
+        "proxy-authenticate",
+    ] {
+        let mut r = Reply::new();
+        r.put_pod(
+            tag::VERDICT,
+            &abi::Verdict {
+                verb: abi::VERB_REJECT,
+                reject_status: 429,
+            },
+        )
+        .unwrap();
+        r.put_pair(tag::RSP_HEADER, bad, b"1").unwrap();
+        assert!(
+            decode_verdict(Records::new(r.as_bytes())).is_err(),
+            "{bad} must be rejected"
+        );
+    }
+
+    // RSP_HEADER is only valid on VERB_REJECT.
+    let mut allow = Reply::new();
+    allow
+        .put_pod(
+            tag::VERDICT,
+            &abi::Verdict {
+                verb: abi::VERB_ABSTAIN,
+                reject_status: 0,
+            },
+        )
+        .unwrap();
+    allow
+        .put_pair(tag::RSP_HEADER, "retry-after", b"5")
+        .unwrap();
+    assert_eq!(
+        decode_verdict(Records::new(allow.as_bytes())).err(),
+        Some(RecErr::Unknown(tag::RSP_HEADER))
+    );
+}
