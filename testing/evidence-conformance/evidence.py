@@ -373,6 +373,11 @@ def mutations(body, head):
     victim = b["records"][2]
     victim["op_class"] = victim["op_class"] + "-tampered"
     victim["hash"] = chain.digest(victim)
+    if b.get("recipe") == chain.LINK_RECIPE:
+        vseq = int(victim["seq"])
+        for st in b.get("stamps") or []:
+            if st.get("to") == vseq:
+                st["fingerprint"] = victim["hash"]
     out.append(("tamper (a field edited and re-hashed)", b, head, "signature does not verify"))
     b = copy.deepcopy(body)
     del b["records"][2]
@@ -428,10 +433,11 @@ def suite_audit(work, log):
     try:
         A = "/api/v1/admin"
         b.wait(lambda: admin_request(admin, "GET", A + "/audit/head"))
-        # admin traffic of several kinds, each sealed as a unit: reads, a refused write, a 404
+        # admin traffic of several kinds: reads, mutations (each sealed on 1.6.0+), a refused write, a 404
         for path in ("/hooks", "/keys", "/groups", "/audit/keys", "/config/settings", "/no-such-path"):
             admin_request(admin, "GET", A + path)
-        admin_request(admin, "POST", A + "/keys", body={"name": "audit-probe"})
+        for i in range(5):
+            admin_request(admin, "POST", A + "/keys", body={"name": f"audit-probe-{i}"})
         admin_request(admin, "POST", A + "/config/validate", body={"config": {}, "providers": {}})
         st, h = admin_request(admin, "GET", A + "/audit/head")
         if st != 200 or not isinstance(h, dict) or not h.get("head"):
@@ -455,11 +461,21 @@ def suite_audit(work, log):
             if st != 200 or found:
                 why.append(f"subject: the window 2..{top - 1} ({st}) did not verify: {found[:2]}")
             anchor = (wnd or {}).get("anchor") if isinstance(wnd, dict) else None
-            pk = {x["key_id"]: bytes.fromhex(x["public_key"]) for x in k.get("keys", [])}
-            if not anchor or anchor.get("seq", 1 << 64) > top - 1 or not chain.ed25519.verify_strict(
-                    pk.get(anchor.get("key_id"), b""), chain.signing_input(anchor.get("hash", "")),
-                    bytes.fromhex(anchor.get("signature", "") or "")):
-                why.append(f"subject: the window's anchor is not a signed head at or before its end: {anchor}")
+            if r.get("recipe") == chain.LINK_RECIPE:
+                bkeys, _ = chain._keys(k)
+                certs = {}
+                for c in (wnd or {}).get("certs") or []:
+                    cpk, cerr = chain.verify_notary_cert(c, bkeys)
+                    if not cerr and type(c.get("node_seq")) is int:
+                        certs[c["node_seq"]] = (c["key_id"], cpk)
+                if not anchor or anchor.get("to", 1 << 64) > top - 1 or chain.verify_stamp(anchor, bkeys, certs):
+                    why.append(f"subject: the window's anchor is not a signed stamp at or before its end: {anchor}")
+            else:
+                pk = {x["key_id"]: bytes.fromhex(x["public_key"]) for x in k.get("keys", [])}
+                if not anchor or anchor.get("seq", 1 << 64) > top - 1 or not chain.ed25519.verify_strict(
+                        pk.get(anchor.get("key_id"), b""), chain.signing_input(anchor.get("hash", "")),
+                        bytes.fromhex(anchor.get("signature", "") or "")):
+                    why.append(f"subject: the window's anchor is not a signed head at or before its end: {anchor}")
         # a range past the head is shorter, not an error
         st, past = admin_request(admin, "GET", A + f"/audit/range?from=1&to={top + 1000}")
         if st != 200 or not isinstance(past, dict) or len(past.get("records", [])) < top:
@@ -745,7 +761,7 @@ def rbac_config(data, admin, plugins, issuer, ca_pem, signing_key_file, verb_nam
     return base_config(
         data, admin,
         **{"identity-providers": {"rig": idp(AUD, ceiling)},
-           "plugins": {"enabled": True, "dir": plugins, "trust": {"allow_unsigned": True},
+           "plugins": {"enabled": True, "dir": plugins, "trust": {"allow_untrusted": True},
                        "fetch": [{"url": "https://plugins.example/oidc.tar.gz",
                                   "sha256": oidf.sha256_file(os.path.join(plugins, "oidc.tar.gz"))}]},
            "advanced": {"allow_destinations": ["127.0.0.1"]},
@@ -756,11 +772,10 @@ def rbac_config(data, admin, plugins, issuer, ca_pem, signing_key_file, verb_nam
                     "signing_key": {"file": signing_key_file}, "role_bindings": {"rig": bind}}})
 
 
-def isolation_audit_findings(control, attempt, key_id, control_subject, attempt_subject=None):
-    """Require one observer and exactly the eight sealed pre-dispatch refusals.
-
-    Refused data requests must remain audited. A refusal is evidence of isolation only when
-    its stage, principal, and absence of dispatch, billing, and child work match the probe.
+def isolation_audit_findings(control, attempt, key_id, control_subject, attempt_subject=None, *, link_v1=False):
+    """Require one observer and exactly the eight sealed pre-dispatch refusals (1.5.5),
+    or under 1.6.0 link.v1 (docs/audit-link-v1.md) zero observer/unverified lines and
+    only effect-free 404 lines (if any) for the verified data-key probes.
     """
     def no_effects(record):
         return (isinstance(record, dict)
@@ -769,6 +784,19 @@ def isolation_audit_findings(control, attempt, key_id, control_subject, attempt_
                 and record.get("lines") == [] and record.get("children") == []
                 and all(record.get(k) == "" for k in
                         ("destination", "hold_ref", "settle_ref", "slice_ref", "lease_ref")))
+
+    if link_v1:
+        if control:
+            return [f"empty dispatch bracket under link.v1 unexpectedly sealed {len(control)} record(s)"]
+        if attempt is None:
+            return []
+        if len(attempt) > 2:
+            return [f"data/admin probe bracket under link.v1 sealed {len(attempt)} records (expected at most 2 verified 404 probes)"]
+        for index, record in enumerate(attempt):
+            if not (no_effects(record) and record.get("op_class") != "admin"
+                    and record.get("status") == "404"):
+                return [f"data/admin probe {index + 1} under link.v1 sealed unexpected record: {record}"]
+        return []
 
     def observer(record, expected_subject):
         return (no_effects(record) and record.get("op_class") == "admin_read"
@@ -828,6 +856,8 @@ def judge_data_admin_isolation(data, admin, full, vkey, key_id):
             raise Refused("the dispatch observer received an out-of-range audit position")
         return number
 
+    link_v1 = [False]
+
     def head():
         headers = full()
         # Read the subject from our own freshly minted credential, never from the server's
@@ -842,9 +872,13 @@ def judge_data_admin_isolation(data, admin, full, vkey, key_id):
         st, view = ask(admin, "GET", ADMIN + "/audit/head", headers)
         if st != 200 or not isinstance(view, dict):
             raise Refused("the dispatch observer could not read audit/head")
+        if view.get("recipe") in (chain.KEYS_V7, chain.LINK_RECIPE):
+            link_v1[0] = True
         return (position(view["head"]["seq"]) if view.get("head") else 0), principal
 
     def window(lo, hi):
+        if lo == hi:
+            return []
         st, view = ask(admin, "GET", ADMIN + f"/audit/range?from={lo + 1}&to={hi}", full())
         records = view.get("records") if isinstance(view, dict) else None
         if st != 200 or not isinstance(records, list) or [position(r.get("seq")) for r in records] != list(range(lo + 1, hi + 1)):
@@ -865,7 +899,7 @@ def judge_data_admin_isolation(data, admin, full, vkey, key_id):
         a, control_subject = head()
         b, _ = head()
         control = window(a, b)
-        control_findings = isolation_audit_findings(control, None, key_id, control_subject)
+        control_findings = isolation_audit_findings(control, None, key_id, control_subject, link_v1=link_v1[0])
         if control_findings:
             raise Refused(control_findings[0])
         observed["empty_bracket"] = control
@@ -894,7 +928,7 @@ def judge_data_admin_isolation(data, admin, full, vkey, key_id):
         observed["probe_bracket"] = attempt
         observed["probe_observer_principal"] = attempt_subject
         why.extend("subject: " + finding
-                   for finding in isolation_audit_findings(control, attempt, key_id, control_subject, attempt_subject))
+                   for finding in isolation_audit_findings(control, attempt, key_id, control_subject, attempt_subject, link_v1=link_v1[0]))
         after = keys()
         observed["protected_keys_after"] = after
         if before != after:
