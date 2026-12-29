@@ -94,6 +94,7 @@ pub struct Seen {
     pub ask_pending: bool,
     pub ask_pending_set: bool,
     pub ask_pending_unknown: bool,
+    pub fc_challenge_unknown: bool,
     pub raised: bool,
     pub continues_walk: bool,
     pub document: bool,
@@ -350,6 +351,7 @@ fn init_seen(call: Call, declaration: Declaration<'_>) -> Seen {
         provider_unknown: declaration.additions().revision() < p::W_PROVIDER_SINCE,
         member_refusal_unknown: declaration.additions().revision() < p::F_MEMBER_REFUSAL_SINCE,
         ask_pending_unknown: declaration.additions().revision() < p::F_ASK_PENDING_SINCE,
+        fc_challenge_unknown: declaration.additions().revision() < p::FC_CHALLENGE_SINCE,
         ..Seen::default()
     }
 }
@@ -1092,6 +1094,9 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
         t::COMMIT | t::WAKE_AT | t::CH_READY | t::SIGHT | t::PUSH => s.needs_session = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
+            if a.class == p::FC_CHALLENGE && s.fc_challenge_unknown {
+                return bad;
+            }
             let decline = a.verdict == p::ATT_DECLINE;
             if decline != (call == Call::Upstream) {
                 return bad;
@@ -1310,7 +1315,7 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::ATTEMPT => {
             let (a, reason) = rec.pod_tail::<p::AttemptRec>()?;
             check((p::ATT_OK..=p::ATT_DECLINE).contains(&a.verdict))?;
-            check(a.class <= p::FC_MEMBER_DOWN)?;
+            check(a.class <= p::FC_CHALLENGE)?;
             PlaneOut::Attempt {
                 verdict: a.verdict,
                 class: a.class,

@@ -1923,7 +1923,19 @@ pub mod tests {
             crate::auth::tag::ADDED_LIST,
             &[
                 crate::auth::tag::L_CHALLENGE,
-                crate::auth::tag::L_PRIOR_GRANT
+                crate::auth::tag::L_PRIOR_GRANT,
+                crate::auth::tag::L_CHALLENGE_STATUS,
+                crate::auth::tag::O_CHALLENGE,
+                crate::auth::tag::O_CHALLENGE_STATUS,
+                crate::auth::tag::CHALLENGE_STATUS,
+                crate::auth::tag::CHALLENGE_FIELD,
+                crate::auth::tag::CHALLENGE_BODY,
+                crate::auth::tag::SETTLE_CTX,
+                crate::auth::tag::S_STATUS,
+                crate::auth::tag::S_CONTEXT,
+                crate::auth::tag::S_FIELD,
+                crate::auth::tag::SETTLE_FIELD,
+                crate::auth::tag::D_CHALLENGE_STATUS,
             ]
         );
         assert_eq!(
@@ -1987,7 +1999,7 @@ pub mod tests {
         assert_eq!(crate::hook::REVISION, 2);
         assert_eq!(
             crate::hook::tag::ADDED_LIST,
-            &[crate::hook::tag::PRIOR_TAIL]
+            &[crate::hook::tag::PRIOR_TAIL, crate::hook::tag::RSP_HEADER]
         );
         assert_eq!(
             (crate::hook::STAGE_SEND, crate::hook::STAGE_SEND_SINCE),

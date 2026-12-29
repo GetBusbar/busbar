@@ -777,17 +777,33 @@ pub enum Verdict {
     /// A credential it reads was presented and refused (BAD_CREDENTIAL, EXPIRED, SECURITY_CHECK, or a
     /// core-issued lookup this core does not serve): terminal for the chain.
     Rejected,
+    /// Structured HTTP challenge refusal (`CHALLENGE_STATUS` in `400..=499 | 503`, validated headers, optional body).
+    Challenge(acodec::ChallengeRefusal),
     /// The instance could not judge (FAILED, a fault, a broken answer): the chain fails closed.
     Unavailable(String),
 }
 
-/// The verdict facts of an identity: VF_AUDIENCE, VF_BOUND, VF_LIVE_UNTIL (epoch seconds) and the STRIP header names.
+/// Result of an `FB_SETTLE` post-response settlement callback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettleOutcome {
+    /// Settlement succeeded; attach these validated response headers onto the client response.
+    Fields(Vec<(Box<str>, Vec<u8>)>),
+    /// Settlement returned a fail-closed structured challenge override.
+    Challenge(acodec::ChallengeRefusal),
+    /// Settlement failed or faulted (fail closed).
+    Unavailable(String),
+}
+
+/// The verdict facts of an identity: VF_AUDIENCE, VF_BOUND, VF_LIVE_UNTIL (epoch seconds), STRIP header names,
+/// optional validated response headers (`RSP_FIELD*`), and optional opaque settlement context (`SETTLE_CTX`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
     pub audience: Option<String>,
     pub bound: bool,
     pub live_until: Option<u64>,
     pub strips: Vec<String>,
+    pub rsp_fields: Vec<(Box<str>, Vec<u8>)>,
+    pub settle_ctx: Option<Vec<u8>>,
 }
 
 /// One `verify` call's answer: a verdict, or the id of the core-issued credential it wants looked up.
@@ -815,13 +831,16 @@ fn route_method_bit(method: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// Opened auth plugin instance (`verify`, `refresh`, `outbound`, `login`, `frame`).
+/// Opened auth plugin instance (`verify`, `verify_io`, `settle`, `refresh`, `outbound`, `login`, `frame`).
 pub struct Auth {
     proxy: a::Proxy,
     issued: Option<(Box<str>, acodec::IssuedShape)>,
     granted: bool,
     needs_body: bool,
     body_max: Option<u64>,
+    has_verify: bool,
+    has_verify_io: bool,
+    has_settle: bool,
     facts: u64,
     frozen: Box<[Endpoint]>,
     bound: Option<crate::needs::Bound>,
@@ -883,8 +902,20 @@ impl Auth {
         let header = carriers
             .iter()
             .filter(|c| c.place == acodec::CarrierPlace::Header);
-        let needs_body = image.masks().1 & a::FB_NEEDS_BODY != 0;
-        let body_max = acodec::decode_body_max(Records::new(&describe), image.masks().1);
+        let (methods, facts) = image.masks();
+        let (has_verify, has_verify_io, has_settle) = (
+            methods & a::M_VERIFY != 0,
+            methods & a::M_VERIFY_IO != 0,
+            facts & a::FB_SETTLE != 0,
+        );
+        if has_settle && !has_verify_io {
+            return Err(refused(format!(
+                "plugin `{}` declares FB_SETTLE without M_VERIFY_IO",
+                image.alias
+            )));
+        }
+        let needs_body = facts & a::FB_NEEDS_BODY != 0;
+        let body_max = acodec::decode_body_max(Records::new(&describe), facts);
         let body_max = body_max.map_err(|bad| {
             refused(format!(
                 "plugin `{}` declares an invalid D_BODY_MAX: {bad:?}",
@@ -898,7 +929,7 @@ impl Auth {
         let bound = opening.map(|o| o.bound(name, frozen.clone()).accepting(accept));
         let proxy = a::Proxy::bind(instance)
             .ok_or_else(|| refused(format!("plugin `{}` is not an auth plugin", image.alias)))?;
-        let next_refresh_at = if bound.is_some() && image.masks().0 & a::M_REFRESH != 0 {
+        let next_refresh_at = if bound.is_some() && methods & a::M_REFRESH != 0 {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs())
@@ -912,7 +943,10 @@ impl Auth {
             granted,
             needs_body,
             body_max,
-            facts: image.masks().1,
+            has_verify,
+            has_verify_io,
+            has_settle,
+            facts,
             frozen,
             bound,
             responder,
@@ -927,6 +961,15 @@ impl Auth {
         /// The route method bits on which this auth image may answer `RSP_STATUS`, when it declares `D_RESPONDER`.
         #[must_use]
         pub fn responder(&self) -> Option<u32> { self.responder }
+        /// Whether this auth instance verifies synchronously via `M_VERIFY` (vs async `M_VERIFY_IO`).
+        #[must_use]
+        pub fn is_sync_verify(&self) -> bool { self.has_verify }
+        /// Whether this auth instance declares `M_VERIFY_IO`.
+        #[must_use]
+        pub fn has_verify_io(&self) -> bool { self.has_verify_io }
+        /// Whether this auth instance declares `FB_SETTLE` post-response settlement.
+        #[must_use]
+        pub fn has_settle(&self) -> bool { self.has_settle }
         /// The header names its D_CARRIERs declare (withheld from planes and upstreams, and from responders).
         pub fn carriers(&self) -> &[String] { &self.carriers }
         /// The image's declared fact bits (`FB_*`).
@@ -993,25 +1036,7 @@ impl Auth {
             .map_err(|bad| format!("responder answer is refused: {bad:?}"))
     }
 
-    fn verify_once(&self, asked: &AuthIn<'_>, issued: &[u8], flags: u32) -> Once {
-        if self.responder.is_some() {
-            return Once::Verdict(Verdict::NotMine);
-        }
-        let mut buf = BufQueues::global().acquire(OUT_MAX);
-        // The body is lent only to an instance that reads it (FB_NEEDS_BODY), and only within D_BODY_MAX if stated.
-        let len = u64::try_from(asked.body.len()).unwrap_or(u64::MAX);
-        let over = self.needs_body && self.body_max.is_some_and(|max| len > max);
-        let body = if self.needs_body && !over {
-            asked.body
-        } else {
-            &[][..]
-        };
-        let lent = AuthIn { body, ..*asked };
-        let req = auth_req(&lent, issued, flags);
-        let answer = match self.proxy.verify(&mut buf, &req) {
-            Ok(answer) => answer,
-            Err(error) => return Once::Verdict(Verdict::Unavailable(format!("verify: {error:?}"))),
-        };
+    fn decode_verify_answer(answer: &Answer<'_>, over: bool) -> Once {
         if answer.status == Status::REFUSED {
             return Once::Verdict(match answer.fail() {
                 Some((code, _)) if code == a::NOT_MINE => Verdict::NotMine,
@@ -1053,6 +1078,8 @@ impl Auth {
                         .filter(|rec| rec.tag == a::tag::STRIP)
                         .filter_map(|rec| rec.text().ok().map(str::to_owned))
                         .collect(),
+                    rsp_fields: identity.rsp_fields,
+                    settle_ctx: identity.settle_ctx.map(|s| s.to_vec()),
                 };
                 match subject {
                     Some(subject) if !subject.is_empty() => Verdict::Identity {
@@ -1064,10 +1091,41 @@ impl Auth {
                     _ => Verdict::Unavailable("verify named no subject".to_owned()),
                 }
             }
-            // A core-issued credential lookup: served by [`Self::verify`], at most once.
+            // A core-issued credential lookup: served by `verify` / `verify_async`, at most once.
             Ok(VerifyRead::IssuedWanted(id)) => return Once::Wanted(id),
+            Ok(VerifyRead::Challenge(ch)) => Verdict::Challenge(ch),
             Err(bad) => Verdict::Unavailable(format!("verify's answer is refused: {bad:?}")),
         })
+    }
+
+    fn verify_once(&self, asked: &AuthIn<'_>, issued: &[u8], flags: u32) -> Once {
+        if self.responder.is_some() {
+            return Once::Verdict(Verdict::NotMine);
+        }
+        let mut buf = BufQueues::global().acquire(OUT_MAX);
+        // The body is lent only to an instance that reads it (FB_NEEDS_BODY), and only within D_BODY_MAX if stated.
+        let len = u64::try_from(asked.body.len()).unwrap_or(u64::MAX);
+        let over = self.needs_body && self.body_max.is_some_and(|max| len > max);
+        let body = if self.needs_body && !over {
+            asked.body
+        } else {
+            &[][..]
+        };
+        let lent = AuthIn { body, ..*asked };
+        let req = auth_req(&lent, issued, flags);
+        let answer = match self.proxy.verify(&mut buf, &req) {
+            Ok(answer) => answer,
+            Err(error) => return Once::Verdict(Verdict::Unavailable(format!("verify: {error:?}"))),
+        };
+        Self::decode_verify_answer(&answer, over)
+    }
+
+    impl_one! {
+        /// Async inbound verification supporting both sync `M_VERIFY` (fast path) and I/O-capable `M_VERIFY_IO`.
+        pub async fn verify_async(&self, asked: &AuthIn<'_>, lookup: &dyn Fn(&str, &str) -> SecureVec, deadline: std::time::Instant) -> Verdict { if self.has_verify { return self.verify(asked, lookup); } else if !self.has_verify_io || self.responder.is_some() { return Verdict::NotMine; } let (mut secret, mut looked_up) = (SecureVec::new(), false); loop { let issued = looked_up.then_some(secret.as_slice()); let once = self.verify_io_once(asked, issued, deadline).await; secret.clear(); match once { Once::Wanted(id) => match self.granted_kind().filter(|_| !looked_up) { Some(kind) => { secret = lookup(kind, &id); looked_up = true; } None => return Verdict::Rejected }, Once::Verdict(verdict) => return verdict } } }
+        async fn verify_io_once(&self, asked: &AuthIn<'_>, issued: Option<&[u8]>, deadline: std::time::Instant) -> Once { let len = u64::try_from(asked.body.len()).unwrap_or(u64::MAX); let over = self.needs_body && self.body_max.is_some_and(|max| len > max); let lent = AuthIn { body: if self.needs_body && !over { asked.body } else { &[] }, ..*asked }; let mut req = BufQueues::global().acquire(OUT_MAX); if acodec::encode_verify_io(&mut req, &lent, issued).is_err() { return Once::Verdict(Verdict::Unavailable("verify_io request exceeds buffer limit".to_owned())); } let owned = match &self.bound { Some(bound) => { let mut driver = self.auth_driver(bound, deadline); self.proxy.verify_io(&mut driver, req).await } None => { let mut driver = self.auth_driver(&crate::needs::Host, deadline); self.proxy.verify_io(&mut driver, req).await } }; match owned { Ok(owned) => Self::decode_verify_answer(&owned.answer(), over), Err(error) => Once::Verdict(Verdict::Unavailable(format!("verify_io: {error:?}"))) } }
+        /// Invokes the `FB_SETTLE` post-response settlement callback over `M_VERIFY_IO`.
+        pub async fn settle_bound(&self, status: u16, headers: &[Pair<'_>], subject: &str, context: &[u8], deadline: std::time::Instant) -> SettleOutcome { if !self.has_settle || !self.has_verify_io { return SettleOutcome::Fields(Vec::new()); } let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()); let settle_in = acodec::SettleIn { status, subject, context, headers, now_s }; let mut req = BufQueues::global().acquire(OUT_MAX); if acodec::encode_settle(&mut req, &settle_in).is_err() { return SettleOutcome::Unavailable("settle request exceeds buffer limit".to_owned()); } let owned = match &self.bound { Some(bound) => { let mut driver = self.auth_driver(bound, deadline); self.proxy.verify_io(&mut driver, req).await } None => { let mut driver = self.auth_driver(&crate::needs::Host, deadline); self.proxy.verify_io(&mut driver, req).await } }; let owned = match owned { Ok(o) => o, Err(e) => return SettleOutcome::Unavailable(format!("settle: {e:?}")) }; let answer = owned.answer(); if answer.status != Status::OK { return SettleOutcome::Unavailable(format!("settle answered status {}", answer.status.0)); } match acodec::decode_settle_ok(answer.records()) { Ok(acodec::SettleRead::Fields(fields)) => SettleOutcome::Fields(fields), Ok(acodec::SettleRead::Challenge(ch)) => SettleOutcome::Challenge(ch), Err(bad) => SettleOutcome::Unavailable(format!("settle answer refused: {bad:?}")) } }
     }
 
     /// `refresh` (cold, on KEYS_STALE): re-fetches the instance's keys; its F_NEXT_REFRESH_S when it states one.
@@ -1109,30 +1167,8 @@ impl Auth {
         pub async fn outbound_scoped<N: Needs>(&self, needs: &N, target: (&str, &str), scope: Option<&str>, min_valid_s: u32, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_for_scoped(needs, target, (&[], None), scope, min_valid_s, false, deadline).await }
     }
 
-    async fn outbound_raw<N: Needs>(
-        &self,
-        needs: &N,
-        (method, url): (&str, &str),
-        (lines, body_sha256, caller_grant): (&[Pair<'_>], Option<[u8; 32]>, Option<&[u8]>),
-        (min_valid_s, framed, scope): (u32, bool, Option<&str>),
-        deadline: std::time::Instant,
-    ) -> Result<acodec::OutboundAnswer, u32> {
-        let asked = acodec::UpstreamIn {
-            method,
-            url,
-            headers: acodec::Head::Pairs(lines),
-            body_sha256,
-            caller_cred: &[],
-            scope,
-            caller_grant,
-            min_valid_s,
-            framed,
-        };
-        let mut req = BufQueues::global().acquire(OUT_MAX);
-        acodec::encode_outbound(&mut req, &asked).map_err(|_| R_DENIED)?;
-        let mut driver = self.auth_driver(needs, deadline);
-        let owned = self.proxy.outbound(&mut driver, req).await;
-        Self::finish_auth(owned, |r| acodec::decode_outbound(r, framed))
+    impl_one! {
+        async fn outbound_raw<N: Needs>(&self, needs: &N, (method, url): (&str, &str), (lines, body_sha256, caller_grant): (&[Pair<'_>], Option<[u8; 32]>, Option<&[u8]>), (min_valid_s, framed, scope): (u32, bool, Option<&str>), challenge: Option<(u16, &[Pair<'_>])>, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { let (challenge_status, challenge_headers) = challenge.map_or((None, &[][..]), |(st, hdrs)| (Some(st), hdrs)); let asked = acodec::UpstreamIn { method, url, headers: acodec::Head::Pairs(lines), body_sha256, caller_cred: &[], scope, caller_grant, min_valid_s, framed, challenge_status, challenge_headers }; let mut req = BufQueues::global().acquire(OUT_MAX); acodec::encode_outbound(&mut req, &asked).map_err(|_| R_DENIED)?; let mut driver = self.auth_driver(needs, deadline); let owned = self.proxy.outbound(&mut driver, req).await; Self::finish_auth(owned, |r| acodec::decode_outbound(r, framed)) }
     }
 
     fn finish_auth<T, E, F>(
@@ -1150,7 +1186,9 @@ impl Auth {
     impl_one! {
         /// [`Self::outbound`] for one request: its head's lines and, for a style that signs the body, the body's
         /// SHA-256 (a request-signing scheme signs over them), forwarding an optional plane-stated `UP_SCOPE`.
-        pub async fn outbound_for_scoped<N: Needs>(&self, needs: &N, target: (&str, &str), (lines, body_sha256): (&[Pair<'_>], Option<[u8; 32]>), scope: Option<&str>, min_valid_s: u32, framed: bool, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_raw(needs, target, (lines, body_sha256, None), (min_valid_s, framed, scope), deadline).await }
+        pub async fn outbound_for_scoped<N: Needs>(&self, needs: &N, target: (&str, &str), (lines, body_sha256): (&[Pair<'_>], Option<[u8; 32]>), scope: Option<&str>, min_valid_s: u32, framed: bool, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_raw(needs, target, (lines, body_sha256, None), (min_valid_s, framed, scope), None, deadline).await }
+        /// Outbound challenge retry: passes upstream challenge status (`O_CHALLENGE_STATUS`) and challenge headers (`O_CHALLENGE*`).
+        pub async fn outbound_challenge_for_scoped<N: Needs>(&self, needs: &N, target: (&str, &str), (lines, body_sha256): (&[Pair<'_>], Option<[u8; 32]>), scope: Option<&str>, challenge: (u16, &[Pair<'_>]), deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_raw(needs, target, (lines, body_sha256, None), (0, false, scope), Some(challenge), deadline).await }
     }
 
     /// `frame` (auth `M_FRAME`): wrap one message of a held open-body stream under `chain`.
@@ -1181,7 +1219,7 @@ impl Auth {
     impl_one! {
         /// `outbound` presenting a caller connection's stored grant (`O_CALLER_GRANT`), forwarding an optional
         /// plane-stated `UP_SCOPE`.
-        pub async fn outbound_grant_scoped<N: Needs>(&self, needs: &N, target: (&str, &str), grant: &[u8], scope: Option<&str>, min_valid_s: u32, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_raw(needs, target, (&[], None, Some(grant)), (min_valid_s, false, scope), deadline).await }
+        pub async fn outbound_grant_scoped<N: Needs>(&self, needs: &N, target: (&str, &str), grant: &[u8], scope: Option<&str>, min_valid_s: u32, deadline: std::time::Instant) -> Result<acodec::OutboundAnswer, u32> { self.outbound_raw(needs, target, (&[], None, Some(grant)), (min_valid_s, false, scope), None, deadline).await }
     }
 
     /// `login` (`LOGIN_BEGIN` / `LOGIN_COMPLETE`), returning the decoded `LoginRead` or the refusal code.
@@ -1345,6 +1383,8 @@ pub struct HookOutcome {
     pub restrict: Vec<Box<str>>,
     pub message: Option<String>,
     pub rewrite: Option<SecureVec>,
+    /// Validated response headers (`RSP_HEADER*`) emitted alongside `VERB_REJECT`.
+    pub headers: Vec<(Box<str>, Vec<u8>)>,
 }
 
 /// One `D_METRIC` a hook image declares (`kind`: `MX_*`; `keys` are its label keys, in order).
@@ -1455,8 +1495,9 @@ impl Hook {
             if point == h::POINT_NOTIFY { record()?; return Ok(HookOutcome { verb: h::VERB_ABSTAIN, ..HookOutcome::default() }); }
             let (v, _) = hcodec::decode_verdict(answer.records()).map_err(|e| format!("hook '{}' malformed verdict: {e:?}", inst.name))?;
             record()?;
-            let reject_status = (v.verb == h::VERB_REJECT).then(|| v.reject_status.filter(|s| (400..=499).contains(s)).unwrap_or(403));
-            Ok(HookOutcome { verb: v.verb, reject_status, order: v.order, restrict: v.restrict, message: v.message.map(scrub_text), rewrite: v.rewrite })
+            let reject_status = (v.verb == h::VERB_REJECT).then(|| v.reject_status.filter(|s| (400..=599).contains(s)).unwrap_or(403));
+            let headers = v.headers.into_iter().map(|(n, val)| (Box::from(n), val.to_vec())).collect();
+            Ok(HookOutcome { verb: v.verb, reject_status, order: v.order, restrict: v.restrict, message: v.message.map(scrub_text), rewrite: v.rewrite, headers })
         }
         async fn call_sync_blocking(&self, point: u32, view_bytes: &[u8]) -> Result<HookOutcome, String> { if view_bytes.len() <= 64 * 1024 { return self.call_sync(point, view_bytes); } let Ok(rt) = tokio::runtime::Handle::try_current() else { return self.call_sync(point, view_bytes); }; let (inst, metrics, view) = (Arc::clone(self.proxy.instance()), self.metrics.clone(), SecureVec::from(view_bytes)); rt.spawn_blocking(move || { let proxy = HookProxy::bind(inst).ok_or_else(|| "hook proxy unavailable".to_owned())?; let mut buf = Plane::buffer(); let answer = proxy.on(&mut buf, point, &view).map_err(|e| format!("hook '{}' on() fault: {e:?}", proxy.instance().name))?; Self::decode_outcome_for(&proxy, metrics.as_deref(), point, &answer) }).await.map_err(|e| format!("hook blocking task failed: {e}"))? }
         /// Zero-spawn sync hot-path call (`M_ON`).

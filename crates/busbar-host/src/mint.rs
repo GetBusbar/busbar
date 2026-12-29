@@ -65,6 +65,8 @@ pub struct Minter {
     body_hash: bool,
     caller: bool,
     challenge: bool,
+    outbound_challenge: bool,
+    challenge_statuses: Vec<u16>,
 }
 
 impl std::fmt::Debug for Minter {
@@ -122,22 +124,28 @@ impl Minter {
             .map_err(|refusal| refuse(&refusal.text))?;
         mask_secrets(&auth, &opening.secrets);
         let bound = opening.bound(&name, auth.frozen().into()).accepting(accept);
-        let style_flags = image.describe().map_or(0, |items| {
-            Records::new(&items)
-                .flatten()
-                .find_map(|rec| {
-                    (rec.tag == busbar_plugin_sdk::auth::tag::D_STYLE_FLAGS)
-                        .then(|| rec.pod_tail::<busbar_plugin_sdk::records::MaskRec>().ok())
-                        .flatten()
-                        .filter(|(_, word)| *word == style.as_bytes())
-                        .map(|(flags, _)| flags.mask)
-                })
-                .unwrap_or(0)
-        });
+        let describe = image.describe().unwrap_or_default();
+        let style_flags = Records::new(&describe)
+            .flatten()
+            .find_map(|rec| {
+                (rec.tag == busbar_plugin_sdk::auth::tag::D_STYLE_FLAGS)
+                    .then(|| rec.pod_tail::<busbar_plugin_sdk::records::MaskRec>().ok())
+                    .flatten()
+                    .filter(|(_, word)| *word == style.as_bytes())
+                    .map(|(flags, _)| flags.mask)
+            })
+            .unwrap_or(0);
+        let challenge_statuses =
+            busbar_plugin_sdk::host_side::codec::auth::decode_challenge_statuses(Records::new(
+                &describe,
+            ))
+            .map_err(|bad| refuse(&format!("invalid D_CHALLENGE_STATUS: {bad:?}")))?;
         let per_request = style_flags & busbar_plugin_sdk::auth::STYLE_PER_REQUEST != 0;
         let framed = style_flags & busbar_plugin_sdk::auth::STYLE_FRAME != 0;
         let caller = style_flags & busbar_plugin_sdk::auth::STYLE_CALLER != 0;
         let challenge = caller && style_flags & busbar_plugin_sdk::auth::STYLE_CHALLENGE != 0;
+        let outbound_challenge =
+            style_flags & busbar_plugin_sdk::auth::STYLE_OUTBOUND_CHALLENGE != 0;
         let body_hash = image.masks().1 & busbar_plugin_sdk::auth::FB_NEEDS_BODY_HASH != 0;
         Ok(Self {
             auth,
@@ -151,6 +159,8 @@ impl Minter {
             body_hash,
             caller,
             challenge,
+            outbound_challenge,
+            challenge_statuses,
         })
     }
 
@@ -184,6 +194,19 @@ impl Minter {
         /// grant uncredentialed, and BEGIN is handed the challenge and the prior grant.
         #[must_use]
         pub fn challenge(&self) -> bool { self.challenge }
+        /// Whether this outbound binding intercepts declared upstream challenge statuses (`STYLE_OUTBOUND_CHALLENGE`)
+        /// and retries once via `outbound` with `O_CHALLENGE_STATUS` + `O_CHALLENGE*`.
+        #[must_use]
+        pub fn outbound_challenge(&self) -> bool { self.outbound_challenge }
+        /// Declared `D_CHALLENGE_STATUS` upstream HTTP challenge statuses (empty = default `[401]` / `[401, 403]`).
+        #[must_use]
+        pub fn challenge_statuses(&self) -> &[u16] { &self.challenge_statuses }
+        /// Whether this minter handles upstream challenge status `status` for `STYLE_OUTBOUND_CHALLENGE` retry.
+        #[must_use]
+        pub fn handles_outbound_challenge(&self, status: u16) -> bool { self.outbound_challenge && if self.challenge_statuses.is_empty() { matches!(status, 401 | 402) } else { self.challenge_statuses.contains(&status) } }
+        /// Whether this minter handles upstream challenge status `status` for `STYLE_CHALLENGE` caller connect.
+        #[must_use]
+        pub fn handles_caller_challenge(&self, status: u16) -> bool { self.challenge && if self.challenge_statuses.is_empty() { matches!(status, 401 | 403) } else { self.challenge_statuses.contains(&status) } }
         /// The underlying auth image's declared fact bits (`FB_*`).
         #[must_use]
         pub fn facts(&self) -> u64 { self.auth.facts() }
@@ -267,6 +290,11 @@ impl Minter {
         }
     }
 
+    impl_one! {
+        /// Signs one request in response to an upstream HTTP challenge (`STYLE_OUTBOUND_CHALLENGE`).
+        pub async fn sign_for_challenge(&self, target: (&str, &str), lines: &[(&str, &[u8])], body: &[u8], scope: Option<&str>, challenge: (u16, &[(&str, &[u8])]), (plane, member, upstream): (&str, &str, &str)) -> Result<(Vec<(Box<str>, SecureVec)>, Vec<(Box<str>, SecureVec)>), u32> { let pairs: Vec<_> = lines.iter().map(|(n, v)| busbar_plugin_sdk::types::Pair { name: busbar_plugin_sdk::types::Str::new(n), value: busbar_plugin_sdk::types::Bytes::new(v) }).collect(); let ch_pairs: Vec<_> = challenge.1.iter().map(|(n, v)| busbar_plugin_sdk::types::Pair { name: busbar_plugin_sdk::types::Str::new(n), value: busbar_plugin_sdk::types::Bytes::new(v) }).collect(); let hash = self.body_hash.then(|| busbar_crypto::sha256(body)); match self.auth.outbound_challenge_for_scoped(&self.bound, target, (&pairs, hash), scope, (challenge.0, &ch_pairs), Instant::now() + MINT_DEADLINE).await { Ok(answer) => Ok((answer.headers, answer.query)), Err(code) => { self.refused(code, 1, (plane, member, upstream)); Err(code) } } }
+    }
+
     /// Wraps one message of a held open-body stream under `chain`.
     pub async fn frame(
         &self,
@@ -295,13 +323,16 @@ impl Minter {
         }
         let others = std::mem::take(&mut report.1);
         report.0 = Some(now);
-        crate::console(2, format_args!(
-            " WARN busbar: the member's upstream credential could not be refreshed; the value held is kept until it \
+        crate::console(
+            2,
+            format_args!(
+                " WARN busbar: the member's upstream credential could not be refreshed; the value held is kept until it \
              expires diag=BUSBAR-8026 plane={plane} member={member} upstream={upstream} reference={} style=shared \
              cause=resolve error_kind={code} failures={failures} retry_in_ms={} expires_in_ms=0 others={others}",
-            self.name,
-            MIN_INTERVAL.as_millis()
-        ));
+                self.name,
+                MIN_INTERVAL.as_millis()
+            ),
+        );
     }
 }
 
@@ -316,7 +347,11 @@ pub fn owner<'i>(
         return images
             .iter()
             .find(|image| image.kind == KindCode::Auth && image.answers_to(module))
-            .ok_or_else(|| format!("`auth.{name}`: configured auth module `{module}` is not an admitted Auth image"));
+            .ok_or_else(|| {
+                format!(
+                    "`auth.{name}`: configured auth module `{module}` is not an admitted Auth image"
+                )
+            });
     }
     let owners: Vec<&Image> = images
         .iter()

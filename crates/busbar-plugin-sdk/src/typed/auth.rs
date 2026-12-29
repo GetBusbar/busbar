@@ -82,6 +82,16 @@ pub trait Auth: Plugin {
         let _ = (cx, out);
         async { Err(Fail::unsupported()) }
     }
+    /// Post-response settlement callback (`Facts::SETTLE`, dispatched over `M_VERIFY_IO`).
+    fn settle(
+        &self,
+        cx: Ctx<'static>,
+        req: Input<SettleIn<'_>>,
+        out: Settled<'_>,
+    ) -> impl Future<Output = Result<(), Fail>> + Send {
+        let _ = (cx, req, out);
+        async { Err(Fail::unsupported()) }
+    }
     /// The browser-redirect authorization endpoint `open` discovered, stated once after the instance opens.
     fn authorization_endpoint(&self) -> Option<&str> {
         None
@@ -89,9 +99,9 @@ pub trait Auth: Plugin {
 }
 
 pub use super::auth_adapter::{
-    Answer, Deny, DescribeAuth, Facts, FrameIn, FrameRecord, Framed, Header, Identity, Input,
-    Later, Login, LoginIn, LoginRecord, Methods, Now, Outbound, OutboundIn, OutboundRecord,
-    Refreshed, Request, Responder, ServeIn, Served, Sink, Step, Style, Verdict,
+    Answer, Challenge, Deny, DescribeAuth, Facts, FrameIn, FrameRecord, Framed, Header, Identity,
+    Input, Later, Login, LoginIn, LoginRecord, Methods, Now, Outbound, OutboundIn, OutboundRecord,
+    Refreshed, Request, Responder, ServeIn, Served, SettleIn, Settled, Sink, Step, Style, Verdict,
 };
 /// The DIRECTORY host I/O (`cx.need(Dir::..)`) of a provisioning image.
 pub use crate::need::api::{Dir, DirOut};

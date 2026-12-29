@@ -7,7 +7,7 @@ use crate::plane::{self as p, tag as t};
 use crate::records::{Rec, RecErr, Records, U32Rec};
 
 /// `RouteRec.methods` bitmask constants.
-pub use crate::codes::route::{METHOD_GET, METHOD_POST};
+pub use crate::codes::route::{METHOD_CONNECT, METHOD_GET, METHOD_POST};
 use crate::vocab::route1::ROUTE_ALL;
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -143,7 +143,9 @@ pub fn route_rules(r: &p::RouteRec) -> Result<(), &'static str> {
     if r.flags & p::ROUTE_RECOVERY != 0 && r.methods != METHOD_GET {
         return Err("describe.route_recovery");
     }
-    if r.flags & p::ROUTE_UPGRADE != 0 && r.methods != METHOD_GET {
+    if r.flags & p::ROUTE_UPGRADE != 0
+        && (r.methods == 0 || r.methods & !(METHOD_GET | METHOD_CONNECT) != 0)
+    {
         return Err("describe.route_upgrade");
     }
     if r.flags & p::ROUTE_ADMIN != 0 && r.flags & p::ROUTE_CATALOG != 0 {
