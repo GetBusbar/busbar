@@ -1029,8 +1029,6 @@ pub enum LoginRecord<'a> {
     Challenge(&'a [u8]),
     /// Auth revision 2: L_PRIOR_GRANT.
     PriorGrant(&'a [u8]),
-    /// Auth revision 2: L_CHALLENGE_STATUS (`U32Rec`).
-    ChallengeStatus(&'a [u8]),
     /// A record this vocabulary does not name for a login.
     Other,
     /// The request's framing is broken here; the walk ends.
@@ -1057,7 +1055,6 @@ impl<'a> LoginIn<'a> {
                 atag::L_SCOPE => LoginRecord::Scope(b),
                 atag::L_CHALLENGE => LoginRecord::Challenge(b),
                 atag::L_PRIOR_GRANT => LoginRecord::PriorGrant(b),
-                atag::L_CHALLENGE_STATUS => LoginRecord::ChallengeStatus(b),
                 _ => LoginRecord::Other,
             }
         })
@@ -1078,10 +1075,6 @@ pub enum OutboundRecord<'a> {
     CallerCred(&'a [u8]),
     Scope(&'a [u8]),
     CallerGrant(&'a [u8]),
-    /// O_CHALLENGE (pair shape).
-    Challenge(&'a [u8]),
-    /// O_CHALLENGE_STATUS (`U32Rec`).
-    ChallengeStatus(&'a [u8]),
     /// A FACT (Pod `FactRec`).
     Fact(&'a [u8]),
     /// A record this vocabulary does not name for an outbound request.
@@ -1105,8 +1098,6 @@ impl<'a> OutboundIn<'a> {
                 atag::O_CALLER_CRED => OutboundRecord::CallerCred(b),
                 atag::O_SCOPE => OutboundRecord::Scope(b),
                 atag::O_CALLER_GRANT => OutboundRecord::CallerGrant(b),
-                atag::O_CHALLENGE => OutboundRecord::Challenge(b),
-                atag::O_CHALLENGE_STATUS => OutboundRecord::ChallengeStatus(b),
                 tag::FACT => OutboundRecord::Fact(b),
                 _ => OutboundRecord::Other,
             }
