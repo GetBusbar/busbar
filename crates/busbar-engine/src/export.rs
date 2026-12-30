@@ -129,24 +129,20 @@ impl std::fmt::Debug for ExportHub {
     }
 }
 
-#[cfg(all(
-    unix,
-    any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    )
-))]
-const O_NOFOLLOW_FLAG: i32 = 0x0100;
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const O_NOFOLLOW_FLAG: i32 = 0x10000;
-#[cfg(all(
-    target_os = "linux",
-    not(any(target_arch = "aarch64", target_arch = "arm"))
-))]
-const O_NOFOLLOW_FLAG: i32 = 0x20000;
+/// Platform `O_NOFOLLOW` open flag (`0x8000` / `0o100000` on Linux arm/aarch64; `0x10000` is
+/// `O_DIRECT`, which rejects unaligned appends with `EINVAL` and skips symlink refusal).
+#[cfg_attr(not(unix), allow(dead_code))]
+const fn o_nofollow_flag(os: &str, arch: &str) -> i32 {
+    match (os.as_bytes(), arch.as_bytes()) {
+        (b"macos" | b"freebsd" | b"openbsd" | b"netbsd" | b"dragonfly", _) => 0x0100,
+        (b"linux", b"aarch64" | b"arm") => 0x8000,
+        (b"linux", _) => 0x20000,
+        _ => 0,
+    }
+}
+
+#[cfg(unix)]
+const O_NOFOLLOW_FLAG: i32 = o_nofollow_flag(std::env::consts::OS, std::env::consts::ARCH);
 
 impl_one! {
     fn open_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File> { if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "refusing to follow symlink at export log path")); } let mut opts = OpenOptions::new(); opts.create(true).append(true); #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt as _; opts.mode(0o600).custom_flags(O_NOFOLLOW_FLAG); } opts.open(path) }
