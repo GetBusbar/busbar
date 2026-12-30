@@ -37,7 +37,7 @@ side.
 | `macos-loom` | the loom models |
 | `history-checks` | the tests that read Git history (`busbar-crypto` `backend_pin` and `contract_pin`, per `ci/engine-crates.env`) |
 | `test-cover` | instruments workspace tests with `llvm-tools` and publishes a self-hosted `busbar.coverage/1` receipt |
-| `linux-only-build`, `linux-tests-build`, `linux-only` | the tests that need a Linux kernel (some also run on macOS): the first two cross-build them for aarch64 Linux, `linux-only` runs the prebuilt set |
+| `linux-tests-build`, `linux-only` | the tests selected by `LINUX_TESTS` in `ci/engine-crates.env`, run on aarch64 Linux: the first cross-builds their crates, the second runs the prebuilt set |
 | `system-hammer` | the unit and integration tests of the load tool in `tools/system-hammer`. It boots no gateway: the jobs that do (`hammer-ab`, the PGO and BOLT training) run the tool, which exits 3 on the first capacity 503 |
 | `sdk-standalone` | the SDK crate copied out of the workspace, built and tested alone (on a merge request only when the change touches its inputs) |
 | `busbar-plugin-conformance` | builds the conformance runner for macOS and checks `--help` |
