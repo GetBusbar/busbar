@@ -38,6 +38,11 @@ pub mod tls;
 pub use image::{admit, Declared, Image, Linked, HOST};
 pub use instance::off_runtime;
 
+/// The target's `O_NOFOLLOW`, for `custom_flags`. Linux numbers it per architecture, and another one's value can be
+/// `O_DIRECT`: take it from rustix, never from a literal.
+#[cfg(unix)]
+pub const O_NOFOLLOW: i32 = rustix::fs::OFlags::NOFOLLOW.bits() as i32;
+
 impl_one! { pub fn is_fips_active() -> bool { busbar_artifact_verifier::sign::is_fips_active() } }
 
 impl_one! { pub fn set_deployment(id: [u8; 16]) { busbar_plugin_sdk::host_side::host_vt::set_deployment(id); } }

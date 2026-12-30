@@ -17,8 +17,8 @@ cargo test --locked --workspace --doc --features busbar-plugin-sdk/memio
 ```
 
 CI runs the workspace tests in the `macos-native` job (`cargo nextest`, then the doctests), with the
-loom models in `macos-loom`, history-backed contract checks in `history-checks`, and Linux-only tests
-in `linux-only` (selected via `ci/engine-crates.env`). Their
+loom models in `macos-loom`, history-backed contract checks in `history-checks`, and the tests selected in
+`ci/engine-crates.env` on aarch64 Linux in `linux-only`. Their
 JUnit goes to `ci-reports/junit` and is judged by `verdict` and `macos-verdict`. The root `busbar-default`
 tests run only in the release candidate (pushes to `qa` and `qa-rehearsal`, and rc tags), not on merge requests
 or `dev`. The pipeline is `pipeline/engine.yml` in busbar-release; the full job list is in

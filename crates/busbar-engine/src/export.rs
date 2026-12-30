@@ -129,27 +129,10 @@ impl std::fmt::Debug for ExportHub {
     }
 }
 
-#[cfg(all(
-    unix,
-    any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    )
-))]
-const O_NOFOLLOW_FLAG: i32 = 0x0100;
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const O_NOFOLLOW_FLAG: i32 = 0x10000;
-#[cfg(all(
-    target_os = "linux",
-    not(any(target_arch = "aarch64", target_arch = "arm"))
-))]
-const O_NOFOLLOW_FLAG: i32 = 0x20000;
-
 impl_one! {
-    fn open_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File> { if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "refusing to follow symlink at export log path")); } let mut opts = OpenOptions::new(); opts.create(true).append(true); #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt as _; opts.mode(0o600).custom_flags(O_NOFOLLOW_FLAG); } opts.open(path) }
+    /// How every export log is opened: append, and on unix created owner-only and never through a symlink at the path.
+    fn log_file_options() -> OpenOptions { let mut opts = OpenOptions::new(); opts.create(true).append(true); #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt as _; opts.mode(0o600).custom_flags(busbar_host::O_NOFOLLOW); } opts }
+    fn open_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File> { if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "refusing to follow symlink at export log path")); } log_file_options().open(path) }
     /// Appends `bytes` whole or not at all: a failed write leaves the file as it was, so a retry repeats no line.
     fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Result<()> { static APPEND: Mutex<()> = Mutex::new(()); let _held = lock(&APPEND); if let Some(p) = dest.path.parent().filter(|p| !p.as_os_str().is_empty()) { std::fs::create_dir_all(p)?; } let mut file = open_log_file(&dest.path)?; let start = file.metadata()?.len(); let end: &[u8] = if bytes.ends_with(b"\n") { b"" } else { b"\n" }; let mut done = file.write_all(bytes).and_then(|()| file.write_all(end)); if durable && done.is_ok() { done = file.sync_all(); }; if done.is_err() { let _ = file.set_len(start); return done; } let max_bytes = dest.rotate_mb.saturating_mul(1024 * 1024); if max_bytes > 0 && file.metadata().is_ok_and(|m| m.len() >= max_bytes) { drop(file); if let Err(e) = rotate_dest(dest) { let labels = [("instance", "disk"), ("fault", "rename")]; crate::metrics::count("busbar_export_disk_faults_total", &labels, 1); busbar_host::say!(2, "busbar: export disk rotation failed for '{}': {e}", dest.path.display()); } } Ok(()) }
 }
@@ -1040,3 +1023,7 @@ mod tests {
         assert!(shipped > 0, "the batch waited for a pause that never came");
     }
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[path = "export_nofollow_tests.rs"]
+mod nofollow_tests;
