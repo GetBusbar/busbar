@@ -129,15 +129,16 @@ impl std::fmt::Debug for ExportHub {
     }
 }
 
-/// Platform `O_NOFOLLOW` open flag (`0x8000` / `0o100000` on Linux arm/aarch64; `0x10000` is
-/// `O_DIRECT`, which rejects unaligned appends with `EINVAL` and skips symlink refusal).
-#[cfg_attr(not(unix), allow(dead_code))]
+/// The `O_NOFOLLOW` open flag of a unix target. It is per architecture on Linux: `0x8000` on arm, m68k and powerpc,
+/// where `0x10000` (arm, m68k) or `0x20000` (powerpc) is `O_DIRECT`, which follows symlinks and fails unaligned appends
+/// with `EINVAL`. A unix without a row stops the build.
+#[cfg(unix)]
 const fn o_nofollow_flag(os: &str, arch: &str) -> i32 {
     match (os.as_bytes(), arch.as_bytes()) {
         (b"macos" | b"freebsd" | b"openbsd" | b"netbsd" | b"dragonfly", _) => 0x0100,
-        (b"linux", b"aarch64" | b"arm") => 0x8000,
+        (b"linux", b"aarch64" | b"arm" | b"m68k" | b"powerpc" | b"powerpc64") => 0x8000,
         (b"linux", _) => 0x20000,
-        _ => 0,
+        _ => panic!("no O_NOFOLLOW value for this unix"),
     }
 }
 
