@@ -1037,48 +1037,8 @@ mod tests {
         hub.drain();
         assert!(shipped > 0, "the batch waited for a pause that never came");
     }
-
-    #[test]
-    fn open_log_file_uses_real_o_nofollow_and_appends_unaligned_line() {
-        // Linux arm/aarch64 O_NOFOLLOW is 0o100000 (0x8000); 0x10000 (0o200000) is O_DIRECT,
-        // which rejects unaligned writes with EINVAL and skips symlink refusal.
-        assert_eq!(o_nofollow_flag("linux", "aarch64"), 0x8000);
-        assert_eq!(o_nofollow_flag("linux", "arm"), 0x8000);
-        assert_eq!(o_nofollow_flag("linux", "x86_64"), 0x20000);
-        assert_eq!(o_nofollow_flag("macos", "aarch64"), 0x0100);
-
-        let dir =
-            std::env::temp_dir().join(format!("busbar-export-nofollow-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let dest = ExportDest {
-            path: dir.join("requests.jsonl"),
-            rotate_mb: 0,
-            keep_files: 1,
-        };
-        append_to_dest(&dest, b"{\"ok\":1}", false).expect("unaligned append succeeds");
-        let content = std::fs::read_to_string(&dest.path).expect("read appended log");
-        assert_eq!(content, "{\"ok\":1}\n");
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let target = dir.join("real-target.jsonl");
-            std::fs::write(&target, b"keep\n").expect("write target");
-            let link = dir.join("link.jsonl");
-            std::os::unix::fs::symlink(&target, &link).expect("create symlink");
-            assert!(open_log_file(&link).is_err(), "symlink refused");
-            let kernel_open = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .custom_flags(O_NOFOLLOW_FLAG)
-                .open(&link);
-            assert!(
-                kernel_open.is_err(),
-                "kernel open with O_NOFOLLOW_FLAG must refuse symlink with ELOOP"
-            );
-            let got = std::fs::read_to_string(&target).expect("read target");
-            assert_eq!(got, "keep\n");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
+
+#[cfg(all(test, unix))]
+#[path = "export_nofollow_tests.rs"]
+mod nofollow_tests;
