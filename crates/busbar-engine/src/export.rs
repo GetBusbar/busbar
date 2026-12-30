@@ -130,7 +130,7 @@ impl std::fmt::Debug for ExportHub {
 }
 
 impl_one! {
-    /// How every export log is opened: append, and on unix owner-only and never through a symlink at the path itself.
+    /// How every export log is opened: append, and on unix created owner-only and never through a symlink at the path.
     fn log_file_options() -> OpenOptions { let mut opts = OpenOptions::new(); opts.create(true).append(true); #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt as _; opts.mode(0o600).custom_flags(busbar_host::O_NOFOLLOW); } opts }
     fn open_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File> { if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "refusing to follow symlink at export log path")); } log_file_options().open(path) }
     /// Appends `bytes` whole or not at all: a failed write leaves the file as it was, so a retry repeats no line.
