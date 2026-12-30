@@ -20,4 +20,4 @@ See also: [Upgrade from 1.5.5 to 1.6.0](../../migration-1.6.md) for the upgrade 
 
 See the release notes for full migration steps and upgrade guidance.
 
-See the Busbar 1.6.0 release notes for the full changelog.
+See the Busbar 1.6.0 release notes for the full changelog and upgrade checklist.
