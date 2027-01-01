@@ -17,15 +17,16 @@ Core owns all trust policy, canonicalization, hashing, state, auditing, and metr
 `recovery_backoff` is a uniform core member key available on every plane's `D_UPSTREAM_PATH`, while `verify_ttl` applies to planes declaring `FB_VERIFY_MANIFEST` (`tools`, `agents`, and custom rev-6 manifest-verified planes — planes lacking `FB_VERIFY_MANIFEST` such as `pools`, `decisions`, and `streams` refuse `verify_ttl` at startup):
 
 ```yaml
-decisions:
-  models:
+# Example for a manifest-verified plane (declaring FB_VERIFY_MANIFEST):
+tools:
+  servers:
     risk-v2:
       provider: risk-prod
       verify_ttl: 5s
       recovery_backoff: 30s
 
 trust:
-  decisions:
+  tools:
     risk-v2:
       fingerprint: "sha256:..."
 ```
