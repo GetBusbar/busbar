@@ -5,7 +5,7 @@ All notable changes to Busbar are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [1.6.0], 2026-12-06
+## [1.6.0], 2027-01-01
 
 ### 1.6.0 release notes
 
