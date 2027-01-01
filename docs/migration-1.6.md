@@ -32,8 +32,8 @@ directly on an unstamped 1.5.x config refuses with `BUSBAR-9007` and directs you
 ### What is kept, and how to go back
 
 Before replacing the active configuration, 1.6.0 seals its original bytes in an authenticated,
-versioned rollback envelope. It reopens the envelope and verifies those bytes before replacing
-the source. The sibling filename still identifies the starting format.
+versioned rollback envelope. Running `busbar-migrate --restore <config.yaml>` reopens the envelope and verifies those bytes
+before replacing the source. The sibling filename still identifies the starting format.
 
 | The start was | The kept copy is |
 |---|---|
