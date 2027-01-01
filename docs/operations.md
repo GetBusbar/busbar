@@ -587,7 +587,7 @@ copy (or the Console's findings when the engine is connected to a Console), usin
 | Symptom | Where to look |
 |---|---|
 | `503` on every request | `/stats`: are all lanes in cooldown or carrying a `dead_reason`? Or `BUSBAR-2060` in the log: see [audit flusher stall](#audit-flusher-stall). |
-| A lane tripped with a `billing` reason and a sticky cooldown | Upstream wallet/quota; the lane recovers on a successful probe once funded. Consider `health.mode: dead`. |
+| A lane tripped with a `billing` reason and a sticky cooldown | Upstream wallet/quota; the lane recovers on a successful probe once funded. Use `health.mode: passive` or `health.mode: none` to stop active probes. |
 | A lane tripped with an `auth` reason and a sticky cooldown | Wrong or expired credential behind the provider's `api_key` reference. |
 | A few `401`s from a lane with an OAuth-minted credential right after startup | The lane's first OAuth token is still being fetched in the background (at boot and on every reload). Clears within about a second; static-key lanes never have this window. |
 | Group limit refusal | The message names the group, metric and window for a rate limit. A budget refusal follows the caller protocol: OpenAI returns 429 `insufficient_quota`, Gemini 429 `RESOURCE_EXHAUSTED`, Anthropic 400 `invalid_request_error`, Bedrock 400 `ServiceQuotaExceededException`, and Cohere 402. Check `GET /api/v1/admin/keys/{id}/usage`. |
