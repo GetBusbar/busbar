@@ -1,1 +1,1 @@
-1.6.0-qa-recut: busbar-ci ee095f5f (proven 947f1285 Win GCP + !936 -12m PGO split + !935 LAN zig + !933 -3m scope)
+1.6.0-qa-recut: busbar-ci bce53e06 (pgo-use Bookworm image !943 + !942 + 100% PGO cache HIT e4ba245eca)
